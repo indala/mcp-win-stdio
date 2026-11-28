@@ -171,10 +171,10 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("gateway", "search_tools"),
 }
 
-# Explicit catalog of mutating tools (122 tools).
-# Together with SAFE_READ_TOOLS (129 tools), accounts for all 251 runtime tools.
+# Explicit catalog of mutating tools (123 tools).
+# Together with SAFE_READ_TOOLS (129 tools), accounts for all 252 runtime tools.
 MUTATING_TOOLS: Set[Tuple[str, str]] = {
-    # db (14 tools)
+    # db (15 tools)
     ("db", "add_connection"),
     ("db", "clone_database"),
     ("db", "create_database"),
@@ -182,6 +182,7 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("db", "dump_database"),
     ("db", "edit_connection"),
     ("db", "execute_query"),
+    ("db", "execute_sql_file"),
     ("db", "export_table"),
     ("db", "import_csv"),
     ("db", "remove_connection"),
@@ -190,10 +191,11 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("db", "undo_query"),
     ("db", "use_database"),
 
-    # excel (28 tools)
+    # excel (29 tools)
     ("excel", "add_sheet"),
     ("excel", "append_rows"),
     ("excel", "apply_conditional_formatting"),
+    ("excel", "batch_update_sheets"),
     ("excel", "clean_and_deduplicate_sheet"),
     ("excel", "create_chart"),
     ("excel", "create_table"),
@@ -220,13 +222,15 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("excel", "update_cells"),
     ("excel", "write_range"),
 
-    # excel_db (6 tools)
+    # excel_db (8 tools)
     ("excel_db", "db_to_excel_stream"),
     ("excel_db", "db_to_excel_template"),
     ("excel_db", "excel_to_db_upsert"),
     ("excel_db", "generate_master_migration_plan"),
+    ("excel_db", "generate_multi_table_migration_plan"),
     ("excel_db", "py_template_pipeline"),
     ("excel_db", "sync_master_to_db"),
+    ("excel_db", "sync_multi_table_to_db"),
 
     # explorer (3 tools)
     ("explorer", "export_tree_to_file"),

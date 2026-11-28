@@ -146,20 +146,59 @@ def write_artifact_atomically(data: Any, handle: Optional[str] = None) -> Tuple[
     return art_id, final_path, byte_count
 
 
+def spill_raw_text_to_artifact(text: str, handle: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Spill a large raw child-server text/JSON response directly to an artifact file
+    without parsing and re-serializing it in memory.
+    """
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        artifacts_dir = _ensure_artifacts_dir()
+        maybe_prune_expired_artifacts()
+        art_id = handle or generate_artifact_id()
+        final_path = artifacts_dir / f"{art_id}.json"
+        raw_bytes = text.encode("utf-8", errors="replace")
+        total_bytes = len(raw_bytes)
+        with _ARTIFACT_LOCK:
+            with tempfile.NamedTemporaryFile("wb", dir=artifacts_dir, delete=False) as tmp:
+                tmp.write(raw_bytes)
+                tmp_path = Path(tmp.name)
+            tmp_path.replace(final_path)
+    else:
+        art_id, _, total_bytes = write_artifact_atomically({"text": text}, handle=handle)
+
+    return {
+        "_artifact": {
+            "handle": art_id,
+            "status": "spilled_to_artifact",
+            "size_bytes": total_bytes,
+            "size_formatted": f"{round(total_bytes / 1024, 1)} KB",
+            "total_items": None,
+            "preview": text[:500] + ("..." if len(text) > 500 else ""),
+            "message": (
+                f"Output ({round(total_bytes / 1024, 1)} KB) exceeded context threshold and was "
+                f"spilled to artifact '{art_id}'. Use `read_artifact(handle='{art_id}', ...)` to inspect."
+            ),
+        }
+    }
+
+
 def maybe_spill_to_artifact(
     data: Any,
     threshold_bytes: int = SPILL_THRESHOLD_BYTES,
 ) -> Tuple[bool, Any]:
     """
     Checks if data should be spilled to an artifact file.
-    Rule 1: NEVER spill error results.
+    Rule 1: NEVER spill error results or already-spilled artifact wrappers.
     Rule 2: Only spill if serialized JSON exceeds threshold_bytes.
     Returns (spilled: bool, result_payload).
     """
     maybe_prune_expired_artifacts()
 
-    # 1. Never spill error responses
+    # 1. Never spill error responses or already-spilled wrappers
     if isinstance(data, dict):
+        if "_artifact" in data:
+            return False, data
         if data.get("isError") or data.get("status") == "error":
             return False, data
 
@@ -273,7 +312,11 @@ def read_artifact_payload(
 
     try:
         with open(target_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            try:
+                data = json.load(f)
+            except json.JSONDecodeError:
+                f.seek(0)
+                data = {"text": f.read()}
     except Exception as e:
         return {
             "isError": True,
@@ -282,6 +325,48 @@ def read_artifact_payload(
 
     # Bound limit to 100 to prevent infinite recursive spilling
     safe_limit = max(1, min(limit, 100))
+
+    # Paginate plain-text artifacts by line (with a per-response character cap for single giant lines)
+    if isinstance(data, dict) and isinstance(data.get("text"), str) and len(data) == 1:
+        all_lines = data["text"].splitlines()
+        total_lines = len(all_lines)
+        if query:
+            q_clean = query.lower().strip()
+            matched_lines = [ln for ln in all_lines if q_clean in ln.lower()]
+        else:
+            matched_lines = all_lines
+
+        matched_total = len(matched_lines)
+        start = max(0, offset)
+        end = start + safe_limit
+        paged_lines = matched_lines[start:end]
+
+        # Guard against a single massive line exceeding context budget
+        max_page_chars = 16_000
+        bounded_lines: List[str] = []
+        used_chars = 0
+        for ln in paged_lines:
+            remaining = max_page_chars - used_chars
+            if remaining <= 0:
+                break
+            if len(ln) > remaining:
+                bounded_lines.append(ln[:remaining] + "... [line truncated]")
+                used_chars += remaining
+                break
+            bounded_lines.append(ln)
+            used_chars += len(ln)
+
+        actual_end = start + len(bounded_lines)
+        return {
+            "handle": clean_handle,
+            "total_items": total_lines,
+            "matched_items": matched_total,
+            "offset": start,
+            "limit": safe_limit,
+            "returned_items": len(bounded_lines),
+            "has_more": actual_end < matched_total,
+            "items": bounded_lines,
+        }
 
     # Slice and paginate if list or dict with list
     rows_container = None

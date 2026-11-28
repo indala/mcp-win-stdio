@@ -446,3 +446,280 @@ def test_undo_query_and_audit_log(tmp_path):
             # Verified cursor executed INSERTs for both main and cascaded child rows
             assert mock_cur.execute.call_count == 2
             mock_pg.rollback.assert_called_once()
+
+
+def test_execute_sql_file(tmp_path):
+    from mcp_win_stdio.db.server import _MAX_SQL_FILE_BYTES, execute_sql_file
+
+    # 1. Non-.sql extension is rejected with error + isError
+    bad_ext = tmp_path / "notes.txt"
+    bad_ext.write_text("SELECT 1;", encoding="utf-8")
+    ext_res = execute_sql_file(file_path=str(bad_ext))
+    assert ext_res.get("error") is True
+    assert ext_res.get("isError") is True
+    assert ".sql" in ext_res.get("message", "")
+
+    # 2. Missing .sql file returns structured error with isError
+    missing = execute_sql_file(file_path=str(tmp_path / "missing.sql"))
+    assert missing.get("error") is True
+    assert missing.get("isError") is True
+    assert "not found" in missing.get("message", "").lower()
+
+    # 3. Empty .sql file returns structured error with isError
+    empty_file = tmp_path / "empty.sql"
+    empty_file.write_text("   \n  ", encoding="utf-8")
+    empty_res = execute_sql_file(file_path=str(empty_file))
+    assert empty_res.get("error") is True
+    assert empty_res.get("isError") is True
+    assert "empty" in empty_res.get("message", "").lower()
+
+    # 4. Oversized .sql file (>10 MB) is rejected via single bounded read
+    huge_file = tmp_path / "huge.sql"
+    huge_file.write_bytes(b"SELECT 1;\n" * ((_MAX_SQL_FILE_BYTES // 10) + 2))
+    huge_res = execute_sql_file(file_path=str(huge_file))
+    assert huge_res.get("error") is True
+    assert huge_res.get("isError") is True
+    assert "10 MB" in huge_res.get("message", "")
+
+    # 5. Valid migration SQL file executes via execute_query, respects read_only,
+    #    and preserves file metadata even if the file disappears during execution
+    mig_file = tmp_path / "001_add_col.sql"
+    mig_file.write_text(
+        "CREATE TABLE items (id INT PRIMARY KEY);\nALTER TABLE items ADD COLUMN name TEXT;",
+        encoding="utf-8",
+    )
+    expected_bytes = len(mig_file.read_bytes())
+    expected_path = str(mig_file.resolve())
+
+    with patch("mcp_win_stdio.db.server._get_connection") as mock_conn, patch(
+        "mcp_win_stdio.db.server._get_pg_client"
+    ) as mock_client:
+        # Blocked when connection is read_only
+        mock_conn.return_value = {
+            "name": "showreel_aws",
+            "engine": "postgres",
+            "mode": "read_only",
+            "env": "prod",
+        }
+        blocked = execute_sql_file(file_path=str(mig_file), connection="showreel_aws")
+        assert blocked.get("error") is True
+        assert blocked.get("isError") is True
+        assert "read_only" in blocked.get("message", "").lower()
+
+        # Allowed when connection is read_write; delete file during commit to verify pre-captured metadata
+        mock_conn.return_value = {
+            "name": "showreel_aws",
+            "engine": "postgres",
+            "mode": "read_write",
+            "env": "prod",
+        }
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 0
+        mock_cur.statusmessage = "CREATE TABLE"
+        mock_pg = MagicMock()
+        mock_pg.cursor.return_value.__enter__.return_value = mock_cur
+        mock_pg.commit.side_effect = lambda: mig_file.unlink()
+        mock_client.return_value = mock_pg
+
+        ok = execute_sql_file(file_path=str(mig_file), connection="showreel_aws", confirm=True)
+        assert ok.get("error") is not True
+        assert ok.get("status") == "BATCH SUCCESS"
+        assert ok.get("total_statements") == 2
+        assert ok.get("file_path") == expected_path
+        assert ok.get("file_bytes") == expected_bytes
+        mock_pg.commit.assert_called_once()
+
+
+def test_mws_gateway_surfaces_execute_sql_file_errors_as_failed_tool_call(tmp_path):
+    from mcp_win_stdio.server.server import GLOBAL_POOL, call_tool
+
+    mock_proc = MagicMock()
+    mock_proc.call_tool.return_value = {
+        "isError": True,
+        "content": [
+            {
+                "type": "json",
+                "data": {
+                    "error": True,
+                    "isError": True,
+                    "message": "SQL file not found: missing.sql",
+                },
+            }
+        ],
+    }
+
+    with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch.object(
+        GLOBAL_POOL, "get_or_spawn", return_value=mock_proc
+    ):
+        res = call_tool(
+            server="db",
+            name="execute_sql_file",
+            arguments={"file_path": str(tmp_path / "missing.sql")},
+        )
+    assert res.get("isError") is True
+    assert res["content"][0]["data"]["error"] is True
+    assert "SQL file not found" in res["content"][0]["data"]["message"]
+
+
+def test_excel_batch_update_sheets_and_locking(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import openpyxl
+    from mcp_win_stdio.excel.server import batch_update_sheets, update_cells
+
+    wb_path = tmp_path / "multi.xlsx"
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Summary"
+    ws1["A1"] = "Metric"
+    ws2 = wb.create_sheet("Details")
+    ws2["A1"] = "ID"
+    wb.save(wb_path)
+    wb.close()
+
+    # 1. Missing sheet fails when create_missing_sheets=False
+    with pytest.raises(ValueError, match="not found"):
+        batch_update_sheets(
+            file_path=str(wb_path),
+            sheet_operations=[{"sheet_name": "Missing", "updates": [{"cell": "A1", "value": 1}]}],
+            create_missing_sheets=False,
+        )
+
+    # 2. Multi-sheet batch write updates existing sheets + creates missing sheet in one save
+    res = batch_update_sheets(
+        file_path=str(wb_path),
+        sheet_operations=[
+            {"sheet_name": "Summary", "updates": [{"cell": "B1", "value": 42, "font": {"bold": True}}]},
+            {"sheet_name": "Details", "data": [[1, "Alpha"], [2, "Beta"]], "start_cell": "A2"},
+            {"sheet_name": "Notes", "updates": [{"cell": "A1", "value": "Created"}]},
+        ],
+        create_missing_sheets=True,
+    )
+    assert res["status"] == "success"
+    assert res["sheets_updated"] == 3
+    assert res["total_cells_updated"] == 2
+    assert res["total_rows_written"] == 2
+
+    check_wb = openpyxl.load_workbook(wb_path)
+    try:
+        assert check_wb["Summary"]["B1"].value == 42
+        assert check_wb["Details"]["B3"].value == "Beta"
+        assert check_wb["Notes"]["A1"].value == "Created"
+    finally:
+        check_wb.close()
+
+    # 3. Concurrent writes to the same workbook are serialized safely
+    def _worker(idx: int):
+        return update_cells(
+            file_path=str(wb_path),
+            sheet_name="Summary",
+            updates=[{"cell": f"C{idx + 1}", "value": f"v{idx}"}],
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_worker, range(6)))
+    assert all(r["status"] == "success" for r in results)
+
+    check_wb = openpyxl.load_workbook(wb_path)
+    try:
+        for idx in range(6):
+            assert check_wb["Summary"][f"C{idx + 1}"].value == f"v{idx}"
+    finally:
+        check_wb.close()
+
+
+def test_excel_db_multi_table_pipeline(tmp_path):
+    import sqlite3
+
+    import pandas as pd
+    from mcp_win_stdio.excel_db.migrator import (
+        generate_multi_table_migration_plan,
+        sync_master_to_db,
+        sync_multi_table_to_db,
+    )
+
+    db_path = tmp_path / "master.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE categories (code TEXT PRIMARY KEY, name TEXT)")
+        conn.execute("CREATE TABLE items (sku TEXT PRIMARY KEY, category_code TEXT, price REAL)")
+        conn.commit()
+
+    xl_path = tmp_path / "masters.xlsx"
+    categories_df = pd.DataFrame(
+        [{"Code": f"CAT{i}", "Name": f"Category {i}"} for i in range(1, 7)]
+    )
+    items_df = pd.DataFrame(
+        [
+            {"SKU": "SKU-1", "Category": "CAT1", "Price": 10.5},
+            {"SKU": "SKU-2", "Category": "CAT2", "Price": 20.0},
+        ]
+    )
+    with pd.ExcelWriter(xl_path) as writer:
+        categories_df.to_excel(writer, sheet_name="Categories", index=False)
+        items_df.to_excel(writer, sheet_name="Items", index=False)
+
+    # 1. Single-table sync executes all 6 rows (not truncated to sql_preview[:5])
+    single_res = sync_master_to_db(
+        excel_path=str(xl_path),
+        target_table="categories",
+        key_columns=["code"],
+        column_mapping={"Code": "code", "Name": "name"},
+        connection_name_or_url=db_url,
+        sheet_name="Categories",
+        dry_run=False,
+    )
+    assert single_res["status"] == "committed"
+    assert single_res["rows_processed"] == 6
+
+    # 2. Multi-table migration plan writes combined atomic SQL file
+    sql_out = tmp_path / "multi_migration.sql"
+    mappings = [
+        {
+            "sheet_name": "Categories",
+            "target_table": "categories",
+            "key_columns": ["code"],
+            "column_mapping": {"Code": "code", "Name": "name"},
+        },
+        {
+            "sheet_name": "Items",
+            "target_table": "items",
+            "key_columns": ["sku"],
+            "column_mapping": {"SKU": "sku", "Category": "category_code", "Price": "price"},
+        },
+    ]
+    plan = generate_multi_table_migration_plan(
+        excel_path=str(xl_path),
+        table_mappings=mappings,
+        connection_name_or_url=db_url,
+        output_sql_path=str(sql_out),
+    )
+    assert plan["status"] == "success"
+    assert plan["tables_count"] == 2
+    assert plan["generated_statements_count"] == 8
+    sql_text = sql_out.read_text(encoding="utf-8")
+    assert "INSERT INTO categories" in sql_text
+    assert "INSERT INTO items" in sql_text
+
+    # 3. Multi-table dry-run rolls back items, then commit persists all rows
+    dry_res = sync_multi_table_to_db(
+        excel_path=str(xl_path),
+        table_mappings=mappings,
+        connection_name_or_url=db_url,
+        dry_run=True,
+    )
+    assert dry_res["status"] == "dry_run_success"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+
+    commit_res = sync_multi_table_to_db(
+        excel_path=str(xl_path),
+        table_mappings=mappings,
+        connection_name_or_url=db_url,
+        dry_run=False,
+    )
+    assert commit_res["status"] == "committed"
+    assert commit_res["rows_processed"] == 8
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 6
+        assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2

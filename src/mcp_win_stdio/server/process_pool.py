@@ -325,10 +325,11 @@ class MCPProcess:
         return self._format_result(result)
 
     def _format_result(self, raw_result: Any) -> Any:
-        """Format MCP tool call result safely, protecting agent context from overflow."""
+        """Format MCP tool call result safely, preserving full payloads for artifact spilling."""
         if not raw_result:
             return {"status": "ok", "content": []}
 
+        is_error = raw_result.get("isError", False) if isinstance(raw_result, dict) else False
         content_list = raw_result.get("content", []) if isinstance(raw_result, dict) else []
         formatted_content = []
 
@@ -336,8 +337,18 @@ class MCPProcess:
             if isinstance(item, dict) and item.get("type") == "text":
                 text = item.get("text", "")
                 if len(text) > MAX_RESPONSE_CHARS:
-                    truncated = text[:MAX_RESPONSE_CHARS] + f"\n... [Truncated: {len(text) - MAX_RESPONSE_CHARS} characters omitted for context protection]"
-                    formatted_content.append({"type": "text", "text": truncated})
+                    if is_error:
+                        # Error results are never spilled to artifacts, so cap oversized errors here.
+                        truncated = (
+                            text[:MAX_RESPONSE_CHARS]
+                            + f"\n... [Truncated: {len(text) - MAX_RESPONSE_CHARS} characters omitted for context protection]"
+                        )
+                        formatted_content.append({"type": "text", "text": truncated})
+                    else:
+                        # Spill oversized successful payloads directly without double json.loads/dumps.
+                        from mcp_win_stdio.core.artifacts import spill_raw_text_to_artifact
+
+                        formatted_content.append({"type": "json", "data": spill_raw_text_to_artifact(text)})
                 else:
                     try:
                         parsed = json.loads(text)
@@ -347,7 +358,6 @@ class MCPProcess:
             else:
                 formatted_content.append(item)
 
-        is_error = raw_result.get("isError", False) if isinstance(raw_result, dict) else False
         return {
             "isError": is_error,
             "content": formatted_content if formatted_content else content_list,

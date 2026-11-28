@@ -9,6 +9,8 @@ import math
 import os
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Union
 
@@ -254,9 +256,7 @@ def _apply_style_to_cell(
             strike=font_spec.get("strike")
             if font_spec.get("strike") is not None
             else (cur_f.strike if cur_f else False),
-            color=color
-            if color is not None
-            else (cur_f.color.rgb if cur_f and cur_f.color and hasattr(cur_f.color, "rgb") else None),
+            color=color if color is not None else (cur_f.color if cur_f and cur_f.color else None),
         )
 
     if fill_spec is not None:
@@ -315,10 +315,42 @@ def _handle_excel_lock(file_path: str, err: Exception) -> PermissionError:
     return PermissionError(msg)
 
 
-def _safe_save_workbook(wb: Any, save_path: str):
-    """Save an openpyxl workbook with a clear instruction to the agent if locked by desktop Excel."""
+_WORKBOOK_LOCKS_GUARD = threading.Lock()
+_WORKBOOK_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def _get_workbook_lock(path: str) -> threading.RLock:
+    """Return a process-wide reentrant lock for a normalized workbook path."""
+    norm = os.path.normcase(os.path.abspath(path))
+    with _WORKBOOK_LOCKS_GUARD:
+        lock = _WORKBOOK_LOCKS.get(norm)
+        if lock is None:
+            lock = threading.RLock()
+            _WORKBOOK_LOCKS[norm] = lock
+        return lock
+
+
+@contextmanager
+def _workbook_write_lock(*paths: Optional[str]):
+    """Serialize concurrent read-modify-save operations targeting the same workbook file(s)."""
+    unique_paths = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p})
+    locks = [_get_workbook_lock(p) for p in unique_paths]
+    acquired: List[threading.RLock] = []
     try:
-        wb.save(save_path)
+        for lock in locks:
+            lock.acquire()
+            acquired.append(lock)
+        yield
+    finally:
+        for lock in reversed(acquired):
+            lock.release()
+
+
+def _safe_save_workbook(wb: Any, save_path: str):
+    """Save an openpyxl workbook with per-file locking and clear desktop-lock guidance."""
+    try:
+        with _workbook_write_lock(save_path):
+            wb.save(save_path)
     except (PermissionError, OSError) as e:
         raise _handle_excel_lock(save_path, e) from e
 
@@ -1044,6 +1076,83 @@ def delete_sheet(
     }
 
 
+def _apply_cell_updates_to_sheet(sheet: Any, updates: List[Dict[str, Any]]) -> int:
+    """Apply coordinate-based value and style updates to a worksheet, returning updated cell count."""
+    updated_count = 0
+    for item in updates:
+        coord = item.get("cell")
+        if not coord:
+            continue
+
+        cell_obj = sheet[coord]
+        if "value" in item:
+            cell_obj.value = item.get("value")
+
+        font_spec = item.get("font")
+        fill_spec = item.get("fill")
+        border_spec = item.get("border")
+        align_spec = item.get("alignment")
+        num_fmt = item.get("number_format")
+
+        if any(x is not None for x in (font_spec, fill_spec, border_spec, align_spec, num_fmt)):
+            _apply_style_to_cell(
+                cell_obj,
+                font_spec=font_spec,
+                fill_spec=fill_spec,
+                border_spec=border_spec,
+                alignment_spec=align_spec,
+                number_format=num_fmt,
+            )
+        updated_count += 1
+    return updated_count
+
+
+def _apply_range_write_to_sheet(
+    sheet: Any,
+    data: List[List[Any]],
+    start_cell: str = "A1",
+    clear_subsequent_rows: bool = False,
+) -> int:
+    """Write a 2D matrix into a worksheet starting at start_cell, returning cells written."""
+    start_row, start_col = coordinate_to_tuple(start_cell)
+
+    if clear_subsequent_rows and sheet.max_row >= start_row:
+        rows_to_delete = sheet.max_row - start_row + 1
+        if rows_to_delete > 0:
+            sheet.delete_rows(start_row, rows_to_delete)
+
+    cells_written = 0
+    for r_offset, row in enumerate(data):
+        current_row = start_row + r_offset
+        for c_offset, val in enumerate(row):
+            current_col = start_col + c_offset
+            cell_obj = sheet.cell(row=current_row, column=current_col)
+            cell_obj.value = val
+            cells_written += 1
+    return cells_written
+
+
+def _resolve_sheet_strict(
+    wb: Any,
+    sheet_name: Optional[Union[str, int]] = None,
+    create_missing: bool = False,
+) -> Any:
+    """Resolve a worksheet by name or index, optionally creating missing named sheets."""
+    if sheet_name is None:
+        return _get_sheet(wb, None)
+    if isinstance(sheet_name, str):
+        if sheet_name in wb.sheetnames:
+            return wb[sheet_name]
+        if create_missing:
+            return wb.create_sheet(sheet_name)
+        raise ValueError(f"Sheet '{sheet_name}' not found in workbook. Available sheets: {wb.sheetnames}")
+    if isinstance(sheet_name, int):
+        if 0 <= sheet_name < len(wb.worksheets):
+            return wb.worksheets[sheet_name]
+        raise ValueError(f"Sheet index {sheet_name} out of range (0..{len(wb.worksheets) - 1}).")
+    raise ValueError(f"Invalid sheet_name type: {type(sheet_name).__name__}")
+
+
 @mcp.tool()
 def update_cells(
     file_path: str,
@@ -1066,40 +1175,15 @@ def update_cells(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    wb = openpyxl.load_workbook(file_path)
-    sheet = _get_sheet(wb, sheet_name)
-
-    updated_count = 0
-    for item in updates:
-        coord = item.get("cell")
-        if not coord:
-            continue
-
-        cell_obj = sheet[coord]
-        if "value" in item:
-            cell_obj.value = item.get("value")
-
-        # Optional styling
-        font_spec = item.get("font")
-        fill_spec = item.get("fill")
-        border_spec = item.get("border")
-        align_spec = item.get("alignment")
-        num_fmt = item.get("number_format")
-
-        if any(x is not None for x in (font_spec, fill_spec, border_spec, align_spec, num_fmt)):
-            _apply_style_to_cell(
-                cell_obj,
-                font_spec=font_spec,
-                fill_spec=fill_spec,
-                border_spec=border_spec,
-                alignment_spec=align_spec,
-                number_format=num_fmt,
-            )
-        updated_count += 1
-
     save_target = output_path or file_path
-    _safe_save_workbook(wb, save_target)
-    wb.close()
+    with _workbook_write_lock(file_path, save_target):
+        wb = openpyxl.load_workbook(file_path)
+        try:
+            sheet = _get_sheet(wb, sheet_name)
+            updated_count = _apply_cell_updates_to_sheet(sheet, updates)
+            _safe_save_workbook(wb, save_target)
+        finally:
+            wb.close()
 
     return {
         "status": "success",
@@ -1138,37 +1222,122 @@ def write_range(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    wb = openpyxl.load_workbook(file_path)
-    sheet = _get_sheet(wb, sheet_name)
-
-    start_row, start_col = coordinate_to_tuple(start_cell)
-
-    if clear_subsequent_rows and sheet.max_row >= start_row:
-        rows_to_delete = sheet.max_row - start_row + 1
-        if rows_to_delete > 0:
-            sheet.delete_rows(start_row, rows_to_delete)
-
-    cells_written = 0
-    for r_offset, row in enumerate(data):
-        current_row = start_row + r_offset
-        for c_offset, val in enumerate(row):
-            current_col = start_col + c_offset
-            cell_obj = sheet.cell(row=current_row, column=current_col)
-            cell_obj.value = val
-            cells_written += 1
-
     save_target = output_path or file_path
-    _safe_save_workbook(wb, save_target)
-    wb.close()
+    with _workbook_write_lock(file_path, save_target):
+        wb = openpyxl.load_workbook(file_path)
+        try:
+            sheet = _get_sheet(wb, sheet_name)
+            sheet_title = sheet.title
+            cells_written = _apply_range_write_to_sheet(
+                sheet,
+                data=data,
+                start_cell=start_cell,
+                clear_subsequent_rows=clear_subsequent_rows,
+            )
+            _safe_save_workbook(wb, save_target)
+        finally:
+            wb.close()
 
     return {
         "status": "success",
         "file_path": file_path,
         "saved_path": save_target,
-        "sheet_name": sheet.title,
+        "sheet_name": sheet_title,
         "start_cell": start_cell,
         "rows_written": len(data),
         "cells_written": cells_written,
+    }
+
+
+@mcp.tool()
+def batch_update_sheets(
+    file_path: str,
+    sheet_operations: Union[List[Dict[str, Any]], str],
+    output_path: Optional[str] = None,
+    create_missing_sheets: bool = False,
+) -> Dict[str, Any]:
+    """
+    Apply cell updates and/or range writes across multiple worksheets in a single atomic workbook load/save.
+    Prevents race conditions and lost edits when updating several sheets in the same workbook.
+
+    Each item in sheet_operations supports:
+      - sheet_name: Target worksheet name or 0-based index (optional; defaults to active sheet).
+      - updates: Optional list of cell updates (same format as update_cells).
+      - range_writes: Optional list of {"data": [[...]], "start_cell": "A1", "clear_subsequent_rows": False}.
+      - data / start_cell / clear_subsequent_rows: Shorthand for a single range write on that sheet.
+    """
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"File not found: {file_path}")
+
+    ops = json.loads(sheet_operations) if isinstance(sheet_operations, str) else sheet_operations
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("sheet_operations must be a non-empty list of sheet operation dicts.")
+
+    save_target = output_path or file_path
+    sheet_results: List[Dict[str, Any]] = []
+    total_cells_updated = 0
+    total_rows_written = 0
+
+    with _workbook_write_lock(file_path, save_target):
+        wb = openpyxl.load_workbook(file_path)
+        try:
+            for op in ops:
+                if not isinstance(op, dict):
+                    raise ValueError("Each item in sheet_operations must be a dict.")
+
+                sheet = _resolve_sheet_strict(
+                    wb,
+                    sheet_name=op.get("sheet_name"),
+                    create_missing=create_missing_sheets,
+                )
+
+                rows_written = 0
+                range_cells_written = 0
+                range_writes = list(op.get("range_writes") or [])
+                if "data" in op and op["data"] is not None:
+                    range_writes.append(
+                        {
+                            "data": op["data"],
+                            "start_cell": op.get("start_cell", "A1"),
+                            "clear_subsequent_rows": bool(op.get("clear_subsequent_rows", False)),
+                        }
+                    )
+
+                for rw in range_writes:
+                    rw_data = rw.get("data") or []
+                    rows_written += len(rw_data)
+                    range_cells_written += _apply_range_write_to_sheet(
+                        sheet,
+                        data=rw_data,
+                        start_cell=rw.get("start_cell", "A1"),
+                        clear_subsequent_rows=bool(rw.get("clear_subsequent_rows", False)),
+                    )
+
+                cells_updated = _apply_cell_updates_to_sheet(sheet, op.get("updates") or [])
+                total_cells_updated += cells_updated
+                total_rows_written += rows_written
+
+                sheet_results.append(
+                    {
+                        "sheet_name": sheet.title,
+                        "cells_updated": cells_updated,
+                        "rows_written": rows_written,
+                        "range_cells_written": range_cells_written,
+                    }
+                )
+
+            _safe_save_workbook(wb, save_target)
+        finally:
+            wb.close()
+
+    return {
+        "status": "success",
+        "file_path": file_path,
+        "saved_path": save_target,
+        "sheets_updated": len(sheet_results),
+        "total_cells_updated": total_cells_updated,
+        "total_rows_written": total_rows_written,
+        "results": sheet_results,
     }
 
 

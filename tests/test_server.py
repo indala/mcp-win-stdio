@@ -651,3 +651,109 @@ def test_agent_server_tool_disambiguation():
     assert "hint" in res_call
 
 
+def test_dynamic_gateway_instructions_and_tool_descriptions():
+    """Verify mcp.instructions and meta-tool descriptions dynamically reflect installed servers."""
+    from unittest.mock import patch
+
+    from mcp_win_stdio.server import server as srv_mod
+
+    # 1. Default startup instructions and tool descriptions include discovered servers
+    instructions = srv_mod.mcp.instructions or ""
+    assert "Installed servers at startup" in instructions
+    assert "db:" in instructions
+    assert "tsc_project" not in instructions
+    assert "'workspace'" in instructions
+
+    tools_map = srv_mod.mcp._tool_manager._tools
+    assert "Installed servers available via mws:" in tools_map["search_tools"].description
+    assert "Installed servers available via mws:" in tools_map["list_servers"].description
+    assert "Installed servers available via mws:" in tools_map["call_tool"].description
+
+    # 2. Mocked dynamic server set (e.g. only 1 builtin + 1 custom plugin with control chars)
+    fake_servers = {
+        "db": {"type": "builtin", "description": "Built-in db MCP server"},
+        "my-plugin": {"type": "plugin", "description": "Custom CRM\x00\n  sync plugin"},
+    }
+    try:
+        with patch.object(srv_mod, "discover_available_servers", return_value=fake_servers):
+            dyn_instructions = srv_mod.build_gateway_instructions()
+            assert "Installed servers at startup (2):" in dyn_instructions
+            assert "- db:" in dyn_instructions
+            assert "- my-plugin: Custom CRM sync plugin" in dyn_instructions
+            assert "\x00" not in dyn_instructions
+            assert "- excel:" not in dyn_instructions
+
+            # Idempotent tool description update
+            srv_mod._apply_dynamic_tool_descriptions()
+            srv_mod._apply_dynamic_tool_descriptions()
+            search_desc = tools_map["search_tools"].description
+            assert search_desc.count(srv_mod._DYNAMIC_SUMMARY_MARKER) == 1
+            assert "- my-plugin: Custom CRM sync plugin" in search_desc
+            assert "db, my-plugin" in tools_map["call_tool"].description
+
+        # 3. Total character budget caps many plugins gracefully
+        many_plugins = {
+            f"plugin-{i:02d}": {"type": "plugin", "description": "x" * 120}
+            for i in range(30)
+        }
+        with patch.object(srv_mod, "discover_available_servers", return_value=many_plugins):
+            capped_instructions = srv_mod.build_gateway_instructions()
+            assert "Installed servers at startup (30):" in capped_instructions
+            assert "(+" in capped_instructions
+            assert len(capped_instructions) < 2800
+    finally:
+        # Restore real descriptions so subsequent tests see the actual environment
+        srv_mod._apply_dynamic_tool_descriptions()
+
+
+def test_process_pool_preserves_large_payload_for_artifact_spill():
+    """Verify >120K child responses are not truncated before gateway artifact spilling."""
+    import json
+    from unittest.mock import patch
+
+    from mcp_win_stdio.server.process_pool import MCPProcess
+    from mcp_win_stdio.server.server import GLOBAL_POOL, call_tool, read_artifact
+
+    child = MCPProcess("db", "python", [])
+    large_rows = [{"id": i, "payload": "x" * 200} for i in range(700)]
+    raw_json = json.dumps({"rows": large_rows})
+    assert len(raw_json) > 120_000
+
+    # 1. Success payload >120K spills directly to artifact without json.loads/dumps double-buffering
+    with patch("mcp_win_stdio.server.process_pool.json.loads", side_effect=AssertionError("should not parse >120K JSON")):
+        formatted = child._format_result({"isError": False, "content": [{"type": "text", "text": raw_json}]})
+    assert formatted["isError"] is False
+    assert formatted["content"][0]["type"] == "json"
+    assert formatted["content"][0]["data"]["_artifact"]["status"] == "spilled_to_artifact"
+    assert formatted["content"][0]["data"]["_artifact"]["size_bytes"] > 120_000
+
+    # 2. Error payload >120K is still truncated to protect context
+    err_formatted = child._format_result({"isError": True, "content": [{"type": "text", "text": "E" * 130_000}]})
+    assert err_formatted["isError"] is True
+    assert "[Truncated:" in err_formatted["content"][0]["text"]
+
+    # 3. End-to-end call_tool spills the complete >120K payload into a readable artifact
+    with patch.object(GLOBAL_POOL, "get_or_spawn") as mock_spawn:
+        mock_spawn.return_value.call_tool.return_value = formatted
+        res = call_tool(server="db", name="read_query", arguments={"sql": "SELECT 1;"})
+        artifact_meta = res["content"][0]["data"]["_artifact"]
+        assert artifact_meta["status"] == "spilled_to_artifact"
+        assert artifact_meta["size_bytes"] > 120_000
+        handle = artifact_meta["handle"]
+        art = read_artifact(handle=handle, offset=0, limit=100)
+        assert art.get("error") is None
+
+    # 4. Plain-text log >120K starting with '{' (malformed JSON) still reads bounded via read_artifact
+    brace_log = "{2026-11-28} [INFO] startup\n" + ("log line\n" * 15_000)
+    assert len(brace_log) > 120_000
+    formatted_log = child._format_result({"isError": False, "content": [{"type": "text", "text": brace_log}]})
+    log_handle = formatted_log["content"][0]["data"]["_artifact"]["handle"]
+    log_art = read_artifact(handle=log_handle, offset=0, limit=50)
+    assert log_art.get("isError") is not True
+    assert log_art.get("error") is None
+    assert log_art.get("returned_items") == 50
+    assert log_art.get("has_more") is True
+    assert log_art.get("total_items") == 15_001
+    assert len(json.dumps(log_art)) < 16_000
+
+

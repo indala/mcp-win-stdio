@@ -3256,6 +3256,122 @@ def execute_query(
             conn.close()
 
 
+_MAX_SQL_FILE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap for in-memory SQL script execution
+
+
+@mcp.tool()
+def execute_sql_file(
+    file_path: str,
+    dry_run: bool = False,
+    dryRun: Optional[bool] = None,
+    confirm: bool = False,
+    allow_unfiltered: bool = False,
+    allowUnfiltered: Optional[bool] = None,
+    allow_destructive_ddl: bool = False,
+    allowDestructiveDdl: Optional[bool] = None,
+    lock_timeout_ms: Optional[int] = None,
+    lockTimeoutMs: Optional[int] = None,
+    statement_timeout_ms: Optional[int] = None,
+    statementTimeoutMs: Optional[int] = None,
+    connection: Optional[str] = None,
+    server: Optional[str] = None,
+    encoding: str = "utf-8",
+) -> Dict[str, Any]:
+    """
+    Execute a .sql migration or script file directly from disk without loading its SQL into LLM context.
+    Reads the file in Python with a bounded 10 MB read and delegates to execute_query's transactional
+    multi-statement batch engine, inheriting all safety guardrails (read_only, prod confirm=True,
+    dry_run, destructive DDL checks, lock/statement timeouts, and audit logging).
+
+    Security Note: Reads any .sql file accessible to the MWS process; intended for local/authorized
+    coding-agent workflows where filesystem access is scoped to the host user.
+
+    Args:
+        file_path: Path to the .sql file to execute (must have a .sql extension, max 10 MB).
+        dry_run: If True, simulates DML in a rolled-back transaction or validates DDL without executing (default False).
+        dryRun: CamelCase alias for dry_run.
+        confirm: Must be True to execute live non-dry-run writes on 'prod' environment connections.
+        allow_unfiltered: Set to True to intentionally permit table-wide UPDATE/DELETE without WHERE or TRUNCATE.
+        allowUnfiltered: CamelCase alias for allow_unfiltered.
+        allow_destructive_ddl: Set to True to intentionally permit destructive DDL (DROP, TRUNCATE, DO/dynamic SQL).
+        allowDestructiveDdl: CamelCase alias for allow_destructive_ddl.
+        lock_timeout_ms: Lock acquisition timeout in milliseconds for DDL.
+        lockTimeoutMs: CamelCase alias for lock_timeout_ms.
+        statement_timeout_ms: Statement execution timeout in milliseconds (PostgreSQL only).
+        statementTimeoutMs: CamelCase alias for statement_timeout_ms.
+        connection: Target database connection alias.
+        server: Alias for connection.
+        encoding: File text encoding (default 'utf-8').
+    """
+    raw_path = (file_path or "").strip()
+    if not raw_path:
+        return {"error": True, "isError": True, "message": "file_path must be a non-empty path to a .sql file."}
+
+    target = Path(raw_path).expanduser()
+    if target.suffix.lower() != ".sql":
+        return {
+            "error": True,
+            "isError": True,
+            "message": f"Invalid file extension '{target.suffix or '(none)'}': execute_sql_file only accepts .sql files.",
+        }
+    if not target.exists():
+        return {"error": True, "isError": True, "message": f"SQL file not found: {target}"}
+    if not target.is_file():
+        return {"error": True, "isError": True, "message": f"Path is not a file: {target}"}
+
+    # Single bounded binary read (limit + 1 byte) avoids stat-then-read TOCTOU races
+    try:
+        with target.open("rb") as f:
+            raw_bytes = f.read(_MAX_SQL_FILE_BYTES + 1)
+    except Exception as e:
+        return {"error": True, "isError": True, "message": f"Failed to read SQL file '{target}': {e}"}
+
+    if len(raw_bytes) > _MAX_SQL_FILE_BYTES:
+        return {
+            "error": True,
+            "isError": True,
+            "message": (
+                f"SQL file '{target.name}' exceeds the {_MAX_SQL_FILE_BYTES} byte (10 MB) "
+                "limit for execute_sql_file. Use restore_database for large database dumps."
+            ),
+        }
+
+    try:
+        sql_text = raw_bytes.decode(encoding)
+    except Exception as e:
+        return {"error": True, "isError": True, "message": f"Failed to decode SQL file '{target}' as {encoding}: {e}"}
+
+    if not sql_text.strip():
+        return {"error": True, "isError": True, "message": f"SQL file is empty: {target}"}
+
+    # Capture file metadata before executing so post-commit file removal cannot fail the response
+    resolved_path = str(target.resolve())
+    file_bytes = len(raw_bytes)
+
+    res = execute_query(
+        sql=sql_text,
+        dry_run=dry_run,
+        dryRun=dryRun,
+        confirm=confirm,
+        allow_unfiltered=allow_unfiltered,
+        allowUnfiltered=allowUnfiltered,
+        allow_destructive_ddl=allow_destructive_ddl,
+        allowDestructiveDdl=allowDestructiveDdl,
+        lock_timeout_ms=lock_timeout_ms,
+        lockTimeoutMs=lockTimeoutMs,
+        statement_timeout_ms=statement_timeout_ms,
+        statementTimeoutMs=statementTimeoutMs,
+        connection=connection,
+        server=server,
+    )
+    if isinstance(res, dict):
+        if res.get("error") is True and not res.get("isError"):
+            res["isError"] = True
+        res["file_path"] = resolved_path
+        res["file_bytes"] = file_bytes
+    return res
+
+
 def _execute_undo_delete(
     info: Dict[str, Any],
     record: Dict[str, Any],

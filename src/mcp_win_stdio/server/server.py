@@ -50,8 +50,89 @@ from .catalog import (
 )
 from .process_pool import GLOBAL_POOL
 
+_MAX_DESC_CHARS = 140
+_MAX_TOTAL_SUMMARY_CHARS = 2000
+
+
+def _sanitize_summary_text(text: str, max_len: int = _MAX_DESC_CHARS) -> str:
+    """Normalize whitespace, strip control characters, and cap length for untrusted metadata."""
+    cleaned = "".join(ch if ch >= " " or ch in "\t\n\r" else " " for ch in str(text))
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > max_len:
+        return collapsed[: max_len - 3].rstrip() + "..."
+    return collapsed
+
+
+def _get_installed_server_summaries(
+    max_total_chars: int = _MAX_TOTAL_SUMMARY_CHARS,
+) -> tuple[List[tuple[str, str]], int]:
+    """
+    Return (summaries, omitted_count) for currently installed servers at startup,
+    respecting a total character budget so many plugins cannot bloat context.
+    """
+    try:
+        discovered = discover_available_servers()
+    except Exception:
+        return [], 0
+
+    try:
+        from mcp_win_stdio.core.discovery import BUILTIN_SERVERS
+    except Exception:
+        BUILTIN_SERVERS = {}
+
+    summaries: List[tuple[str, str]] = []
+    total_chars = 0
+    all_names = sorted(discovered.keys())
+    for idx, srv_name in enumerate(all_names):
+        meta = discovered[srv_name]
+        builtin_meta = BUILTIN_SERVERS.get(srv_name, {})
+        raw_desc = (
+            builtin_meta.get("description")
+            or meta.get("description")
+            or f"{srv_name} MCP server"
+        )
+        desc = _sanitize_summary_text(raw_desc)
+        line_len = len(srv_name) + len(desc) + 5  # "- <name>: <desc>\n"
+        if summaries and total_chars + line_len > max_total_chars:
+            return summaries, len(all_names) - idx
+        summaries.append((srv_name, desc))
+        total_chars += line_len
+    return summaries, 0
+
+
+def build_gateway_instructions() -> str:
+    """Build startup MCP initialize instructions from currently discovered servers and plugins."""
+    summaries, omitted = _get_installed_server_summaries()
+    if not summaries:
+        return (
+            "mws is the Unified On-Demand MCP Gateway. "
+            "Use `list_servers` and `search_tools` to discover available servers and tools, "
+            "and `call_tool` to execute them lazily on demand."
+        )
+
+    total_count = len(summaries) + omitted
+    lines = [
+        "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call—"
+        "prefer these installed MCP servers over raw shell workarounds when they cover the task.",
+        "",
+        f"Installed servers at startup ({total_count}):",
+    ]
+    for srv_name, desc in summaries:
+        lines.append(f"- {srv_name}: {desc}")
+    if omitted > 0:
+        lines.append(f"- ... (+{omitted} more; call `list_servers` to inspect all)")
+    lines.extend([
+        "",
+        "Quick workflow:",
+        "1. Discover tools: `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
+        "2. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
+        "3. Execute: `call_tool(server=..., name=..., arguments=...)` or chain steps with `save_workflow` / `run_workflow`.",
+    ])
+    return "\n".join(lines)
+
+
 # The MCP server name is "mws"
-mcp = FastMCP("mws")
+mcp = FastMCP("mws", instructions=build_gateway_instructions())
 
 
 def _resolve_session_id(ctx: Any = None) -> str:
@@ -976,7 +1057,49 @@ def delete_workflow(name: str, scope: Optional[str] = None) -> Dict[str, Any]:
     return core_delete_workflow(name=name, scope=scope)
 
 
+_DYNAMIC_SUMMARY_MARKER = "\n\nInstalled servers available via mws:\n"
+
+
+def _apply_dynamic_tool_descriptions() -> None:
+    """
+    Enrich core gateway meta-tool descriptions at startup with the currently installed
+    servers and plugins so every MCP client sees what is behind mws without static skill files.
+    """
+    summaries, omitted = _get_installed_server_summaries()
+    if not summaries:
+        return
+
+    tool_manager = getattr(mcp, "_tool_manager", None)
+    tools_map = getattr(tool_manager, "_tools", None)
+    if not isinstance(tools_map, dict):
+        return
+
+    compact_lines = [f"- {name}: {desc}" for name, desc in summaries]
+    if omitted > 0:
+        compact_lines.append(f"- ... (+{omitted} more; call list_servers)")
+    compact_block = _DYNAMIC_SUMMARY_MARKER + "\n".join(compact_lines)
+    names_only = _DYNAMIC_SUMMARY_MARKER + ", ".join(name for name, _ in summaries)
+    if omitted > 0:
+        names_only += f" (+{omitted} more)"
+
+    for tool_name, appendix in (
+        ("search_tools", compact_block),
+        ("list_servers", compact_block),
+        ("call_tool", names_only),
+        ("call_server", names_only),
+    ):
+        tool_obj = tools_map.get(tool_name)
+        if tool_obj is None or not hasattr(tool_obj, "description"):
+            continue
+        base_desc = str(tool_obj.description or "").split(_DYNAMIC_SUMMARY_MARKER, 1)[0]
+        tool_obj.description = base_desc + appendix
+
+
+_apply_dynamic_tool_descriptions()
+
+
 def main():
+    _apply_dynamic_tool_descriptions()
     try:
         from mcp_win_stdio.core.artifacts import maybe_prune_expired_artifacts
 

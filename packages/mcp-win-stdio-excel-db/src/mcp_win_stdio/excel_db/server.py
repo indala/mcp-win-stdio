@@ -18,7 +18,11 @@ from mcp_win_stdio.excel_db.auditor import compare_master_datasets as audit_comp
 from mcp_win_stdio.excel_db.auditor import reconcile_db_vs_excel as audit_reconcile
 from mcp_win_stdio.excel_db.engine import run_cross_source_query
 from mcp_win_stdio.excel_db.migrator import generate_master_migration_plan as gen_migration_plan
+from mcp_win_stdio.excel_db.migrator import (
+    generate_multi_table_migration_plan as gen_multi_table_migration_plan,
+)
 from mcp_win_stdio.excel_db.migrator import sync_master_to_db as execute_sync
+from mcp_win_stdio.excel_db.migrator import sync_multi_table_to_db as execute_multi_table_sync
 from mcp_win_stdio.excel_db.stream import py_template_pipeline as run_py_template_pipeline
 from mcp_win_stdio.excel_db.stream import stream_db_to_excel, stream_db_to_template, stream_excel_to_db
 
@@ -407,6 +411,58 @@ def sync_master_to_db(
         db_resolver_func=_get_db_config,
     )
     return res
+
+
+@mcp.tool()
+def generate_multi_table_migration_plan(
+    excel_path: str,
+    table_mappings_json: Union[List[Dict[str, Any]], str],
+    connection_name_or_url: Optional[str] = None,
+    output_sql_path: Optional[str] = None,
+    on_conflict_action: str = "update",
+) -> Dict[str, Any]:
+    """
+    Generate a single atomic PostgreSQL/MySQL migration script from multiple sheets in an Excel workbook.
+    Each item in table_mappings_json specifies:
+      - sheet_name: Sheet name or 0-based index
+      - target_table: Destination DB table
+      - key_columns: List of primary/unique key columns
+      - column_mapping: Dict mapping Excel headers to DB columns
+      - fk_lookups: Optional FK lookup definitions
+      - on_conflict_action: Optional override ('update' or 'nothing')
+    """
+    mappings = json.loads(table_mappings_json) if isinstance(table_mappings_json, str) else table_mappings_json
+    return gen_multi_table_migration_plan(
+        excel_path=excel_path,
+        table_mappings=mappings,
+        connection_name_or_url=connection_name_or_url,
+        output_sql_path=output_sql_path,
+        on_conflict_action=on_conflict_action,
+        db_resolver_func=_get_db_config,
+    )
+
+
+@mcp.tool()
+def sync_multi_table_to_db(
+    excel_path: str,
+    table_mappings_json: Union[List[Dict[str, Any]], str],
+    connection_name_or_url: str,
+    dry_run: bool = True,
+    on_conflict_action: str = "update",
+) -> Dict[str, Any]:
+    """
+    Synchronize multiple Excel sheets into multiple database tables within a single atomic transaction.
+    Dry-run mode (default) validates all constraints and rolls back safely with zero side effects.
+    """
+    mappings = json.loads(table_mappings_json) if isinstance(table_mappings_json, str) else table_mappings_json
+    return execute_multi_table_sync(
+        excel_path=excel_path,
+        table_mappings=mappings,
+        connection_name_or_url=connection_name_or_url,
+        dry_run=dry_run,
+        on_conflict_action=on_conflict_action,
+        db_resolver_func=_get_db_config,
+    )
 
 
 @mcp.tool()
