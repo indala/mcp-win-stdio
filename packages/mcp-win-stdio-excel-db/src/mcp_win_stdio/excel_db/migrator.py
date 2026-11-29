@@ -425,6 +425,8 @@ def sync_master_to_db(
             "status": "aborted",
             "reason": f"Foreign key validation failed for {plan['fk_unresolved_errors_count']} rows.",
             "fk_errors": plan["fk_errors_sample"],
+            "dialect": plan["dialect"],
+            "dialect_warnings": plan["dialect_warnings"],
         }
 
     db_url = db_resolver_func(connection_name_or_url) if db_resolver_func else connection_name_or_url
@@ -459,6 +461,8 @@ def sync_master_to_db(
         "dry_run": dry_run,
         "rows_processed": executed_count,
         "target_table": target_table,
+        "dialect": plan["dialect"],
+        "dialect_warnings": plan["dialect_warnings"],
         "duration_seconds": round(duration, 3),
     }
 
@@ -633,6 +637,8 @@ def sync_multi_table_to_db(
             "reason": f"Foreign key validation failed for {plan['fk_unresolved_errors_count']} rows.",
             "fk_errors": plan["fk_errors_sample"],
             "tables": plan["tables"],
+            "dialect": plan["dialect"],
+            "dialect_warnings": plan["dialect_warnings"],
         }
 
     db_url = db_resolver_func(connection_name_or_url) if db_resolver_func else connection_name_or_url
@@ -669,5 +675,7 @@ def sync_multi_table_to_db(
         "tables_count": plan["tables_count"],
         "rows_processed": executed_count,
         "tables": plan["tables"],
+        "dialect": plan["dialect"],
+        "dialect_warnings": plan["dialect_warnings"],
         "duration_seconds": round(duration, 3),
     }

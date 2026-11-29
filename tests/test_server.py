@@ -1742,6 +1742,7 @@ def test_migrator_mysql_escaping_and_parameterized_execution(tmp_path):
         assert any("INSERT IGNORE" in w for w in plan_ignore["dialect_warnings"])
 
         # Verify sync_master_to_db executes parameterized SQL with bind params (not interpolated literals)
+        # and surfaces dialect + dialect_warnings in its response
         sync_res = sync_master_to_db(
             excel_path=str(xl_path),
             target_table="materials",
@@ -1751,6 +1752,8 @@ def test_migrator_mysql_escaping_and_parameterized_execution(tmp_path):
             dry_run=True,
         )
         assert sync_res["status"] == "dry_run_success"
+        assert sync_res["dialect"] == "mysql"
+        assert any("ON DUPLICATE KEY UPDATE" in w for w in sync_res["dialect_warnings"])
         fake_conn.execute.assert_called_once()
         exec_args, exec_kwargs = fake_conn.execute.call_args
         assert not exec_kwargs
@@ -1758,6 +1761,46 @@ def test_migrator_mysql_escaping_and_parameterized_execution(tmp_path):
         assert ":p_0" in str(clause) and ":p_1" in str(clause)
         assert bind_params == {"p_0": r"M\'1", "p_1": r"Steel\Grade'A"}
         fake_trans.rollback.assert_called_once()
+
+        # Verify MCP tool wrappers (sync_master_to_db and sync_multi_table_to_db) surface dialect_warnings
+        from mcp_win_stdio.excel_db import server as excel_db_server
+
+        mcp_single_res = excel_db_server.sync_master_to_db(
+            excel_path=str(xl_path),
+            target_table="materials",
+            key_columns=["code"],
+            column_mapping_json={"Code": "code", "Name": "name"},
+            connection_name_or_url="mysql://user:pass@localhost/db",
+            dry_run=True,
+        )
+        assert mcp_single_res["dialect"] == "mysql"
+        assert any("ON DUPLICATE KEY UPDATE" in w for w in mcp_single_res["dialect_warnings"])
+
+        mcp_multi_res = excel_db_server.sync_multi_table_to_db(
+            excel_path=str(xl_path),
+            table_mappings_json=[
+                {
+                    "sheet_name": 0,
+                    "target_table": "materials",
+                    "key_columns": ["code"],
+                    "column_mapping": {"Code": "code", "Name": "name"},
+                    "on_conflict_action": "update",
+                },
+                {
+                    "sheet_name": 0,
+                    "target_table": "materials_archive",
+                    "key_columns": ["code"],
+                    "column_mapping": {"Code": "code", "Name": "name"},
+                    "on_conflict_action": "nothing",
+                },
+            ],
+            connection_name_or_url="mysql://user:pass@localhost/db",
+            dry_run=True,
+        )
+        assert mcp_multi_res["status"] == "dry_run_success"
+        assert mcp_multi_res["dialect"] == "mysql"
+        assert any("ON DUPLICATE KEY UPDATE" in w for w in mcp_multi_res["dialect_warnings"])
+        assert any("INSERT IGNORE" in w for w in mcp_multi_res["dialect_warnings"])
     finally:
         migrator.create_engine = orig_create_engine
 
