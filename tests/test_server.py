@@ -1593,8 +1593,10 @@ def test_process_pool_cleanup_handles_exited_leader(tmp_path, monkeypatch):
                 assert False, f"Grandchild PID {grandchild_pid} is still running after cleanup"
             except ProcessLookupError:
                 pass  # Expected: process terminated
-            except PermissionError:
-                pass  # Process exists but we lack permission — acceptable on some systems
+            except PermissionError as exc:
+                raise AssertionError(
+                    f"Grandchild PID {grandchild_pid} still exists or cannot be verified: {exc}"
+                ) from exc
     finally:
         mcp_proc.kill_process_tree()
 
@@ -1654,5 +1656,184 @@ def test_migrator_validates_and_quotes_sql_identifiers():
             key_columns=["code"],
             column_mapping={"Code": "code"},
         )
+
+
+def test_migrator_mysql_escaping_and_parameterized_execution(tmp_path):
+    """Verify MySQL dialect-aware literal escaping (backslash/quote) and parameterized execution."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import pandas as pd
+    from mcp_win_stdio.excel_db import migrator
+    from mcp_win_stdio.excel_db.migrator import (
+        _clean_sql_val,
+        _generate_table_statements,
+        generate_master_migration_plan,
+        sync_master_to_db,
+    )
+
+    mysql_engine = SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+    pg_engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    # Default MySQL SQL mode treats backslash as escape character:
+    # A literal `\'` must render as `\\''` so MySQL does not treat `\'` as an escaped quote.
+    tricky_vals = [
+        r"plain\backslash",
+        "single'quote",
+        r"combo\'quote",
+        r"double\\'quote",
+        r"\'",
+    ]
+    for val in tricky_vals:
+        my_lit = _clean_sql_val(val, engine=mysql_engine)
+        pg_lit = _clean_sql_val(val, engine=pg_engine)
+        # In MySQL default mode, every backslash must be doubled and every quote doubled
+        assert my_lit.startswith("'") and my_lit.endswith("'")
+        inner_my = my_lit[1:-1]
+        assert inner_my == val.replace("\\", "\\\\").replace("'", "''")
+        # PostgreSQL standard_conforming_strings keeps backslash literal
+        assert pg_lit[1:-1] == val.replace("'", "''")
+
+    df = pd.DataFrame([{"Code": r"M\'1", "Name": r"Steel\Grade'A"}])
+    stmts_my, errs, _ = _generate_table_statements(
+        df=df,
+        target_table="materials",
+        key_columns=["code"],
+        column_mapping={"Code": "code", "Name": "name"},
+        engine=mysql_engine,
+    )
+    assert errs == []
+    assert r"'M\\''1'" in stmts_my[0]
+    assert r"'Steel\\Grade''A'" in stmts_my[0]
+
+    # Verify plan surfaces MySQL conflict semantic warnings
+    xl_path = tmp_path / "mysql_test.xlsx"
+    df.to_excel(xl_path, index=False)
+
+    fake_conn = MagicMock()
+    fake_trans = MagicMock()
+    fake_conn.begin.return_value = fake_trans
+    fake_engine = MagicMock()
+    fake_engine.dialect = SimpleNamespace(name="mysql")
+    fake_engine.connect.return_value.__enter__.return_value = fake_conn
+
+    orig_create_engine = migrator.create_engine
+    migrator.create_engine = lambda *a, **kw: fake_engine
+    try:
+        plan_update = generate_master_migration_plan(
+            excel_path=str(xl_path),
+            target_table="materials",
+            key_columns=["code"],
+            column_mapping={"Code": "code", "Name": "name"},
+            connection_name_or_url="mysql://user:pass@localhost/db",
+            on_conflict_action="update",
+        )
+        assert plan_update["dialect"] == "mysql"
+        assert any("ON DUPLICATE KEY UPDATE" in w for w in plan_update["dialect_warnings"])
+
+        plan_ignore = generate_master_migration_plan(
+            excel_path=str(xl_path),
+            target_table="materials",
+            key_columns=["code"],
+            column_mapping={"Code": "code", "Name": "name"},
+            connection_name_or_url="mysql://user:pass@localhost/db",
+            on_conflict_action="nothing",
+        )
+        assert any("INSERT IGNORE" in w for w in plan_ignore["dialect_warnings"])
+
+        # Verify sync_master_to_db executes parameterized SQL with bind params (not interpolated literals)
+        sync_res = sync_master_to_db(
+            excel_path=str(xl_path),
+            target_table="materials",
+            key_columns=["code"],
+            column_mapping={"Code": "code", "Name": "name"},
+            connection_name_or_url="mysql://user:pass@localhost/db",
+            dry_run=True,
+        )
+        assert sync_res["status"] == "dry_run_success"
+        fake_conn.execute.assert_called_once()
+        exec_args, exec_kwargs = fake_conn.execute.call_args
+        assert not exec_kwargs
+        clause, bind_params = exec_args
+        assert ":p_0" in str(clause) and ":p_1" in str(clause)
+        assert bind_params == {"p_0": r"M\'1", "p_1": r"Steel\Grade'A"}
+        fake_trans.rollback.assert_called_once()
+    finally:
+        migrator.create_engine = orig_create_engine
+
+
+def test_mcp_process_windows_resume_failure_terminates_and_raises(monkeypatch):
+    """Verify failed NTSTATUS or exception in NtResumeProcess aborts startup and cleans up."""
+    import ctypes
+    from types import SimpleNamespace
+
+    import pytest
+
+    from mcp_win_stdio.server.process_pool import MCPProcess
+
+    if sys.platform != "win32":
+        pytest.skip("Windows-specific NtResumeProcess test")
+
+    # Use a callable object so .argtypes / .restype assignment and call both work
+    class FakeNtResume:
+        def __init__(self, result=0, exc=None):
+            self.argtypes = None
+            self.restype = None
+            self._result = result
+            self._exc = exc
+
+        def __call__(self, h):
+            if self._exc is not None:
+                raise self._exc
+            return self._result
+
+    class FakeWindll:
+        def __init__(self, nt_resume):
+            self.ntdll = SimpleNamespace(NtResumeProcess=nt_resume)
+
+    killed_pids = []
+    orig_kill = MCPProcess.kill_process_tree
+
+    def spy_kill(self):
+        killed_pids.append(self.pid)
+        return orig_kill(self)
+
+    monkeypatch.setattr(MCPProcess, "kill_process_tree", spy_kill)
+
+    # Case A: Non-zero NTSTATUS
+    monkeypatch.setattr(ctypes, "windll", FakeWindll(FakeNtResume(result=-1073741816)), raising=False)
+    with pytest.raises(RuntimeError, match="NtResumeProcess failed"):
+        MCPProcess(name="resume-fail-status", command=sys.executable, args=["-c", "import time; time.sleep(10)"])
+    assert len(killed_pids) == 1
+
+    # Case B: Exception during NtResumeProcess
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        FakeWindll(FakeNtResume(exc=OSError("access denied"))),
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="Failed to resume suspended MCP server"):
+        MCPProcess(name="resume-fail-exc", command=sys.executable, args=["-c", "import time; time.sleep(10)"])
+    assert len(killed_pids) == 2
+
+    # Case C: Missing process handle on a Popen-like object with _handle=None
+    class MissingHandleProc:
+        pid = 99999
+        _handle = None
+        stdin = None
+        stdout = None
+        stderr = None
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("mcp_win_stdio.server.process_pool.subprocess.Popen", lambda *a, **kw: MissingHandleProc())
+    with pytest.raises(RuntimeError, match="Missing process handle"):
+        MCPProcess(name="resume-missing-handle", command="python", args=["-c", "pass"])
+    assert len(killed_pids) == 3
 
 
