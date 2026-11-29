@@ -86,8 +86,15 @@ def _clean_sql_val(v: Any, engine: Any = None) -> str:
         if math.isnan(v) or math.isinf(v):
             return "NULL"
         return str(v)
-    _, dialect_obj = _resolve_dialect(engine)
-    compiled = literal(str(v)).compile(dialect=dialect_obj, compile_kwargs={"literal_binds": True})
+    dialect_name, dialect_obj = _resolve_dialect(engine)
+    value = str(v)
+    if dialect_name == "postgresql":
+        # PostgreSQL's default standard_conforming_strings=on treats backslashes
+        # literally. Escape only single quotes; SQLAlchemy's generic PostgreSQL
+        # literal processor doubles backslashes, which changes the stored value
+        # under the default server setting.
+        return "'" + value.replace("'", "''") + "'"
+    compiled = literal(value).compile(dialect=dialect_obj, compile_kwargs={"literal_binds": True})
     return str(compiled)
 
 
