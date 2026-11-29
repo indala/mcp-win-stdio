@@ -332,7 +332,10 @@ def _get_workbook_lock(path: str) -> threading.RLock:
 
 @contextmanager
 def _workbook_write_lock(*paths: Optional[str]):
-    """Serialize concurrent read-modify-save operations targeting the same workbook file(s)."""
+    """Serialize in-process concurrent read-modify-save operations targeting the same workbook file(s).
+
+    Note: Uses process-local threading.RLock instances; does not coordinate across separate OS processes.
+    """
     unique_paths = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p})
     locks = [_get_workbook_lock(p) for p in unique_paths]
     acquired: List[threading.RLock] = []
@@ -1257,8 +1260,9 @@ def batch_update_sheets(
     create_missing_sheets: bool = False,
 ) -> Dict[str, Any]:
     """
-    Apply cell updates and/or range writes across multiple worksheets in a single atomic workbook load/save.
-    Prevents race conditions and lost edits when updating several sheets in the same workbook.
+    Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save.
+    Serializes concurrent in-process edits targeting the same workbook (process-local threading.RLock;
+    not a cross-process file lock).
 
     Each item in sheet_operations supports:
       - sheet_name: Target worksheet name or 0-based index (optional; defaults to active sheet).

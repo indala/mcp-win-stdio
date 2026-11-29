@@ -1160,7 +1160,7 @@ wheels = [
 
 [[package]]
 name = "mcp-win-stdio"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
@@ -1261,7 +1261,7 @@ provides-extras = ["excel", "word", "explorer", "tsc", "db", "git", "ssh", "rag"
 
 [[package]]
 name = "mcp-win-stdio-arch"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-arch" }
 dependencies = [
     { name = "mcp" },
@@ -1280,7 +1280,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-db"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-db" }
 dependencies = [
     { name = "mcp" },
@@ -1299,7 +1299,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-excel"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-excel" }
 dependencies = [
     { name = "mcp" },
@@ -1324,7 +1324,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-excel-db"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-excel-db" }
 dependencies = [
     { name = "mcp" },
@@ -1347,7 +1347,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-explorer"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-explorer" }
 dependencies = [
     { name = "mcp" },
@@ -1367,7 +1367,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-git"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-git" }
 dependencies = [
     { name = "mcp" },
@@ -1382,7 +1382,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-rag"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-rag" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -1409,7 +1409,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-ssh"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-ssh" }
 dependencies = [
     { name = "cryptography" },
@@ -1428,7 +1428,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-tsc"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-tsc" }
 dependencies = [
     { name = "mcp" },
@@ -1443,7 +1443,7 @@ requires-dist = [
 
 [[package]]
 name = "mcp-win-stdio-word"
-version = "0.5.5"
+version = "0.5.6"
 source = { editable = "packages/mcp-win-stdio-word" }
 dependencies = [
     { name = "mcp" },

@@ -280,6 +280,7 @@ def read_artifact_payload(
     offset: int = 0,
     limit: int = 50,
     query: Optional[str] = None,
+    char_offset: int = 0,
 ) -> Dict[str, Any]:
     """
     Safely read, paginate, and filter an artifact file.
@@ -343,30 +344,46 @@ def read_artifact_payload(
 
         # Guard against a single massive line exceeding context budget
         max_page_chars = 16_000
+        safe_char_offset = max(0, char_offset)
         bounded_lines: List[str] = []
         used_chars = 0
-        for ln in paged_lines:
+        next_char_offset: Optional[int] = None
+        truncated_line_offset: Optional[int] = None
+        for idx, ln in enumerate(paged_lines):
+            base_char_offset = safe_char_offset if idx == 0 else 0
+            if base_char_offset > 0:
+                ln = ln[base_char_offset:]
             remaining = max_page_chars - used_chars
             if remaining <= 0:
                 break
             if len(ln) > remaining:
-                bounded_lines.append(ln[:remaining] + "... [line truncated]")
+                next_char_offset = base_char_offset + remaining
+                truncated_line_offset = start + idx
+                bounded_lines.append(
+                    ln[:remaining]
+                    + f"... [line truncated; pass offset={truncated_line_offset}, char_offset={next_char_offset} to continue]"
+                )
                 used_chars += remaining
                 break
             bounded_lines.append(ln)
             used_chars += len(ln)
 
         actual_end = start + len(bounded_lines)
-        return {
+        resp: Dict[str, Any] = {
             "handle": clean_handle,
             "total_items": total_lines,
             "matched_items": matched_total,
             "offset": start,
+            "char_offset": safe_char_offset,
             "limit": safe_limit,
             "returned_items": len(bounded_lines),
-            "has_more": actual_end < matched_total,
+            "has_more": (actual_end < matched_total) or (next_char_offset is not None),
             "items": bounded_lines,
         }
+        if next_char_offset is not None:
+            resp["next_char_offset"] = next_char_offset
+            resp["truncated_line_offset"] = truncated_line_offset
+        return resp
 
     # Slice and paginate if list or dict with list
     rows_container = None

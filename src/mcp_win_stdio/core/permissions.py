@@ -322,6 +322,7 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
 }
 
 ALL_KNOWN_TOOLS: Set[Tuple[str, str]] = SAFE_READ_TOOLS | MUTATING_TOOLS
+BUILTIN_SERVER_NAMES: Set[str] = {srv for srv, _ in ALL_KNOWN_TOOLS}
 
 # Mapping from tool_name to set of server names hosting that tool
 TOOL_TO_SERVERS_MAP: Dict[str, Set[str]] = {}
@@ -447,11 +448,11 @@ def check_tool_permission(
     )
 
     if eff_auth == "none" and not eff_allow_sens:
-        if (srv, tool) in UNAUTHENTICATED_RESTRICTED_TOOLS or srv == "ssh":
+        if (srv, tool) in UNAUTHENTICATED_RESTRICTED_TOOLS or srv == "ssh" or srv not in BUILTIN_SERVER_NAMES:
             return (
                 False,
-                f"Access Denied: Tool '{tool}' on server '{server}' accesses sensitive local or infrastructure "
-                f"data and is restricted on unauthenticated public tunnels (--auth none). "
+                f"Access Denied: Tool '{tool}' on server '{server}' accesses sensitive local, infrastructure, "
+                f"or external MCP capabilities and is restricted on unauthenticated public tunnels (--auth none). "
                 f"Use '--auth bearer' for protected access, or start the tunnel with '--allow-sensitive-reads'.",
             )
 
@@ -504,7 +505,11 @@ def check_capability_permission(
     )
 
     if eff_auth == "none" and not eff_allow_sens:
-        is_sensitive_server = srv == "ssh" or any(s == srv for s, _ in UNAUTHENTICATED_RESTRICTED_TOOLS)
+        is_sensitive_server = (
+            srv == "ssh"
+            or srv not in BUILTIN_SERVER_NAMES
+            or any(s == srv for s, _ in UNAUTHENTICATED_RESTRICTED_TOOLS)
+        )
         if is_sensitive_server and capability_method in ("resources/read", "prompts/get"):
             return (
                 False,

@@ -87,6 +87,18 @@ class MCPProcess:
         )
         self.pid = self.proc.pid
         self._initialized = False
+        self._job = None
+        if sys.platform == "win32":
+            try:
+                from mcp_win_stdio.core.hub.win32_job import Win32JobObject
+
+                job = Win32JobObject()
+                if job.handle and job.assign_process(self.proc):
+                    self._job = job
+                else:
+                    job.close()
+            except Exception:
+                self._job = None
 
         # Continuously drain stderr into bounded ring buffer to prevent pipe deadlock
         self._stderr_buffer: collections.deque[str] = collections.deque(maxlen=100)
@@ -136,12 +148,24 @@ class MCPProcess:
 
     def kill_process_tree(self) -> None:
         """
-        Force-terminate the child process and its process tree, reap the process handle,
-        and close stdio pipes / reader threads.
+        Force-terminate the child process and its process tree (including surviving descendants
+        when the direct child has already exited), reap the process handle, and close pipes/threads.
         Guarded against killing self, 0, or invalid PIDs.
         """
-        if self.is_alive() and self.pid and self.pid > 0 and self.pid != os.getpid():
-            if sys.platform == "win32":
+        valid_pid = bool(self.pid and self.pid > 0 and self.pid != os.getpid())
+        if sys.platform == "win32":
+            job = getattr(self, "_job", None)
+            if job is not None:
+                try:
+                    job.terminate()
+                except Exception:
+                    pass
+                try:
+                    job.close()
+                except Exception:
+                    pass
+                self._job = None
+            if valid_pid and self.is_alive():
                 try:
                     subprocess.run(
                         ["taskkill", "/F", "/T", "/PID", str(self.pid)],
@@ -158,14 +182,20 @@ class MCPProcess:
                         self.proc.kill()
                     except Exception:
                         pass
-            else:
+        elif valid_pid:
+            # With start_new_session=True, child PID is also the process group ID.
+            # Kill the entire process group even if the direct child already exited.
+            try:
                 try:
                     pgid = os.getpgid(self.pid)
-                    if pgid != os.getpgrp():
-                        os.killpg(pgid, signal.SIGKILL)
-                    else:
-                        self.proc.kill()
-                except Exception:
+                except ProcessLookupError:
+                    pgid = self.pid
+                if pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGKILL)
+                elif self.is_alive():
+                    self.proc.kill()
+            except Exception:
+                if self.is_alive():
                     try:
                         self.proc.kill()
                     except Exception:

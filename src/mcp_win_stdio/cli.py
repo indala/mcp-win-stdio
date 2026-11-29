@@ -3134,11 +3134,39 @@ def _is_self_mws_entry(command: str, cmd_args: List[str]) -> bool:
     return False
 
 
+def _format_redacted_args(cmd_args: List[Any]) -> str:
+    """Format CLI args for display while redacting embedded credentials and secret flag values."""
+    from mcp_win_stdio.core.hub.secrets import REDACTED_MARKER, SENSITIVE_KEY_PATTERN, redact_sensitive_data
+
+    sensitive_flags = {"-p", "--pwd", "--key", "--token", "--secret", "--password", "--passwd", "--api-key", "--apikey", "--auth"}
+    masked: List[str] = []
+    mask_next = False
+    for raw in cmd_args or []:
+        arg = str(raw)
+        if mask_next:
+            masked.append(REDACTED_MARKER)
+            mask_next = False
+            continue
+        low = arg.lower()
+        if low in sensitive_flags or (low.startswith("--") and "=" not in low and SENSITIVE_KEY_PATTERN.search(low)):
+            masked.append(arg)
+            mask_next = True
+            continue
+        if "=" in arg:
+            k, v = arg.split("=", 1)
+            if SENSITIVE_KEY_PATTERN.search(k):
+                masked.append(f"{k}={REDACTED_MARKER}")
+                continue
+        masked.append(redact_sensitive_data(arg))
+    return " ".join(masked)
+
+
 def _test_foreign_mcp_spec(name: str, spec: Dict[str, Any]) -> bool:
     """Spawn a foreign MCP spec, run initialize + tools/list, and report result."""
     from mcp_win_stdio.server.process_pool import MCPProcess
 
-    print(f"Testing '{name}' ({spec.get('command')} {' '.join(spec.get('args') or [])})...")
+    safe_args = _format_redacted_args(list(spec.get("args") or []))
+    print(f"Testing '{name}' ({spec.get('command')} {safe_args})...".rstrip())
     proc = None
     try:
         proc = MCPProcess(
@@ -3206,7 +3234,11 @@ def _prompt_env_map(existing: Optional[Dict[str, str]] = None) -> Dict[str, str]
     return env_map
 
 
-def _check_foreign_mcp_collision(name: str, existing_servers: Dict[str, Any]) -> Optional[str]:
+def _check_foreign_mcp_collision(
+    name: str,
+    existing_servers: Dict[str, Any],
+    allow_overwrite: bool = False,
+) -> Optional[str]:
     """Return an error string if 'name' is invalid or collides with a built-in/plugin/foreign MCP."""
     from mcp_win_stdio.server.config import canonicalize_server_name, validate_foreign_server_name
     from mcp_win_stdio.server.discovery import discover_builtin_and_plugin_servers
@@ -3216,9 +3248,13 @@ def _check_foreign_mcp_collision(name: str, existing_servers: Dict[str, Any]) ->
     except ValueError as e:
         return str(e)
 
-    # Check other entries in foreign_mcp.json
+    # Check entries in foreign_mcp.json
     for existing_name in existing_servers:
-        if existing_name != name and canonicalize_server_name(existing_name) == canonical:
+        if allow_overwrite and existing_name == name:
+            continue
+        if existing_name == name:
+            return f"Foreign MCP '{name}' already exists. Use 'mws mcp edit {name}' to update it."
+        if canonicalize_server_name(existing_name) == canonical:
             return (
                 f"Server name '{name}' collides with existing foreign MCP '{existing_name}' "
                 f"(both normalize to '{canonical}')."
@@ -3232,7 +3268,11 @@ def _check_foreign_mcp_collision(name: str, existing_servers: Dict[str, Any]) ->
     return None
 
 
-def _save_foreign_mcp_with_auto_test(name: str, entry: Dict[str, Any]) -> bool:
+def _save_foreign_mcp_with_auto_test(
+    name: str,
+    entry: Dict[str, Any],
+    allow_overwrite: bool = False,
+) -> bool:
     """Validate, auto-test, and atomically persist a foreign MCP entry (no bypass, no save-anyway)."""
     from mcp_win_stdio.core.config import FOREIGN_MCP_FILE
     from mcp_win_stdio.server.config import (
@@ -3248,7 +3288,9 @@ def _save_foreign_mcp_with_auto_test(name: str, entry: Dict[str, Any]) -> bool:
     try:
         with foreign_mcp_transaction():
             cfg = read_foreign_mcp_config()
-            collision_err = _check_foreign_mcp_collision(name, cfg.get("mcpServers", {}))
+            collision_err = _check_foreign_mcp_collision(
+                name, cfg.get("mcpServers", {}), allow_overwrite=allow_overwrite
+            )
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return False
@@ -3265,7 +3307,9 @@ def _save_foreign_mcp_with_auto_test(name: str, entry: Dict[str, Any]) -> bool:
     try:
         with foreign_mcp_transaction():
             cfg = read_foreign_mcp_config()
-            collision_err = _check_foreign_mcp_collision(name, cfg.get("mcpServers", {}))
+            collision_err = _check_foreign_mcp_collision(
+                name, cfg.get("mcpServers", {}), allow_overwrite=allow_overwrite
+            )
             if collision_err:
                 print(f"Error: {collision_err}", file=sys.stderr)
                 return False
@@ -3401,7 +3445,7 @@ def cmd_mcp_edit(args: argparse.Namespace) -> None:
     if existing.get("disabled") is True:
         updated["disabled"] = True
 
-    _save_foreign_mcp_with_auto_test(name, updated)
+    _save_foreign_mcp_with_auto_test(name, updated, allow_overwrite=True)
 
 
 def cmd_mcp_list(_args: argparse.Namespace) -> None:
@@ -3426,7 +3470,7 @@ def cmd_mcp_list(_args: argparse.Namespace) -> None:
             continue
         status = "disabled" if spec.get("disabled") is True else "enabled"
         cmd = spec.get("command", "")
-        s_args = " ".join(str(a) for a in (spec.get("args") or []))
+        s_args = _format_redacted_args(list(spec.get("args") or []))
         env_keys = list((spec.get("env") or {}).keys()) if isinstance(spec.get("env"), dict) else []
         cwd = spec.get("cwd")
         print(f"  - {name} [{status}]: {cmd} {s_args}".rstrip())

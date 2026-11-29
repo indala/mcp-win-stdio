@@ -890,6 +890,7 @@ def read_artifact(
     offset: int = 0,
     limit: int = 50,
     query: Optional[str] = None,
+    char_offset: int = 0,
 ) -> Dict[str, Any]:
     """
     Page through or inspect large result payloads spilled to an artifact file.
@@ -897,13 +898,14 @@ def read_artifact(
 
     Args:
         handle: The artifact handle (e.g. 'art_20261112_f91a2b').
-        offset: Record offset to start reading from (default: 0).
-        limit: Maximum number of records to retrieve (default: 50).
+        offset: Record/line offset to start reading from (default: 0).
+        limit: Maximum number of records/lines to retrieve (default: 50).
         query: Optional case-insensitive substring search across records.
+        char_offset: Optional character offset within the first line for continuing a truncated long line (default: 0).
     """
     from mcp_win_stdio.core.artifacts import read_artifact_payload
 
-    return read_artifact_payload(handle=handle, offset=offset, limit=limit, query=query)
+    return read_artifact_payload(handle=handle, offset=offset, limit=limit, query=query, char_offset=char_offset)
 
 
 @mcp.tool()

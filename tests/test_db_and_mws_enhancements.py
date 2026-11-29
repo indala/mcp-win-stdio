@@ -700,8 +700,8 @@ def test_excel_db_multi_table_pipeline(tmp_path):
     assert plan["tables_count"] == 2
     assert plan["generated_statements_count"] == 8
     sql_text = sql_out.read_text(encoding="utf-8")
-    assert "INSERT INTO categories" in sql_text
-    assert "INSERT INTO items" in sql_text
+    assert 'INSERT INTO "categories"' in sql_text
+    assert 'INSERT INTO "items"' in sql_text
 
     # 3. Multi-table dry-run rolls back items, then commit persists all rows
     dry_res = sync_multi_table_to_db(

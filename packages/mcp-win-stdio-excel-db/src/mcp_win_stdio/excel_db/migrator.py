@@ -6,6 +6,7 @@ Generates transactional SQL upserts with FK pre-flight validation and executes d
 
 import json
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -13,6 +14,32 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import pandas as pd
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
 from sqlalchemy import create_engine, text
+
+_SQL_IDENT_PART_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_$]*\Z")
+
+
+def _quote_sql_identifier(ident: str, engine: Any = None, *, allow_qualified: bool = False) -> str:
+    """Validate and dialect-quote a SQL identifier (table or column) to prevent SQL injection."""
+    if not isinstance(ident, str) or not ident.strip():
+        raise ValueError(f"Invalid empty SQL identifier: {ident!r}")
+    raw = ident.strip()
+    parts = raw.split(".") if allow_qualified else [raw]
+    if not (1 <= len(parts) <= (3 if allow_qualified else 1)):
+        raise ValueError(f"Invalid SQL identifier '{ident}'.")
+
+    dialect_name = ""
+    if engine is not None and getattr(engine, "dialect", None) is not None:
+        dialect_name = str(getattr(engine.dialect, "name", "") or "").lower()
+    quote_char = "`" if dialect_name in ("mysql", "mariadb") else '"'
+
+    quoted_parts: List[str] = []
+    for part in parts:
+        if not _SQL_IDENT_PART_RE.match(part):
+            raise ValueError(
+                f"Invalid SQL identifier '{ident}': segment '{part}' contains disallowed characters."
+            )
+        quoted_parts.append(f"{quote_char}{part}{quote_char}")
+    return ".".join(quoted_parts)
 
 
 def _clean_sql_val(v: Any) -> str:
@@ -46,7 +73,10 @@ def _resolve_fk_mappings(engine, fk_lookups: Optional[Dict[str, Dict[str, str]]]
             lookup_col = spec.get("lookup_col", "code")
             id_col = spec.get("id_col", "id")
 
-            query = text(f"SELECT {lookup_col}, {id_col} FROM {tbl}")
+            q_tbl = _quote_sql_identifier(str(tbl or ""), engine=engine, allow_qualified=True)
+            q_lookup = _quote_sql_identifier(str(lookup_col or ""), engine=engine)
+            q_id = _quote_sql_identifier(str(id_col or ""), engine=engine)
+            query = text(f"SELECT {q_lookup}, {q_id} FROM {q_tbl}")
             rows = conn.execute(query).fetchall()
 
             # Map both exact and lowercase lookup
@@ -82,6 +112,10 @@ def _generate_table_statements(
     unmapped_keys = [k for k in key_columns if k not in db_columns]
     if unmapped_keys:
         raise ValueError(f"Key columns {unmapped_keys} must be mapped in column_mapping for '{target_table}'.")
+
+    q_target_table = _quote_sql_identifier(target_table, engine=engine, allow_qualified=True)
+    q_db_columns = {c: _quote_sql_identifier(c, engine=engine) for c in db_columns}
+    q_key_columns = [_quote_sql_identifier(k, engine=engine) for k in key_columns]
 
     inv_mapping = {v: k for k, v in column_mapping.items()}
     update_cols = [c for c in db_columns if c not in key_columns]
@@ -122,18 +156,18 @@ def _generate_table_statements(
         if has_error:
             continue
 
-        col_list_str = ", ".join(db_columns)
+        col_list_str = ", ".join(q_db_columns[c] for c in db_columns)
         val_list_str = ", ".join([_clean_sql_val(row_data[c]) for c in db_columns])
 
         if on_conflict_action.lower() == "update" and update_cols:
-            update_clauses = [f"{c} = EXCLUDED.{c}" for c in update_cols]
-            conflict_sql = f"ON CONFLICT ({', '.join(key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
+            update_clauses = [f"{q_db_columns[c]} = EXCLUDED.{q_db_columns[c]}" for c in update_cols]
+            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
                 update_clauses
             )
         else:
-            conflict_sql = f"ON CONFLICT ({', '.join(key_columns)}) DO NOTHING"
+            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO NOTHING"
 
-        stmt = f"INSERT INTO {target_table} ({col_list_str})\nVALUES ({val_list_str})\n{conflict_sql};"
+        stmt = f"INSERT INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str})\n{conflict_sql};"
         statements.append(stmt)
 
     return statements, fk_errors, len(df)

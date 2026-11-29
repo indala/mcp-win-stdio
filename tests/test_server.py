@@ -1422,3 +1422,199 @@ def test_mcp_process_passes_env_and_cwd(tmp_path, monkeypatch):
     assert captured["cwd"] == str(tmp_path)
 
 
+def test_foreign_mcp_blocked_under_unauthenticated_read_write():
+    from mcp_win_stdio.core.permissions import check_capability_permission, check_tool_permission
+
+    ok, err = check_tool_permission(
+        "my-foreign",
+        "run_anything",
+        mode="read_write",
+        auth_mode="none",
+        allow_sensitive_reads=False,
+    )
+    assert not ok
+    assert "Access Denied" in (err or "")
+
+    cap_ok, cap_err = check_capability_permission(
+        "my-foreign",
+        "resources/read",
+        auth_mode="none",
+        allow_sensitive_reads=False,
+    )
+    assert not cap_ok
+    assert "Access Denied" in (cap_err or "")
+
+    ok_allowed, _ = check_tool_permission(
+        "my-foreign",
+        "run_anything",
+        mode="read_write",
+        auth_mode="none",
+        allow_sensitive_reads=True,
+    )
+    assert ok_allowed
+
+    ok_bearer, _ = check_tool_permission(
+        "my-foreign",
+        "run_anything",
+        mode="read_write",
+        auth_mode="bearer",
+        allow_sensitive_reads=False,
+    )
+    assert ok_bearer
+
+
+def test_foreign_mcp_add_rejects_overwrite_and_redacts_cli_args(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    import pytest
+
+    from mcp_win_stdio import cli
+    from mcp_win_stdio.server import config as srv_cfg
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+    monkeypatch.setattr(cli, "_test_foreign_mcp_spec", lambda name, spec: True)
+
+    srv_cfg.write_foreign_mcp_config(
+        {
+            "mcpServers": {
+                "ext-srv": {
+                    "command": "node",
+                    "args": ["--token", "supersecret99", "--api-key=secret_abc", "postgresql://u:pw123@db/app"],
+                }
+            }
+        }
+    )
+
+    # cmd_mcp_add must NOT overwrite an existing server with the same name
+    with pytest.raises(SystemExit):
+        cli.cmd_mcp_add(
+            argparse.Namespace(
+                name="ext-srv",
+                command_bin="python",
+                server_args=["-m", "other"],
+                env=[],
+                cwd=None,
+                desc=None,
+                json=None,
+            )
+        )
+    assert srv_cfg.read_foreign_mcp_config()["mcpServers"]["ext-srv"]["command"] == "node"
+
+    # cmd_mcp_list and _format_redacted_args must mask secret values in CLI args
+    cli.cmd_mcp_list(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert "supersecret99" not in out
+    assert "secret_abc" not in out
+    assert "pw123" not in out
+    assert "***REDACTED***" in out
+
+
+def test_artifact_long_line_char_offset_pagination(tmp_path, monkeypatch):
+    from mcp_win_stdio.core import artifacts
+
+    monkeypatch.setattr(artifacts, "ARTIFACTS_DIR", tmp_path)
+    long_line = ("A" * 16_000) + ("B" * 9_000)
+    handle, _, _ = artifacts.write_artifact_atomically({"text": long_line})
+
+    page1 = artifacts.read_artifact_payload(handle, offset=0, limit=1)
+    assert page1["has_more"] is True
+    assert page1["next_char_offset"] == 16_000
+    assert page1["truncated_line_offset"] == 0
+    assert page1["items"][0].startswith("A" * 100)
+    assert "char_offset=16000" in page1["items"][0]
+
+    page2 = artifacts.read_artifact_payload(handle, offset=0, limit=1, char_offset=16_000)
+    assert page2["has_more"] is False
+    assert page2["items"] == ["B" * 9_000]
+
+
+def test_process_pool_cleanup_handles_exited_leader(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    from mcp_win_stdio.server.process_pool import MCPProcess
+
+    # Spawn a leader that spawns a sleeping grandchild and immediately exits
+    marker_file = tmp_path / "grandchild_pid.txt"
+    leader_code = (
+        "import subprocess, sys, pathlib; "
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"pathlib.Path({str(marker_file)!r}).write_text(str(p.pid), encoding='utf-8')"
+    )
+    mcp_proc = MCPProcess(name="orphan-test", command=sys.executable, args=["-c", leader_code])
+    try:
+        deadline = time.time() + 5.0
+        while not marker_file.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert marker_file.exists()
+        grandchild_pid = int(marker_file.read_text(encoding="utf-8").strip())
+
+        # Wait until leader has exited (is_alive() becomes False)
+        mcp_proc.proc.wait(timeout=5.0)
+        assert not mcp_proc.is_alive()
+
+        # kill_process_tree must still terminate the surviving grandchild
+        mcp_proc.kill_process_tree()
+
+        if sys.platform == "win32":
+            import ctypes
+
+            SYNCHRONIZE = 0x00100000
+            h = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, grandchild_pid)
+            if h:
+                try:
+                    wait_res = ctypes.windll.kernel32.WaitForSingleObject(h, 2000)
+                    assert wait_res == 0  # WAIT_OBJECT_0: grandchild terminated
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(h)
+    finally:
+        mcp_proc.kill_process_tree()
+
+
+def test_migrator_validates_and_quotes_sql_identifiers():
+    from types import SimpleNamespace
+
+    import pandas as pd
+    import pytest
+    from mcp_win_stdio.excel_db.migrator import _generate_table_statements, _quote_sql_identifier
+
+    df = pd.DataFrame([{"Code": "M1", "Name": "Steel"}])
+    pg_engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    mysql_engine = SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+
+    stmts_pg, errs, _ = _generate_table_statements(
+        df=df,
+        target_table="public.materials",
+        key_columns=["code"],
+        column_mapping={"Code": "code", "Name": "name"},
+        engine=pg_engine,
+    )
+    assert errs == []
+    assert 'INSERT INTO "public"."materials" ("code", "name")' in stmts_pg[0]
+    assert 'ON CONFLICT ("code") DO UPDATE SET' in stmts_pg[0]
+
+    stmts_my, _, _ = _generate_table_statements(
+        df=df,
+        target_table="materials",
+        key_columns=["code"],
+        column_mapping={"Code": "code", "Name": "name"},
+        engine=mysql_engine,
+    )
+    assert "INSERT INTO `materials` (`code`, `name`)" in stmts_my[0]
+
+    for bad_ident in ["users; DROP TABLE x--", 'bad"ident', "col name", "", "a.b.c.d"]:
+        with pytest.raises(ValueError):
+            _quote_sql_identifier(bad_ident, allow_qualified=True)
+
+    with pytest.raises(ValueError):
+        _generate_table_statements(
+            df=df,
+            target_table="materials; DROP TABLE users--",
+            key_columns=["code"],
+            column_mapping={"Code": "code"},
+        )
+
+
