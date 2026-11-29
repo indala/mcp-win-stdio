@@ -64,8 +64,16 @@ class MCPProcess:
             env["PYTHONPATH"] = f"{combined}{os.pathsep}{existing_pp}" if existing_pp else combined
 
         creationflags = 0
+        start_suspended = False
         if sys.platform == "win32":
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            from mcp_win_stdio.core.hub.win32_job import CREATE_SUSPENDED
+
+            creationflags = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                | CREATE_SUSPENDED
+            )
+            start_suspended = True
 
         popen_kwargs: Dict[str, Any] = {
             "stdin": subprocess.PIPE,
@@ -99,6 +107,20 @@ class MCPProcess:
                     job.close()
             except Exception:
                 self._job = None
+            # Resume the suspended process regardless of job assignment success
+            if start_suspended:
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+
+                    ntdll = ctypes.windll.ntdll
+                    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+                    ntdll.NtResumeProcess.restype = ctypes.c_long
+                    h_proc = getattr(self.proc, "_handle", None)
+                    if h_proc is not None:
+                        ntdll.NtResumeProcess(int(h_proc))
+                except Exception:
+                    pass
 
         # Continuously drain stderr into bounded ring buffer to prevent pipe deadlock
         self._stderr_buffer: collections.deque[str] = collections.deque(maxlen=100)

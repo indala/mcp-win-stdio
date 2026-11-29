@@ -159,15 +159,31 @@ def _generate_table_statements(
         col_list_str = ", ".join(q_db_columns[c] for c in db_columns)
         val_list_str = ", ".join([_clean_sql_val(row_data[c]) for c in db_columns])
 
-        if on_conflict_action.lower() == "update" and update_cols:
-            update_clauses = [f"{q_db_columns[c]} = EXCLUDED.{q_db_columns[c]}" for c in update_cols]
-            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
-                update_clauses
-            )
-        else:
-            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO NOTHING"
+        # Detect dialect for MySQL vs PostgreSQL/SQLite upsert syntax
+        dialect_name = ""
+        if engine is not None and getattr(engine, "dialect", None) is not None:
+            dialect_name = str(getattr(engine.dialect, "name", "") or "").lower()
+        is_mysql = dialect_name in ("mysql", "mariadb")
 
-        stmt = f"INSERT INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str})\n{conflict_sql};"
+        if on_conflict_action.lower() == "update" and update_cols:
+            if is_mysql:
+                update_clauses = [f"{q_db_columns[c]} = VALUES({q_db_columns[c]})" for c in update_cols]
+                conflict_sql = "ON DUPLICATE KEY UPDATE\n    " + ",\n    ".join(update_clauses)
+            else:
+                update_clauses = [f"{q_db_columns[c]} = EXCLUDED.{q_db_columns[c]}" for c in update_cols]
+                conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
+                    update_clauses
+                )
+        else:
+            if is_mysql:
+                conflict_sql = None  # Will use INSERT IGNORE
+            else:
+                conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO NOTHING"
+
+        if is_mysql and conflict_sql is None:
+            stmt = f"INSERT IGNORE INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str});"
+        else:
+            stmt = f"INSERT INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str})\n{conflict_sql};"
         statements.append(stmt)
 
     return statements, fk_errors, len(df)

@@ -22,6 +22,33 @@ if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
 
+    # --- Explicit ctypes API declarations for 64-bit handle safety ---
+    _k32 = ctypes.windll.kernel32
+
+    _k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _k32.CreateJobObjectW.restype = wintypes.HANDLE
+
+    _k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
+    _k32.SetInformationJobObject.restype = wintypes.BOOL
+
+    _k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _k32.AssignProcessToJobObject.restype = wintypes.BOOL
+
+    _k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _k32.TerminateJobObject.restype = wintypes.BOOL
+
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
+
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+
+    _k32.ResumeThread.argtypes = [wintypes.HANDLE]
+    _k32.ResumeThread.restype = wintypes.DWORD
+
     class IO_COUNTERS(ctypes.Structure):
         _fields_ = [
             ("ReadOperationCount", ctypes.c_uint64),
@@ -85,8 +112,7 @@ class Win32JobObject:
     def _create_job_object(self) -> None:
         """Create the Win32 Job Object and configure kill-on-close policy."""
         try:
-            k32 = ctypes.windll.kernel32
-            handle = k32.CreateJobObjectW(None, self._name)
+            handle = _k32.CreateJobObjectW(None, self._name)
             if not handle:
                 err = ctypes.GetLastError()
                 logger.warning("Failed to create Win32 Job Object (err=%d)", err)
@@ -94,7 +120,7 @@ class Win32JobObject:
 
             info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            success = k32.SetInformationJobObject(
+            success = _k32.SetInformationJobObject(
                 handle,
                 JobObjectExtendedLimitInformation,
                 ctypes.byref(info),
@@ -103,7 +129,7 @@ class Win32JobObject:
             if not success:
                 err = ctypes.GetLastError()
                 logger.warning("Failed to set JobObjectExtendedLimitInformation (err=%d)", err)
-                k32.CloseHandle(handle)
+                _k32.CloseHandle(handle)
                 return
 
             self._handle = handle
@@ -129,14 +155,12 @@ class Win32JobObject:
             if not self._handle:
                 return False
 
-            k32 = ctypes.windll.kernel32
-
             # 1. Handle subprocess.Popen
             if isinstance(target, subprocess.Popen):
                 h_proc = getattr(target, "_handle", None)
                 if h_proc is not None:
                     # int(h_proc) gives the process handle
-                    res = k32.AssignProcessToJobObject(self._handle, int(h_proc))
+                    res = _k32.AssignProcessToJobObject(self._handle, int(h_proc))
                     if not res:
                         err = ctypes.GetLastError()
                         logger.warning("AssignProcessToJobObject failed for Popen (pid=%s, err=%d)", target.pid, err)
@@ -147,20 +171,20 @@ class Win32JobObject:
 
             # 2. Handle integer PID
             if isinstance(target, int):
-                h_proc = k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, target)
+                h_proc = _k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, target)
                 if not h_proc:
                     err = ctypes.GetLastError()
                     logger.warning("OpenProcess failed for PID %d (err=%d)", target, err)
                     return False
                 try:
-                    res = k32.AssignProcessToJobObject(self._handle, h_proc)
+                    res = _k32.AssignProcessToJobObject(self._handle, h_proc)
                     if not res:
                         err = ctypes.GetLastError()
                         logger.warning("AssignProcessToJobObject failed for PID %d (err=%d)", target, err)
                         return False
                     return True
                 finally:
-                    k32.CloseHandle(h_proc)
+                    _k32.CloseHandle(h_proc)
 
             return False
 
@@ -180,6 +204,8 @@ class Win32JobObject:
         if sys.platform == "win32":
             try:
                 ntdll = ctypes.windll.ntdll
+                ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+                ntdll.NtResumeProcess.restype = ctypes.c_long
                 h_proc = None
                 should_close = False
 
@@ -189,9 +215,8 @@ class Win32JobObject:
                         h_proc = int(raw_h)
 
                 if h_proc is None and isinstance(target, int):
-                    k32 = ctypes.windll.kernel32
                     PROCESS_SUSPEND_RESUME = 0x0800
-                    h_proc = k32.OpenProcess(PROCESS_SUSPEND_RESUME, False, target)
+                    h_proc = _k32.OpenProcess(PROCESS_SUSPEND_RESUME, False, target)
                     should_close = True
 
                 if not h_proc:
@@ -202,7 +227,7 @@ class Win32JobObject:
                     return status == 0
                 finally:
                     if should_close and h_proc:
-                        ctypes.windll.kernel32.CloseHandle(h_proc)
+                        _k32.CloseHandle(h_proc)
             except Exception as e:
                 logger.warning("Error resuming process: %s", e)
                 return False
@@ -224,8 +249,7 @@ class Win32JobObject:
         with self._lock:
             if not self._handle:
                 return False
-            k32 = ctypes.windll.kernel32
-            res = k32.TerminateJobObject(self._handle, exit_code)
+            res = _k32.TerminateJobObject(self._handle, exit_code)
             return bool(res)
 
     def close(self) -> None:
@@ -233,7 +257,7 @@ class Win32JobObject:
         with self._lock:
             if self._handle:
                 try:
-                    ctypes.windll.kernel32.CloseHandle(self._handle)
+                    _k32.CloseHandle(self._handle)
                 except Exception as e:
                     logger.debug("Error closing job handle: %s", e)
                 finally:

@@ -1567,9 +1567,34 @@ def test_process_pool_cleanup_handles_exited_leader(tmp_path, monkeypatch):
             if h:
                 try:
                     wait_res = ctypes.windll.kernel32.WaitForSingleObject(h, 2000)
-                    assert wait_res == 0  # WAIT_OBJECT_0: grandchild terminated
+                    assert wait_res == 0, f"Grandchild PID {grandchild_pid} did not terminate (WaitForSingleObject={wait_res})"
                 finally:
                     ctypes.windll.kernel32.CloseHandle(h)
+            else:
+                # OpenProcess failed — verify via tasklist that the process is truly gone
+                import subprocess as sp
+
+                result = sp.run(
+                    ["tasklist", "/FI", f"PID eq {grandchild_pid}", "/NH"],
+                    capture_output=True, text=True, timeout=5,
+                    creationflags=getattr(sp, "CREATE_NO_WINDOW", 0x08000000),
+                )
+                assert str(grandchild_pid) not in result.stdout, (
+                    f"Grandchild PID {grandchild_pid} still appears in tasklist after cleanup"
+                )
+        else:
+            # POSIX: verify grandchild is gone via signal probe
+            import os
+
+            time.sleep(0.3)  # brief settle
+            try:
+                os.kill(grandchild_pid, 0)
+                # If kill(pid, 0) succeeded, grandchild is still alive — fail
+                assert False, f"Grandchild PID {grandchild_pid} is still running after cleanup"
+            except ProcessLookupError:
+                pass  # Expected: process terminated
+            except PermissionError:
+                pass  # Process exists but we lack permission — acceptable on some systems
     finally:
         mcp_proc.kill_process_tree()
 
@@ -1604,6 +1629,19 @@ def test_migrator_validates_and_quotes_sql_identifiers():
         engine=mysql_engine,
     )
     assert "INSERT INTO `materials` (`code`, `name`)" in stmts_my[0]
+    assert "ON DUPLICATE KEY UPDATE" in stmts_my[0]
+    assert "`name` = VALUES(`name`)" in stmts_my[0]
+
+    # Verify MySQL "do nothing" uses INSERT IGNORE
+    stmts_my_ignore, _, _ = _generate_table_statements(
+        df=df,
+        target_table="materials",
+        key_columns=["code"],
+        column_mapping={"Code": "code", "Name": "name"},
+        engine=mysql_engine,
+        on_conflict_action="nothing",
+    )
+    assert "INSERT IGNORE INTO `materials`" in stmts_my_ignore[0]
 
     for bad_ident in ["users; DROP TABLE x--", 'bad"ident', "col name", "", "a.b.c.d"]:
         with pytest.raises(ValueError):
