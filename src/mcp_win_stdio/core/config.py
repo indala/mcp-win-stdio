@@ -26,13 +26,14 @@ GIT_REPOS_FILE = USER_DIR / "git_repos.json"
 TSC_PROJECTS_FILE = USER_DIR / "tsc_projects.json"
 RAG_DATA_DIR = USER_DIR / "rag_stores"
 SERVER_CUSTOM_FILE = USER_DIR / "server_custom.json"
+FOREIGN_MCP_FILE = USER_DIR / "foreign_mcp.json"
 SERVER_CACHE_FILE = USER_DIR / "server_cache.json"
 HUB_FILE = USER_DIR / "hub.yaml"
 HUB_FILE_JSON = USER_DIR / "hub.json"
 SERVERS_DIR = USER_DIR / "servers"
 
 DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
-    "version": "0.5.5",
+    "version": "0.5.6",
     "mode": "read_write",              # "read_write" | "read_only"
     "safe_writes": True,               # blocks naked UPDATE/DELETE without WHERE and TRUNCATE without allow_unfiltered
     "require_confirm_on_prod": False,  # optional user prompt before executing on prod env (default false)

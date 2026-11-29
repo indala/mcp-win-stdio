@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
 # ==============================================================================
 # Finding 1: SQL CTE Mutations & Before-Image Safety
 # ==============================================================================
@@ -497,6 +496,7 @@ class TestDestructiveDdlGuardrails:
 class TestPrePublishBlockers:
     def test_tunnel_provider_drains_large_logs_after_discovery_without_blocking(self):
         import subprocess
+
         from mcp_win_stdio.core.tunnel import MwsTunnelManager
 
         # Fake provider writes URL, then floods both stdout and stderr (>128KB each)
@@ -628,6 +628,7 @@ class TestArtifactLifecycleAndIsolation:
     def test_production_spill_and_reap_enforce_ttl_and_size_cap_even_without_new_writes(self, tmp_path, monkeypatch):
         import os
         import time as pytime
+
         import mcp_win_stdio.core.artifacts as artifacts
         from mcp_win_stdio.server.process_pool import ProcessPool
 
@@ -671,6 +672,7 @@ class TestArtifactLifecycleAndIsolation:
     def test_active_read_refreshes_ttl_while_expired_artifact_is_pruned(self, tmp_path, monkeypatch):
         import os
         import time as pytime
+
         import mcp_win_stdio.core.artifacts as artifacts
 
         art_dir = tmp_path / "artifacts"
@@ -702,6 +704,7 @@ class TestArtifactLifecycleAndIsolation:
 
     def test_background_reaper_thread_lifecycle_and_periodic_reap(self, tmp_path, monkeypatch):
         import time as pytime
+
         import mcp_win_stdio.core.artifacts as artifacts
         from mcp_win_stdio.server.process_pool import ProcessPool
 

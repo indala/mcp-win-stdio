@@ -1,17 +1,18 @@
 import time
 from unittest.mock import MagicMock
+
 import pytest
+from mcp_win_stdio.db.server import (
+    _CONNECTION_REGISTRY,
+    _RAW_CONFIG,
+    _extract_mysql_matched_changed_rows,
+    _get_connection,
+)
 from starlette.requests import Request
 from starlette.responses import Response
 
 from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
 from mcp_win_stdio.core.tunnel_auth import BearerAuthProvider
-from mcp_win_stdio.db.server import (
-    _extract_mysql_matched_changed_rows,
-    _get_connection,
-    _RAW_CONFIG,
-    _CONNECTION_REGISTRY,
-)
 
 
 def test_unknown_connection_alias_fails_fast():

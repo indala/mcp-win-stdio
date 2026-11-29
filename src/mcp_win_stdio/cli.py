@@ -3123,6 +3123,432 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
 
 
 
+def _is_self_mws_entry(command: str, cmd_args: List[str]) -> bool:
+    """Return True if a server entry invokes mws / mcp-win-stdio itself (prevents self-looping)."""
+    cmd_lower = os.path.basename(command or "").lower()
+    args_joined = " ".join(str(a).lower() for a in (cmd_args or []))
+    if cmd_lower in ("mws", "mws.exe", "mcp-win-stdio", "mcp-win-stdio.exe"):
+        return True
+    if "mcp_win_stdio" in args_joined and ("server" in args_joined or "run" in args_joined):
+        return True
+    return False
+
+
+def _test_foreign_mcp_spec(name: str, spec: Dict[str, Any]) -> bool:
+    """Spawn a foreign MCP spec, run initialize + tools/list, and report result."""
+    from mcp_win_stdio.server.process_pool import MCPProcess
+
+    print(f"Testing '{name}' ({spec.get('command')} {' '.join(spec.get('args') or [])})...")
+    proc = None
+    try:
+        proc = MCPProcess(
+            name=name,
+            command=spec["command"],
+            args=list(spec.get("args") or []),
+            env_overrides=spec.get("env") if isinstance(spec.get("env"), dict) else None,
+            cwd=spec.get("cwd"),
+        )
+        proc.initialize()
+        tools = proc.list_tools()
+        print(f"OK: '{name}' initialized and returned {len(tools)} tool(s):")
+        for t in tools[:15]:
+            tname = t.get("name", "<unnamed>") if isinstance(t, dict) else str(t)
+            print(f"  - {tname}")
+        if len(tools) > 15:
+            print(f"  ... and {len(tools) - 15} more")
+        return True
+    except Exception as e:
+        print(f"Test failed for '{name}': {e}", file=sys.stderr)
+        return False
+    finally:
+        if proc is not None:
+            proc.terminate()
+
+
+def _prompt_args_list(existing: Optional[List[str]] = None) -> List[str]:
+    """Prompt interactively for Arg 1, Arg 2, ... until blank."""
+    if existing:
+        print(f"Current args: {existing}")
+        keep = input("Keep current args? [Y/n]: ").strip().lower()
+        if keep in ("", "y", "yes"):
+            return list(existing)
+
+    collected: List[str] = []
+    idx = 1
+    while True:
+        val = input(f"  Arg {idx} (blank to finish): ").strip()
+        if not val:
+            break
+        collected.append(val)
+        idx += 1
+    return collected
+
+
+def _prompt_env_map(existing: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Prompt interactively for Env KEY=VALUE entries until blank."""
+    if existing:
+        print(f"Current env keys: {', '.join(existing.keys())}")
+        keep = input("Keep current env? [Y/n]: ").strip().lower()
+        if keep in ("", "y", "yes"):
+            return dict(existing)
+
+    env_map: Dict[str, str] = {}
+    while True:
+        raw = input("  Env KEY=VALUE (blank to finish): ").strip()
+        if not raw:
+            break
+        if "=" not in raw:
+            print("  Invalid format; expected KEY=VALUE.")
+            continue
+        k, v = raw.split("=", 1)
+        if k.strip():
+            env_map[k.strip()] = v
+    return env_map
+
+
+def _check_foreign_mcp_collision(name: str, existing_servers: Dict[str, Any]) -> Optional[str]:
+    """Return an error string if 'name' is invalid or collides with a built-in/plugin/foreign MCP."""
+    from mcp_win_stdio.server.config import canonicalize_server_name, validate_foreign_server_name
+    from mcp_win_stdio.server.discovery import discover_builtin_and_plugin_servers
+
+    try:
+        canonical = validate_foreign_server_name(name)
+    except ValueError as e:
+        return str(e)
+
+    # Check other entries in foreign_mcp.json
+    for existing_name in existing_servers:
+        if existing_name != name and canonicalize_server_name(existing_name) == canonical:
+            return (
+                f"Server name '{name}' collides with existing foreign MCP '{existing_name}' "
+                f"(both normalize to '{canonical}')."
+            )
+
+    # Check built-in and plugin servers independently of foreign_mcp.json validity
+    builtin_and_plugins = discover_builtin_and_plugin_servers()
+    if canonical in builtin_and_plugins:
+        srv_type = builtin_and_plugins[canonical].get("type", "builtin")
+        return f"Server name '{name}' collides with {srv_type} server '{canonical}'."
+    return None
+
+
+def _save_foreign_mcp_with_auto_test(name: str, entry: Dict[str, Any]) -> bool:
+    """Validate, auto-test, and atomically persist a foreign MCP entry (no bypass, no save-anyway)."""
+    from mcp_win_stdio.core.config import FOREIGN_MCP_FILE
+    from mcp_win_stdio.server.config import (
+        foreign_mcp_transaction,
+        read_foreign_mcp_config,
+        write_foreign_mcp_config,
+    )
+
+    if _is_self_mws_entry(str(entry.get("command", "")), list(entry.get("args") or [])):
+        print("Error: cannot register mws / mcp-win-stdio inside itself.", file=sys.stderr)
+        return False
+
+    try:
+        with foreign_mcp_transaction():
+            cfg = read_foreign_mcp_config()
+            collision_err = _check_foreign_mcp_collision(name, cfg.get("mcpServers", {}))
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return False
+
+    if collision_err:
+        print(f"Error: {collision_err}", file=sys.stderr)
+        return False
+
+    ok = _test_foreign_mcp_spec(name, entry)
+    if not ok:
+        print("Aborted: MCP validation failed; configuration was not saved.", file=sys.stderr)
+        return False
+
+    try:
+        with foreign_mcp_transaction():
+            cfg = read_foreign_mcp_config()
+            collision_err = _check_foreign_mcp_collision(name, cfg.get("mcpServers", {}))
+            if collision_err:
+                print(f"Error: {collision_err}", file=sys.stderr)
+                return False
+            cfg["mcpServers"][name] = entry
+            write_foreign_mcp_config(cfg)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return False
+
+    print(f"Saved foreign MCP '{name}' in {FOREIGN_MCP_FILE}.")
+    return True
+
+
+def cmd_mcp_add(args: argparse.Namespace) -> None:
+    """Register a foreign MCP server in ~/.mcp-win-stdio/foreign_mcp.json (with auto-test)."""
+    if getattr(args, "json", None):
+        name = (args.name or "").strip()
+        if not name:
+            print("Error: server name is required.", file=sys.stderr)
+            sys.exit(1)
+        try:
+            entry = json.loads(args.json)
+        except json.JSONDecodeError as e:
+            print(f"Error: invalid --json payload: {e}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(entry, dict) or not entry.get("command"):
+            print("Error: --json must be an object containing 'command'.", file=sys.stderr)
+            sys.exit(1)
+    elif getattr(args, "command_bin", None):
+        name = (args.name or "").strip()
+        if not name:
+            print("Error: server name is required.", file=sys.stderr)
+            sys.exit(1)
+        env_map: Dict[str, str] = {}
+        for item in args.env or []:
+            if "=" not in item:
+                print(f"Error: invalid --env '{item}' (expected KEY=VALUE).", file=sys.stderr)
+                sys.exit(1)
+            k, v = item.split("=", 1)
+            env_map[k.strip()] = v
+
+        entry = {"command": args.command_bin, "args": list(args.server_args or [])}
+        if env_map:
+            entry["env"] = env_map
+        if args.cwd:
+            entry["cwd"] = args.cwd
+        if args.desc:
+            entry["description"] = args.desc
+    else:
+        name = (getattr(args, "name", None) or input("Server Name (e.g. filesystem): ")).strip()
+        if not name:
+            print("Cancelled: server name is required.")
+            return
+        cmd = input("Command (e.g. npx, uvx, python, node): ").strip()
+        if not cmd:
+            print("Cancelled: command is required.")
+            return
+        server_args = _prompt_args_list()
+        env_map = _prompt_env_map()
+        cwd = input("Working directory / cwd (optional, blank to skip): ").strip()
+        desc = input("Description (optional): ").strip()
+
+        entry = {"command": cmd, "args": server_args}
+        if env_map:
+            entry["env"] = env_map
+        if cwd:
+            entry["cwd"] = cwd
+        if desc:
+            entry["description"] = desc
+
+    if not _save_foreign_mcp_with_auto_test(name, entry):
+        if not getattr(args, "_interactive", False):
+            sys.exit(1)
+
+
+def cmd_mcp_edit(args: argparse.Namespace) -> None:
+    """Edit an existing foreign MCP server in ~/.mcp-win-stdio/foreign_mcp.json (with auto-test)."""
+    from mcp_win_stdio.server.config import canonicalize_server_name, load_foreign_mcp_servers
+
+    try:
+        servers = load_foreign_mcp_servers()
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        if not getattr(args, "_interactive", False):
+            sys.exit(1)
+        return
+    if not servers:
+        print("No foreign MCP servers registered yet.")
+        return
+
+    name = (getattr(args, "name", None) or "").strip()
+    if not name:
+        names = sorted(servers.keys())
+        print("\nRegistered foreign MCPs:")
+        for idx, sname in enumerate(names, start=1):
+            print(f"  [{idx}] {sname}")
+        pick = input("Select server number or name to edit: ").strip()
+        if not pick:
+            return
+        if pick.isdigit() and 1 <= int(pick) <= len(names):
+            name = names[int(pick) - 1]
+        else:
+            name = pick
+
+    existing = servers.get(name)
+    if not isinstance(existing, dict):
+        print(f"Error: foreign MCP '{name}' not found.", file=sys.stderr)
+        return
+
+    cur_cmd = existing.get("command", "")
+    new_cmd = input(f"Command [{cur_cmd}]: ").strip() or cur_cmd
+    new_args = _prompt_args_list(list(existing.get("args") or []))
+    new_env = _prompt_env_map(existing.get("env") if isinstance(existing.get("env"), dict) else None)
+    cur_cwd = existing.get("cwd") or ""
+    new_cwd = input(f"Working directory / cwd [{cur_cwd or 'none'}] (enter '-' to clear): ").strip()
+    if new_cwd == "-":
+        final_cwd = ""
+    elif new_cwd:
+        final_cwd = new_cwd
+    else:
+        final_cwd = cur_cwd
+
+    cur_desc = existing.get("description") or ""
+    new_desc = input(f"Description [{cur_desc or 'none'}]: ").strip() or cur_desc
+
+    updated: Dict[str, Any] = {"command": new_cmd, "args": new_args}
+    if new_env:
+        updated["env"] = new_env
+    if final_cwd:
+        updated["cwd"] = final_cwd
+    if new_desc:
+        updated["description"] = new_desc
+    if existing.get("disabled") is True:
+        updated["disabled"] = True
+
+    _save_foreign_mcp_with_auto_test(name, updated)
+
+
+def cmd_mcp_list(_args: argparse.Namespace) -> None:
+    """View registered foreign MCP servers from ~/.mcp-win-stdio/foreign_mcp.json."""
+    from mcp_win_stdio.core.config import FOREIGN_MCP_FILE
+    from mcp_win_stdio.server.config import load_foreign_mcp_servers
+
+    try:
+        servers = load_foreign_mcp_servers()
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        if not getattr(_args, "_interactive", False):
+            sys.exit(1)
+        return
+    if not servers:
+        print(f"No foreign MCP servers registered in {FOREIGN_MCP_FILE}.")
+        return
+
+    print(f"\nForeign MCP servers ({FOREIGN_MCP_FILE}):")
+    for name, spec in sorted(servers.items()):
+        if not isinstance(spec, dict):
+            continue
+        status = "disabled" if spec.get("disabled") is True else "enabled"
+        cmd = spec.get("command", "")
+        s_args = " ".join(str(a) for a in (spec.get("args") or []))
+        env_keys = list((spec.get("env") or {}).keys()) if isinstance(spec.get("env"), dict) else []
+        cwd = spec.get("cwd")
+        print(f"  - {name} [{status}]: {cmd} {s_args}".rstrip())
+        if env_keys:
+            print(f"      env keys: {', '.join(env_keys)}")
+        if cwd:
+            print(f"      cwd: {cwd}")
+
+
+def cmd_mcp_toggle(args: argparse.Namespace, enabled: Optional[bool] = None) -> None:
+    """Enable, disable, or toggle a foreign MCP server in ~/.mcp-win-stdio/foreign_mcp.json."""
+    from mcp_win_stdio.server.config import (
+        foreign_mcp_transaction,
+        read_foreign_mcp_config,
+        write_foreign_mcp_config,
+    )
+
+    try:
+        with foreign_mcp_transaction():
+            cfg = read_foreign_mcp_config()
+            servers = cfg["mcpServers"]
+            name = (getattr(args, "name", None) or "").strip()
+            if not name:
+                if not servers:
+                    print("No foreign MCP servers registered yet.")
+                    return
+                names = sorted(servers.keys())
+                for idx, sname in enumerate(names, start=1):
+                    st = "disabled" if servers[sname].get("disabled") is True else "enabled"
+                    print(f"  [{idx}] {sname} ({st})")
+                pick = input("Select server number or name: ").strip()
+                if not pick:
+                    return
+                name = names[int(pick) - 1] if (pick.isdigit() and 1 <= int(pick) <= len(names)) else pick
+
+            spec = servers.get(name)
+            if not isinstance(spec, dict):
+                print(f"Error: foreign MCP '{name}' not found.", file=sys.stderr)
+                return
+
+            target_enabled = (spec.get("disabled") is True) if enabled is None else enabled
+            if target_enabled:
+                spec.pop("disabled", None)
+            else:
+                spec["disabled"] = True
+            write_foreign_mcp_config(cfg)
+            state = "enabled" if target_enabled else "disabled"
+            print(f"Foreign MCP '{name}' is now {state}.")
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+
+
+def cmd_mcp_remove(args: argparse.Namespace) -> None:
+    """Remove a foreign MCP server from ~/.mcp-win-stdio/foreign_mcp.json."""
+    from mcp_win_stdio.server.config import (
+        foreign_mcp_transaction,
+        read_foreign_mcp_config,
+        write_foreign_mcp_config,
+    )
+
+    try:
+        with foreign_mcp_transaction():
+            cfg = read_foreign_mcp_config()
+            servers = cfg["mcpServers"]
+            name = (getattr(args, "name", None) or "").strip()
+            if not name:
+                if not servers:
+                    print("No foreign MCP servers registered yet.")
+                    return
+                names = sorted(servers.keys())
+                for idx, sname in enumerate(names, start=1):
+                    print(f"  [{idx}] {sname}")
+                pick = input("Select server number or name to remove: ").strip()
+                if not pick:
+                    return
+                name = names[int(pick) - 1] if (pick.isdigit() and 1 <= int(pick) <= len(names)) else pick
+
+            if name not in servers:
+                print(f"Error: foreign MCP '{name}' not found.", file=sys.stderr)
+                return
+            del servers[name]
+            write_foreign_mcp_config(cfg)
+            print(f"Removed foreign MCP '{name}'.")
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+
+
+def cmd_mcp_interactive(_args: argparse.Namespace) -> None:
+    """Interactive manager for foreign MCP servers (similar to 'mws config')."""
+    from mcp_win_stdio.core.config import FOREIGN_MCP_FILE, ensure_workspace_dirs
+
+    ensure_workspace_dirs()
+    while True:
+        print("\n" + "=" * 65)
+        print("   Foreign MCP Server Manager")
+        print("=" * 65)
+        print(f"Config file: {FOREIGN_MCP_FILE}")
+        print("\nSelect an option:")
+        print("  [1] View registered foreign MCPs")
+        print("  [2] Add a foreign MCP (auto-tests before saving)")
+        print("  [3] Edit a foreign MCP (auto-tests before saving)")
+        print("  [4] Enable / Disable a foreign MCP")
+        print("  [5] Remove a foreign MCP")
+        print("  [6] Exit")
+
+        choice = input("\nEnter choice (1-6) [default: 1]: ").strip() or "1"
+        if choice == "1":
+            cmd_mcp_list(argparse.Namespace(_interactive=True))
+        elif choice == "2":
+            cmd_mcp_add(argparse.Namespace(name=None, command_bin=None, json=None, _interactive=True))
+        elif choice == "3":
+            cmd_mcp_edit(argparse.Namespace(name=None, _interactive=True))
+        elif choice == "4":
+            cmd_mcp_toggle(argparse.Namespace(name=None), enabled=None)
+        elif choice == "5":
+            cmd_mcp_remove(argparse.Namespace(name=None))
+        elif choice == "6":
+            break
+        else:
+            print("Invalid choice. Please enter 1-6.")
+
+
 def main() -> None:
     """CLI entry point."""
     cleanup_old_executables()
@@ -3487,6 +3913,45 @@ def main() -> None:
         help="Comma-separated blacklist of disallowed tool names (e.g. 'excel_to_db_upsert,git_reset')",
     )
     sub_tunnel.set_defaults(func=cmd_tunnel)
+
+    # 14. mcp (alias: foreign): interactive foreign MCP manager (similar to mws config)
+    sub_mcp = subparsers.add_parser(
+        "mcp",
+        aliases=["foreign"],
+        help="Manage foreign MCP servers in ~/.mcp-win-stdio/foreign_mcp.json",
+    )
+    mcp_sub = sub_mcp.add_subparsers(dest="mcp_action", metavar="<action>", help="Foreign MCP action")
+
+    mcp_add = mcp_sub.add_parser("add", help="Add a foreign MCP server (auto-tests before saving)")
+    mcp_add.add_argument("name", nargs="?", default=None, help="Server alias name")
+    mcp_add.add_argument("--command", dest="command_bin", default=None, help="Executable (e.g. npx, uvx, python)")
+    mcp_add.add_argument("--args", dest="server_args", nargs="*", default=[], help="Command arguments")
+    mcp_add.add_argument("--env", action="append", default=[], help="Environment variable KEY=VALUE (repeatable)")
+    mcp_add.add_argument("--cwd", default=None, help="Working directory for child process")
+    mcp_add.add_argument("--desc", default=None, help="One-line description")
+    mcp_add.add_argument("--json", default=None, help="Raw mcpServers entry JSON object")
+    mcp_add.set_defaults(func=cmd_mcp_add)
+
+    mcp_edit = mcp_sub.add_parser("edit", help="Edit an existing foreign MCP server (auto-tests before saving)")
+    mcp_edit.add_argument("name", nargs="?", default=None, help="Registered foreign MCP name")
+    mcp_edit.set_defaults(func=cmd_mcp_edit)
+
+    mcp_view = mcp_sub.add_parser("view", aliases=["list"], help="View registered foreign MCP servers")
+    mcp_view.set_defaults(func=cmd_mcp_list)
+
+    mcp_enable = mcp_sub.add_parser("enable", help="Enable a foreign MCP server")
+    mcp_enable.add_argument("name", nargs="?", default=None, help="Registered foreign MCP name")
+    mcp_enable.set_defaults(func=lambda a: cmd_mcp_toggle(a, True))
+
+    mcp_disable = mcp_sub.add_parser("disable", help="Disable a foreign MCP server")
+    mcp_disable.add_argument("name", nargs="?", default=None, help="Registered foreign MCP name")
+    mcp_disable.set_defaults(func=lambda a: cmd_mcp_toggle(a, False))
+
+    mcp_remove = mcp_sub.add_parser("remove", help="Remove a foreign MCP server")
+    mcp_remove.add_argument("name", nargs="?", default=None, help="Registered foreign MCP name")
+    mcp_remove.set_defaults(func=cmd_mcp_remove)
+
+    sub_mcp.set_defaults(func=cmd_mcp_interactive)
 
     # Support alternate command syntax: `mws git guide` -> `mws guide git` or `mws db run` -> `mws run db`
     known_srvs = {

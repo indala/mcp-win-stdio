@@ -362,8 +362,8 @@ def get_server_catalog(
     """
     available = discover_available_servers()
     if server:
-        clean_target = server.lower().strip()
-        available = {k: v for k, v in available.items() if k == clean_target or _normalize_name(k) == clean_target}
+        clean_target = _normalize_name(server)
+        available = {k: v for k, v in available.items() if k == clean_target}
 
     active_sessions = {s["server"]: s for s in GLOBAL_POOL.get_active_sessions()}
     catalog: Dict[str, Any] = {}
@@ -428,7 +428,11 @@ def search_tools(
     When query is empty or '*', returns tools for target server(s) with clean 1-line signatures.
     """
     available = discover_available_servers()
-    targets = [server.lower()] if server and server.lower() in available else list(available.keys())
+    if server:
+        norm_srv = _normalize_name(server)
+        targets = [norm_srv] if norm_srv in available else []
+    else:
+        targets = list(available.keys())
 
     from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
 
@@ -513,13 +517,14 @@ def find_servers_for_tool(tool_name: str) -> List[str]:
 
 def describe_tool(server: str, tool_name: str) -> Optional[Dict[str, Any]]:
     """Get full schema and parameter definitions for a specific tool."""
-    tools = get_server_tools(server)
+    canonical = _normalize_name(server)
+    tools = get_server_tools(canonical)
     for t in tools:
         if t.get("name", "").lower() == tool_name.lower():
             return {
                 "name": t.get("name"),
                 "tool": t.get("name"),
-                "server": server.lower(),
+                "server": canonical,
                 "description": t.get("description", ""),
                 "parameters": t.get("parameters", {}),
             }

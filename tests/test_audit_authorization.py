@@ -5,20 +5,20 @@ Automated regression tests verifying the two high-priority audit fixes:
 """
 
 from unittest.mock import MagicMock, patch
+
 import pytest
 
 from mcp_win_stdio.core.config import CURRENT_PERMISSION_MODE
 from mcp_win_stdio.core.permissions import (
-    CURRENT_AUTH_MODE,
     CURRENT_ALLOW_SENSITIVE_READS,
+    CURRENT_AUTH_MODE,
     CURRENT_SCOPE_FILTER,
-    ToolScopeFilter,
     UNAUTHENTICATED_RESTRICTED_TOOLS,
+    ToolScopeFilter,
     check_capability_permission,
 )
 from mcp_win_stdio.core.workflows import run_workflow as core_run_workflow
 from mcp_win_stdio.server.server import _proxy_server_capability
-
 
 # =============================================================================
 # 1. DAG Workflow Request Authorization Tests

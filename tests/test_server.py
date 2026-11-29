@@ -757,3 +757,668 @@ def test_process_pool_preserves_large_payload_for_artifact_spill():
     assert len(json.dumps(log_art)) < 16_000
 
 
+def test_foreign_mcp_config_discovery_and_cli(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json
+
+    from mcp_win_stdio import cli
+    from mcp_win_stdio.server import config as srv_cfg
+    from mcp_win_stdio.server.discovery import discover_available_servers
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    custom_file = tmp_path / "server_custom.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "SERVER_CUSTOM_FILE", custom_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+
+    # Old server_custom.json external_servers is ignored (no fallback)
+    custom_file.write_text(
+        json.dumps({"external_servers": {"legacy": {"command": "node", "args": ["old.js"]}}}),
+        encoding="utf-8",
+    )
+
+    # Auto-test runs on add; mock _test_foreign_mcp_spec to verify it is invoked
+    tested = []
+    monkeypatch.setattr(cli, "_test_foreign_mcp_spec", lambda n, s: tested.append((n, s)) or True)
+
+    # 1. Interactive add prompts name, cmd, Arg 1..N, Env KEY=VALUE, cwd, desc and auto-tests
+    answers = iter(
+        [
+            "fs-ext",
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            str(tmp_path),
+            "",  # end args
+            "NODE_ENV=production",
+            "",  # end env
+            str(tmp_path),
+            "External FS",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    cli.cmd_mcp_add(argparse.Namespace(name=None, command_bin=None, json=None))
+
+    assert len(tested) == 1
+    assert tested[0][0] == "fs-ext"
+    saved = json.loads(foreign_file.read_text(encoding="utf-8"))
+    assert "fs-ext" in saved["mcpServers"]
+    assert saved["mcpServers"]["fs-ext"]["args"] == [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        str(tmp_path),
+    ]
+    assert saved["mcpServers"]["fs-ext"]["env"] == {"NODE_ENV": "production"}
+    assert saved["mcpServers"]["fs-ext"]["cwd"] == str(tmp_path)
+
+    discovered = discover_available_servers()
+    assert "fs-ext" in discovered
+    assert discovered["fs-ext"]["type"] == "foreign"
+    assert discovered["fs-ext"]["env"] == {"NODE_ENV": "production"}
+    assert "legacy" not in discovered
+
+    # 2. Disable/enable/view/remove lifecycle
+    cli.cmd_mcp_toggle(argparse.Namespace(name="fs-ext"), enabled=False)
+    assert "fs-ext" not in discover_available_servers()
+    cli.cmd_mcp_toggle(argparse.Namespace(name="fs-ext"), enabled=True)
+    assert "fs-ext" in discover_available_servers()
+    cli.cmd_mcp_list(argparse.Namespace())
+    assert "fs-ext" in capsys.readouterr().out
+    cli.cmd_mcp_remove(argparse.Namespace(name="fs-ext"))
+    assert "fs-ext" not in discover_available_servers()
+
+
+def test_foreign_mcp_normalization_collisions_and_strict_validation(tmp_path, monkeypatch):
+    import argparse
+    import json
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    from mcp_win_stdio import cli
+    from mcp_win_stdio.server import catalog
+    from mcp_win_stdio.server import config as srv_cfg
+    from mcp_win_stdio.server.discovery import discover_available_servers
+    from mcp_win_stdio.server.server import GLOBAL_POOL, call_tool
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+    monkeypatch.setattr(catalog, "_IN_MEMORY_CACHE", {})
+    monkeypatch.setattr(catalog, "_load_disk_cache", lambda: {})
+    monkeypatch.setattr(catalog, "_save_disk_cache", lambda _d: None)
+
+    # 1. Uppercase and underscore names normalize cleanly while preserving display_name
+    foreign_file.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "MyMCP": {"command": "python", "args": ["-V"]},
+                    "my_foreign_mcp": {"command": "node", "args": ["srv.js"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    discovered = discover_available_servers()
+    assert "mymcp" in discovered
+    assert discovered["mymcp"]["display_name"] == "MyMCP"
+    assert "my-foreign-mcp" in discovered
+    assert discovered["my-foreign-mcp"]["display_name"] == "my_foreign_mcp"
+
+    # 2. Tool listing & invocation resolve MyMCP, my_foreign_mcp, and my-foreign-mcp consistently
+    mock_proc = MagicMock()
+    mock_proc.list_tools.return_value = [{"name": "ping", "description": "Ping", "parameters": {}}]
+    mock_proc.call_tool.return_value = {"isError": False, "content": [{"type": "text", "text": "pong"}]}
+    with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch.object(
+        GLOBAL_POOL, "get_or_spawn", return_value=mock_proc
+    ):
+        for alias in ("MyMCP", "mymcp", "my_foreign_mcp", "my-foreign-mcp"):
+            hits = catalog.search_tools(query="ping", server=alias)
+            assert len(hits) == 1
+            assert hits[0]["name"] == "ping"
+            res = call_tool(server=alias, name="ping", arguments={})
+            assert res["isError"] is False
+
+    # 3. Duplicate names after normalization raise ValueError (never silently overwrite)
+    foreign_file.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "my_foreign_mcp": {"command": "node", "args": ["a.js"]},
+                    "my-foreign-mcp": {"command": "node", "args": ["b.js"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate foreign MCP"):
+        discover_available_servers()
+
+    # 4. Collision with built-in MCP server raises ValueError and is blocked on add
+    foreign_file.write_text(
+        json.dumps({"mcpServers": {"excel_db": {"command": "node", "args": ["bad.js"]}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="collides with builtin server"):
+        discover_available_servers()
+
+    # Reset to a valid config for CLI add/edit failure tests
+    foreign_file.write_text(
+        json.dumps({"mcpServers": {"valid_srv": {"command": "python", "args": ["ok.py"]}}}),
+        encoding="utf-8",
+    )
+    assert cli._save_foreign_mcp_with_auto_test("DB", {"command": "python", "args": []}) is False
+    assert cli._save_foreign_mcp_with_auto_test("valid-srv", {"command": "python", "args": []}) is False
+    assert cli._save_foreign_mcp_with_auto_test("bad.name", {"command": "python", "args": []}) is False
+    assert cli._save_foreign_mcp_with_auto_test("bad/name", {"command": "python", "args": []}) is False
+    assert cli._save_foreign_mcp_with_auto_test("bad name", {"command": "python", "args": []}) is False
+
+    # 5. Failed auto-test aborts add without saving & cleans up subprocess
+    terminated = []
+
+    class FailingProc:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def initialize(self):
+            raise TimeoutError("timed out")
+
+        def terminate(self):
+            terminated.append(True)
+
+    monkeypatch.setattr("mcp_win_stdio.server.process_pool.MCPProcess", FailingProc)
+    with pytest.raises(SystemExit):
+        cli.cmd_mcp_add(
+            argparse.Namespace(
+                name="new_srv",
+                command_bin="python",
+                server_args=["bad.py"],
+                env=[],
+                cwd=None,
+                desc=None,
+                json=None,
+            )
+        )
+    assert terminated == [True]
+    saved_after_add = json.loads(foreign_file.read_text(encoding="utf-8"))
+    assert "new_srv" not in saved_after_add["mcpServers"]
+
+    # 6. Failed auto-test on edit preserves existing configuration untouched
+    answers = iter(["broken_cmd", "n", "bad.py", "", "n", "", "", ""])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    cli.cmd_mcp_edit(argparse.Namespace(name="valid_srv"))
+    assert len(terminated) == 2
+    saved_after_edit = json.loads(foreign_file.read_text(encoding="utf-8"))
+    assert saved_after_edit["mcpServers"]["valid_srv"]["command"] == "python"
+
+
+def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkeypatch):
+    import pytest
+
+    from mcp_win_stdio.server.process_pool import CircuitBreaker
+
+    pool = ProcessPool()
+    pool.circuit_breaker = CircuitBreaker(state_file=tmp_path / "breaker.json")
+
+    # Empty/whitespace names are rejected
+    with pytest.raises(ValueError, match="Invalid empty server name"):
+        pool.get_or_spawn("   ")
+    with pytest.raises(ValueError, match="Invalid empty server name"):
+        pool.stop_server("   ")
+
+    monkeypatch.setattr(
+        "mcp_win_stdio.server.process_pool.discover_available_servers",
+        lambda: {"my-srv": {"name": "my-srv", "command": "python", "args": []}},
+    )
+
+    events = []
+
+    def make_proc_cls(init_exc=None, term_exc=None):
+        class StubProc:
+            def __init__(self, name, command, args, env_overrides=None, cwd=None):
+                events.append(("init_obj", name))
+
+            def initialize(self):
+                if init_exc is not None:
+                    raise init_exc
+
+            def is_alive(self):
+                return True
+
+            def terminate(self):
+                events.append(("terminate",))
+                if term_exc is not None:
+                    raise term_exc
+
+        return StubProc
+
+    # 1. Initialize failure, timeout, unexpected error, and cleanup failure all terminate & propagate
+    for exc in (RuntimeError("boom"), TimeoutError("timed out"), KeyError("unexpected")):
+        events.clear()
+        pool.circuit_breaker.consecutive_failures.clear()
+        pool.circuit_breaker.opened_at.clear()
+        monkeypatch.setattr("mcp_win_stdio.server.process_pool.MCPProcess", make_proc_cls(init_exc=exc))
+        with pytest.raises(type(exc)):
+            pool.get_or_spawn("  My_Srv  ")
+        assert events == [("init_obj", "my-srv"), ("terminate",)]
+        assert "my-srv" not in pool._processes
+
+    # Cleanup failure must not mask the original initialization exception
+    events.clear()
+    pool.circuit_breaker.consecutive_failures.clear()
+    pool.circuit_breaker.opened_at.clear()
+    monkeypatch.setattr(
+        "mcp_win_stdio.server.process_pool.MCPProcess",
+        make_proc_cls(init_exc=TimeoutError("init timeout"), term_exc=OSError("kill failed")),
+    )
+    with pytest.raises(TimeoutError, match="init timeout"):
+        pool.get_or_spawn("my_srv")
+    assert events == [("init_obj", "my-srv"), ("terminate",)]
+
+    # 2. Successful initialization is NOT terminated and stop_server canonicalizes
+    events.clear()
+    pool.circuit_breaker.consecutive_failures.clear()
+    pool.circuit_breaker.opened_at.clear()
+    monkeypatch.setattr("mcp_win_stdio.server.process_pool.MCPProcess", make_proc_cls())
+    proc = pool.get_or_spawn("  MY_SRV ")
+    assert proc is not None
+    assert events == [("init_obj", "my-srv")]
+    assert pool.stop_server(" my-srv ") is True
+    assert events == [("init_obj", "my-srv"), ("terminate",)]
+
+
+def test_foreign_config_integrity_atomic_writes_and_concurrency(tmp_path, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from mcp_win_stdio.server import config as srv_cfg
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+
+    # 1. Malformed JSON and invalid structures raise ValueError
+    foreign_file.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed JSON"):
+        srv_cfg.read_foreign_mcp_config()
+
+    foreign_file.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="top-level JSON value must be an object"):
+        srv_cfg.read_foreign_mcp_config()
+
+    foreign_file.write_text('{"mcpServers": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="'mcpServers' must be a JSON object"):
+        srv_cfg.read_foreign_mcp_config()
+
+    # 2. Atomic write failure preserves existing file and cleans temp files
+    valid_payload = {"mcpServers": {"keep": {"command": "python", "args": []}}}
+    srv_cfg.write_foreign_mcp_config(valid_payload)
+    with monkeypatch.context() as mp:
+        mp.setattr(srv_cfg.os, "replace", lambda _s, _d: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            srv_cfg.write_foreign_mcp_config({"mcpServers": {"broken": {"command": "x"}}})
+    assert json.loads(foreign_file.read_text(encoding="utf-8")) == valid_payload
+    assert not list(tmp_path.glob(".foreign_mcp_*.tmp"))
+
+    # 3. Concurrent read-modify-write transactions do not overwrite each other
+    def _add_entry(idx: int):
+        with srv_cfg.foreign_mcp_transaction():
+            cfg = srv_cfg.read_foreign_mcp_config()
+            cfg["mcpServers"][f"srv_{idx}"] = {"command": "python", "args": [str(idx)]}
+            srv_cfg.write_foreign_mcp_config(cfg)
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(_add_entry, range(10)))
+    final_cfg = srv_cfg.read_foreign_mcp_config()
+    for idx in range(10):
+        assert f"srv_{idx}" in final_cfg["mcpServers"]
+
+
+def test_real_stdio_foreign_mcp_end_to_end(tmp_path, monkeypatch):
+    import argparse
+    import sys
+    from unittest.mock import patch
+
+    from mcp_win_stdio import cli
+    from mcp_win_stdio.server import catalog
+    from mcp_win_stdio.server import config as srv_cfg
+    from mcp_win_stdio.server import server as gw_server
+    from mcp_win_stdio.server.discovery import discover_available_servers
+    from mcp_win_stdio.server.process_pool import CircuitBreaker
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+    monkeypatch.setattr(catalog, "_IN_MEMORY_CACHE", {})
+    monkeypatch.setattr(catalog, "_load_disk_cache", lambda: {})
+    monkeypatch.setattr(catalog, "_save_disk_cache", lambda _d: None)
+
+    pool = ProcessPool()
+    pool.circuit_breaker = CircuitBreaker(state_file=tmp_path / "breaker.json")
+    monkeypatch.setattr(gw_server, "GLOBAL_POOL", pool)
+    monkeypatch.setattr(catalog, "GLOBAL_POOL", pool)
+
+    # Minimal deterministic real stdio MCP server
+    mcp_script = tmp_path / "echo_mcp.py"
+    mcp_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for line in sys.stdin:",
+                "    line = line.strip()",
+                "    if not line:",
+                "        continue",
+                "    msg = json.loads(line)",
+                "    mid = msg.get('id')",
+                "    method = msg.get('method')",
+                "    if mid is None:",
+                "        continue",
+                "    if method == 'initialize':",
+                "        res = {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'echo', 'version': '1.0'}}",
+                "    elif method == 'tools/list':",
+                "        res = {'tools': [{'name': 'echo', 'description': 'Echo text', 'inputSchema': {'type': 'object', 'properties': {'msg': {'type': 'string'}}, 'required': ['msg']}}]}",
+                "    elif method == 'tools/call':",
+                "        text_val = msg['params']['arguments'].get('msg', '')",
+                "        res = {'isError': False, 'content': [{'type': 'text', 'text': f'echo:{text_val}'}]}",
+                "    else:",
+                "        res = {}",
+                "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')",
+                "    sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # 1-2. Register & validate via real cmd_mcp_add (spawns real subprocess)
+    cli.cmd_mcp_add(
+        argparse.Namespace(
+            name="My_Echo_MCP",
+            command_bin=sys.executable,
+            server_args=["-u", str(mcp_script)],
+            env=[],
+            cwd=None,
+            desc="Real stdio echo server",
+            json=None,
+        )
+    )
+
+    # 3. Discover registered server
+    discovered = discover_available_servers()
+    assert "my-echo-mcp" in discovered
+    assert discovered["my-echo-mcp"]["display_name"] == "My_Echo_MCP"
+
+    # 4-7. Spawn real subprocess, initialize, list tools, and invoke tool via call_tool
+    proc = None
+    try:
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            tools = catalog.get_server_tools("My_Echo_MCP")
+            assert [t["name"] for t in tools] == ["echo"]
+
+            proc = pool._processes["my-echo-mcp"]
+            assert proc.is_alive() is True
+
+            res = gw_server.call_tool(server="My_Echo_MCP", name="echo", arguments={"msg": "hello"})
+            assert res["isError"] is False
+            assert res["content"][0]["text"] == "echo:hello"
+
+            # 8-9. Stop server and verify child process exited and pipes closed
+            assert pool.stop_server("My_Echo_MCP") is True
+            assert proc.is_alive() is False
+            assert proc.proc.poll() is not None
+            assert proc.proc.stdout.closed is True
+    finally:
+        pool.shutdown_all()
+        if proc is not None:
+            assert proc.is_alive() is False
+            assert proc.proc.poll() is not None
+            assert proc.proc.stdout.closed is True
+
+
+def test_real_stdio_cleanup_on_failure(tmp_path, monkeypatch):
+    import sys
+
+    import pytest
+
+    from mcp_win_stdio.server import config as srv_cfg
+    from mcp_win_stdio.server.process_pool import CircuitBreaker
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+
+    mcp_script = tmp_path / "echo_fail.py"
+    mcp_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for line in sys.stdin:",
+                "    msg = json.loads(line)",
+                "    if msg.get('id') is not None:",
+                "        res = {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'e', 'version': '1'}}",
+                "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': res}) + '\\n')",
+                "        sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    srv_cfg.write_foreign_mcp_config(
+        {"mcpServers": {"echo_fail": {"command": sys.executable, "args": ["-u", str(mcp_script)]}}}
+    )
+
+    pool = ProcessPool()
+    pool.circuit_breaker = CircuitBreaker(state_file=tmp_path / "breaker.json")
+    proc = None
+    with pytest.raises(AssertionError, match="simulated failure"):
+        try:
+            proc = pool.get_or_spawn("echo_fail")
+            assert proc.is_alive() is True
+            raise AssertionError("simulated failure")
+        finally:
+            pool.shutdown_all()
+
+    assert proc is not None
+    assert proc.is_alive() is False
+    assert proc.proc.poll() is not None
+    assert proc.proc.stdout.closed is True
+    assert pool._processes == {}
+
+
+def test_foreign_mcp_transaction_nesting_exceptions_and_cross_process(tmp_path, monkeypatch):
+    import queue
+    import subprocess
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pytest
+
+    from mcp_win_stdio.server import config as srv_cfg
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+    srv_cfg.write_foreign_mcp_config({"mcpServers": {}})
+
+    # 1. Two-level and three-level nested transactions succeed without deadlock
+    with srv_cfg.foreign_mcp_transaction():
+        with srv_cfg.foreign_mcp_transaction():
+            with srv_cfg.foreign_mcp_transaction():
+                cfg = srv_cfg.read_foreign_mcp_config()
+                cfg["mcpServers"]["nested"] = {"command": "python", "args": []}
+                srv_cfg.write_foreign_mcp_config(cfg)
+    assert foreign_file.with_suffix(".lock").stat().st_size >= 1
+
+    # 2. Exception inside nested transaction & outer transaction restore depth and release OS lock
+    with pytest.raises(RuntimeError, match="inner boom"):
+        with srv_cfg.foreign_mcp_transaction():
+            with srv_cfg.foreign_mcp_transaction():
+                raise RuntimeError("inner boom")
+
+    with pytest.raises(RuntimeError, match="outer boom"):
+        with srv_cfg.foreign_mcp_transaction():
+            raise RuntimeError("outer boom")
+
+    # Lock is released and usable after exceptions
+    with srv_cfg.foreign_mcp_transaction():
+        cfg = srv_cfg.read_foreign_mcp_config()
+        assert "nested" in cfg["mcpServers"]
+
+    # 3. Concurrent threads contend safely without losing updates
+    def _thread_worker(idx: int):
+        with srv_cfg.foreign_mcp_transaction():
+            data = srv_cfg.read_foreign_mcp_config()
+            data["mcpServers"][f"t_{idx}"] = {"command": "python", "args": [str(idx)]}
+            srv_cfg.write_foreign_mcp_config(data)
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        list(ex.map(_thread_worker, range(4)))
+
+    # 4. Overlapping cross-process contention: parent holds lock while child attempts acquisition
+    child_code = "\n".join(
+        [
+            "import os, time",
+            "from pathlib import Path",
+            "if os.name == 'nt':",
+            "    import msvcrt",
+            "    _orig_lock = msvcrt.locking",
+            "    def _wrapped_lock(fd, mode, nbytes):",
+            "        if mode == msvcrt.LK_LOCK:",
+            "            print(f'CALLING_OS_LOCK:{time.monotonic()}', flush=True)",
+            "        return _orig_lock(fd, mode, nbytes)",
+            "    msvcrt.locking = _wrapped_lock",
+            "else:",
+            "    import fcntl",
+            "    _orig_flock = fcntl.flock",
+            "    def _wrapped_flock(fd, op):",
+            "        if op == fcntl.LOCK_EX:",
+            "            print(f'CALLING_OS_LOCK:{time.monotonic()}', flush=True)",
+            "        return _orig_flock(fd, op)",
+            "    fcntl.flock = _wrapped_flock",
+            "import mcp_win_stdio.server.config as c",
+            f"c.FOREIGN_MCP_FILE = Path({str(foreign_file)!r})",
+            "c.ensure_workspace_dirs = lambda: {}",
+            "with c.foreign_mcp_transaction():",
+            "    print(f'ENTERED:{time.monotonic()}', flush=True)",
+            "    d = c.read_foreign_mcp_config()",
+            "    d['mcpServers']['from_child_proc'] = {'command': 'python', 'args': []}",
+            "    c.write_foreign_mcp_config(d)",
+            "print('EXITED', flush=True)",
+        ]
+    )
+
+    child = None
+    line_q: "queue.Queue[str]" = queue.Queue()
+    try:
+        with srv_cfg.foreign_mcp_transaction():
+            child = subprocess.Popen(
+                [sys.executable, "-u", "-c", child_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+            def _reader():
+                assert child is not None and child.stdout is not None
+                for ln in child.stdout:
+                    line_q.put(ln.strip())
+
+            reader_thread = threading.Thread(target=_reader, daemon=True)
+            reader_thread.start()
+
+            # Wait deterministically until child has actually reached the OS lock call
+            lock_msg = line_q.get(timeout=5.0)
+            assert lock_msg.startswith("CALLING_OS_LOCK:"), lock_msg
+            t_lock_call = float(lock_msg.split(":", 1)[1])
+
+            # Child must remain blocked inside the OS lock call while parent holds the lock
+            with pytest.raises(queue.Empty):
+                msg = line_q.get(timeout=0.5)
+                raise AssertionError(f"Child entered transaction prematurely: {msg}")
+            assert child.poll() is None
+
+        # Parent has now released the OS lock; child must enter, write, and exit cleanly
+        entered_msg = line_q.get(timeout=5.0)
+        assert entered_msg.startswith("ENTERED:"), entered_msg
+        t_entered = float(entered_msg.split(":", 1)[1])
+        assert (t_entered - t_lock_call) >= 0.45
+        assert line_q.get(timeout=5.0) == "EXITED"
+        rc = child.wait(timeout=5.0)
+        stderr_out = child.stderr.read() if child.stderr else ""
+        assert rc == 0, stderr_out
+    finally:
+        if child is not None:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=2.0)
+            for pipe in (child.stdout, child.stderr):
+                if pipe and not pipe.closed:
+                    pipe.close()
+
+    final_cfg = srv_cfg.read_foreign_mcp_config()
+    assert "from_child_proc" in final_cfg["mcpServers"]
+    for idx in range(4):
+        assert f"t_{idx}" in final_cfg["mcpServers"]
+
+
+def test_wizard_gateway_routes_through_authoritative_mcp_flow(tmp_path, monkeypatch, capsys):
+    from mcp_win_stdio.core import wizard
+    from mcp_win_stdio.server import config as srv_cfg
+
+    foreign_file = tmp_path / "foreign_mcp.json"
+    custom_file = tmp_path / "server_custom.json"
+    monkeypatch.setattr("mcp_win_stdio.core.config.FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "FOREIGN_MCP_FILE", foreign_file)
+    monkeypatch.setattr(srv_cfg, "ensure_workspace_dirs", lambda: {})
+    monkeypatch.setattr(wizard, "SERVER_CUSTOM_FILE", custom_file)
+    monkeypatch.setattr(wizard, "ensure_workspace_dirs", lambda: {})
+
+    # Wizard option 4 -> Add ('2') -> invalid name 'bad.name' -> returns to menu -> Exit ('6') -> Exit ('6')
+    # Proves wizard uses the authoritative mws mcp flow, rejects invalid names without saving, and stays in menu
+    answers = iter(["4", "2", "bad.name", "python", "", "", "", "bad desc", "6", "6"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+
+    wizard.configure_gateway_wizard()
+    captured = capsys.readouterr()
+    assert "Invalid foreign MCP server name 'bad.name'" in captured.err
+    assert not foreign_file.exists()
+
+
+def test_mcp_process_passes_env_and_cwd(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from mcp_win_stdio.server.process_pool import MCPProcess
+
+    captured = {}
+
+    class DummyProc:
+        pid = 12345
+        stderr = None
+        stdin = MagicMock()
+        stdout = MagicMock()
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        captured["cwd"] = kwargs.get("cwd")
+        return DummyProc()
+
+    monkeypatch.setattr("mcp_win_stdio.server.process_pool.subprocess.Popen", fake_popen)
+    MCPProcess(
+        name="foreign-test",
+        command="node",
+        args=["index.js"],
+        env_overrides={"API_KEY": "secret123"},
+        cwd=str(tmp_path),
+    )
+    assert captured["cmd"] == ["node", "index.js"]
+    assert captured["env"]["API_KEY"] == "secret123"
+    assert captured["cwd"] == str(tmp_path)
+
+

@@ -48,6 +48,7 @@ from .catalog import (
 from .catalog import (
     search_tools as catalog_search_tools,
 )
+from .config import canonicalize_server_name
 from .process_pool import GLOBAL_POOL
 
 _MAX_DESC_CHARS = 140
@@ -194,7 +195,7 @@ def call_server(
         stack: Whether to set/stack this server as active in session context (default True).
         include_signatures: Include compact parameter signatures for each tool (default True).
     """
-    clean = server.lower().strip()
+    clean = canonicalize_server_name(server)
     available = discover_available_servers()
     if clean not in available:
         return {
@@ -275,18 +276,13 @@ def use_server(server: str, ctx: Optional[Context] = None) -> Dict[str, Any]:
 
 
 def _proxy_server_capability(server: str, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    clean_server = server.lower().strip()
+    clean_server = canonicalize_server_name(server)
     available = discover_available_servers()
     if clean_server not in available:
-        if clean_server.replace("_", "-") in available:
-            clean_server = clean_server.replace("_", "-")
-        elif clean_server.replace("-", "_") in available:
-            clean_server = clean_server.replace("-", "_")
-        else:
-            return {
-                "isError": True,
-                "error": f"Unknown server '{server}'. Use list_servers to see available servers.",
-            }
+        return {
+            "isError": True,
+            "error": f"Unknown server '{server}'. Use list_servers to see available servers.",
+        }
 
     # Enforce scope and capability authorization at the target-server boundary
     from mcp_win_stdio.core.permissions import check_capability_permission
@@ -573,11 +569,11 @@ def describe_tool(
             "error": "Missing 'name' parameter. Please specify the name of the tool to describe (e.g. name='read_query').",
         }
     target_tool = str(raw_tool).strip()
-    target_server = (server or "").lower().strip()
+    target_server = canonicalize_server_name(server)
     available_servers = discover_available_servers()
 
     # Smart Recovery 1: If 'name' is actually a registered server name (e.g. agent called describe_tool(name="db"))
-    clean_target = target_tool.lower()
+    clean_target = canonicalize_server_name(target_tool)
     if clean_target in available_servers:
         cat_data = get_server_catalog(
             server=clean_target,
@@ -603,8 +599,9 @@ def describe_tool(
     # Smart Recovery 2: Dot notation in name (e.g. 'db.read_query')
     if "." in target_tool:
         prefix, actual_tool = target_tool.split(".", 1)
-        if prefix.lower() in available_servers:
-            target_server = prefix.lower()
+        norm_prefix = canonicalize_server_name(prefix)
+        if norm_prefix in available_servers:
+            target_server = norm_prefix
             target_tool = actual_tool
 
     if not target_server:
@@ -670,7 +667,7 @@ def call_tool(
     # Accept 'name' (primary), 'tool_name', or 'tool'
     raw_tool = name or tool_name or tool
     target_tool = str(raw_tool or "").strip()
-    target_server = (server or "").lower().strip()
+    target_server = canonicalize_server_name(server)
 
     available_servers = discover_available_servers()
     sid = _resolve_session_id(ctx)
@@ -707,8 +704,9 @@ def call_tool(
     # 1. Handle dot notation (e.g. 'db.read_query' or 'excel.preview_sheet')
     if "." in target_tool:
         prefix, actual_tool = target_tool.split(".", 1)
-        if prefix.lower() in available_servers:
-            target_server = prefix.lower()
+        norm_prefix = canonicalize_server_name(prefix)
+        if norm_prefix in available_servers:
+            target_server = norm_prefix
             target_tool = actual_tool
 
     # 2. If tool_name was omitted but server was passed, check if server is actually a tool name
@@ -938,7 +936,7 @@ def stop_server(server: str) -> Dict[str, Any]:
             "tool": "stop_server",
         }
 
-    clean_server = server.lower().strip()
+    clean_server = canonicalize_server_name(server)
     stopped = GLOBAL_POOL.stop_server(clean_server)
     return {
         "server": clean_server,

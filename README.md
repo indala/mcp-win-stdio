@@ -86,7 +86,7 @@ mws
 Output:
 ```text
 ============================================================================
-   🚀  mcp-win-stdio — Windows Model Context Protocol Suite (v0.5.5)
+   🚀  mcp-win-stdio — Windows Model Context Protocol Suite (v0.5.6)
 ============================================================================
 
  Single-Source Hub:      C:\Users\admin\.mcp-win-stdio
@@ -174,7 +174,8 @@ For complete documentation on OAuth 2.0 flows, PKCE verification, and connecting
 | `mws guide` | `mws guide [server] [client]` | **Universal Multi-Agent Guide**: copy-paste snippets, tool specs, and Windows config file paths. |
 | `mws workflow` | `mws workflow [list\|run\|view\|delete]` | **Composite Workflows**: execute multi-step tool pipelines in zero LLM turns. |
 | `mws run <server>` | `mws run tsc` | Launches an individual MCP server directly over stdio. |
-| `mws config [domain]` | `mws config db` | Interactive terminal wizard to configure databases, SSH hosts, and TypeScript projects. |
+| `mws mcp` | `mws mcp [view\|add\|edit\|enable\|disable\|remove]` | Manage external stdio MCP servers in `~/.mcp-win-stdio/foreign_mcp.json` with automatic handshake validation. |
+| `mws config [domain]` | `mws config db` | Interactive terminal wizard to configure databases, SSH hosts, TypeScript projects, and Gateway/Foreign MCP settings. |
 | `mws doctor` | `mws doctor [--fix-path]` | Diagnostic health checks (Python, COM, DB, Git CLI, SSH, PATH). Pass `--fix-path` to auto-repair PATH. |
 | `mws list` | — | Focused inventory of built-in servers and custom plugins with tool counts. |
 | `mws status` | — | Reports server environment readiness without modifying any files. |
@@ -212,6 +213,35 @@ Drop any custom standalone Python MCP script into:
 * View it in `mws list` (or use `mws` for the full dashboard)
 * Run it directly via `mws run my_custom_mcp`
 * Access it on-demand through the Gateway (`mws server`)
+
+---
+
+## 🌍 Foreign / External MCP Servers (`mws mcp`)
+
+Register any external stdio MCP server (e.g., `npx`, `uvx`, `node`, or `python` servers) into the MWS Gateway so its tools are discovered and spawned on demand alongside built-in servers.
+
+* **Configuration file:** `%USERPROFILE%\.mcp-win-stdio\foreign_mcp.json` (uses the standard `mcpServers` JSON schema with `command`, `args`, optional `env`, `cwd`, `description`, and `disabled`).
+* **Interactive manager:** Run `mws mcp` (alias `mws foreign`) or open `mws config` -> **Unified Gateway Settings** -> **Manage Foreign MCP Servers**.
+* **CLI subcommands:**
+  ```powershell
+  mws mcp view
+  mws mcp add <name> --command npx --args -y @modelcontextprotocol/server-filesystem C:\projects
+  mws mcp edit <name>
+  mws mcp enable <name>
+  mws mcp disable <name>
+  mws mcp remove <name>
+  ```
+* **Automatic validation & safety:** Every `add` and `edit` spawns the server and runs `initialize` + `tools/list` before saving. If validation fails or the canonicalized name collides with a built-in, plugin, or existing foreign server, saving is aborted.
+* **Gateway usage:** Enabled foreign MCPs appear in `list_servers` and are invoked on demand via `search_tools`, `describe_tool`, `call_tool`, `call_server`, and `stop_server` (remote tunnels require `--mode read_write` to invoke foreign MCP tools).
+
+---
+
+## ⚡ MCP Handshake Startup Instructions (`mws server`)
+
+When an AI client connects to `mws server`, the MCP `initialize` handshake automatically includes dynamic `instructions` generated from all currently discovered built-in servers, custom plugins, and enabled foreign MCPs:
+
+* **Zero-bloat server awareness:** Clients immediately receive the list of installed servers and short descriptions at startup without loading 233+ full tool schemas into context.
+* **Built-in workflow guidance:** The handshake instructions guide agents through on-demand discovery (`search_tools`, `list_servers`), session context pinning (`manage_context`), lazy execution (`call_tool`), and multi-step workflows (`save_workflow`, `run_workflow`).
 
 ---
 

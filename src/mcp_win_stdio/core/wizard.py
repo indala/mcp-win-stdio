@@ -773,24 +773,30 @@ def configure_gateway_wizard() -> None:
     print("  [1] View Gateway Status & Settings")
     print("  [2] Configure Idle Shutdown Timeout (default: 600s)")
     print("  [3] Configure Response Truncation Limit (default: 120,000 chars)")
-    print("  [4] Register External/Custom MCP Server in Gateway")
+    print("  [4] Manage Foreign MCP Servers (mws mcp)")
     print("  [5] Purge Server Schema Cache (~/.mcp-win-stdio/server_cache.json)")
     print("  [6] Return to Main Menu")
 
     choice = input("\nSelect action (1-6) [default: 1]: ").strip() or "1"
 
     if choice == "1":
+        from mcp_win_stdio.core.config import FOREIGN_MCP_FILE
+        from mcp_win_stdio.server.config import load_foreign_mcp_servers
+
         idle = custom_data.get("idle_timeout_seconds", 600)
         max_chars = custom_data.get("max_response_chars", 120000)
-        ext = custom_data.get("external_servers", {})
         print("\nGateway Settings:")
         print(f"  • Idle Process Timeout:  {idle}s ({idle // 60}m)")
         print(f"  • Max Character Limit:   {max_chars:,} chars")
-        print(f"  • Custom External MCPs:  {len(ext)} registered")
-        for name, entry in ext.items():
-            cmd = entry.get("command", "")
-            args = " ".join(entry.get("args", []))
-            print(f"     - {name}: {cmd} {args}")
+        try:
+            ext = load_foreign_mcp_servers()
+            print(f"  • Foreign MCP Servers:   {len(ext)} registered ({FOREIGN_MCP_FILE})")
+            for name, entry in ext.items():
+                cmd = entry.get("command", "")
+                args = " ".join(entry.get("args", []))
+                print(f"     - {name}: {cmd} {args}")
+        except ValueError as e:
+            print(f"  • Foreign MCP Servers:   ERROR reading {FOREIGN_MCP_FILE}: {e}")
 
     elif choice == "2":
         cur = custom_data.get("idle_timeout_seconds", 600)
@@ -821,23 +827,11 @@ def configure_gateway_wizard() -> None:
             print("Invalid integer.")
 
     elif choice == "4":
-        sname = input("Custom MCP Server Name (e.g. 'my-custom-mcp'): ").strip()
-        if not sname:
-            return
-        cmd = input("Executable Command (e.g. npx, python, docker): ").strip()
-        raw_args = input("Command Arguments (space separated): ").strip()
-        args = raw_args.split() if raw_args else []
-        desc = input("One-line Description: ").strip() or f"Custom external MCP {sname}"
+        import argparse
 
-        ext = custom_data.get("external_servers", {})
-        ext[sname] = {
-            "command": cmd,
-            "args": args,
-            "description": desc,
-        }
-        custom_data["external_servers"] = ext
-        _write_json_safe(SERVER_CUSTOM_FILE, custom_data)
-        print(f"✅ Custom MCP '{sname}' registered into Gateway.")
+        from mcp_win_stdio.cli import cmd_mcp_interactive
+
+        cmd_mcp_interactive(argparse.Namespace())
 
     elif choice == "5":
         if SERVER_CACHE_FILE.exists():

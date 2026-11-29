@@ -7,6 +7,7 @@ import atexit
 import collections
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -14,10 +15,11 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from mcp_win_stdio import __version__
 from mcp_win_stdio.core.config import BREAKER_STATE_FILE
 from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 
-from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, MAX_RESPONSE_CHARS
+from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, MAX_RESPONSE_CHARS, canonicalize_server_name
 from .discovery import discover_available_servers
 
 
@@ -32,10 +34,18 @@ class MCPProcess:
         "prompts/get",
     }
 
-    def __init__(self, name: str, command: str, args: List[str]):
+    def __init__(
+        self,
+        name: str,
+        command: str,
+        args: List[str],
+        env_overrides: Optional[Dict[str, str]] = None,
+        cwd: Optional[str] = None,
+    ):
         self.name = name
         self.command = command
         self.args = args
+        self.cwd = cwd
         self.started_at = time.time()
         self.last_active_at = time.time()
         self.tools_called_count = 0
@@ -44,6 +54,9 @@ class MCPProcess:
 
         # Start child process with unbuffered line-based stdio
         env = os.environ.copy()
+        if env_overrides:
+            for k, v in env_overrides.items():
+                env[str(k)] = str(v)
         existing_pp = env.get("PYTHONPATH", "")
         extra_paths = [p for p in sys.path if "packages" in p or "src" in p]
         if extra_paths:
@@ -54,16 +67,23 @@ class MCPProcess:
         if sys.platform == "win32":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
+        popen_kwargs: Dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": env,
+            "cwd": self.cwd or None,
+            "text": True,
+            "bufsize": 1,
+            "encoding": "utf-8",
+            "creationflags": creationflags,
+        }
+        if sys.platform != "win32":
+            popen_kwargs["start_new_session"] = True
+
         self.proc = subprocess.Popen(
             [self.command, *self.args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            text=True,
-            bufsize=1,
-            encoding="utf-8",
-            creationflags=creationflags,
+            **popen_kwargs,
         )
         self.pid = self.proc.pid
         self._initialized = False
@@ -116,35 +136,46 @@ class MCPProcess:
 
     def kill_process_tree(self) -> None:
         """
-        Force-terminate the child process and all its grandchildren cleanly on Windows.
-        Ensures spawned processes like npx, node, uvx, or python sub-workers don't become zombies.
+        Force-terminate the child process and its process tree, reap the process handle,
+        and close stdio pipes / reader threads.
         Guarded against killing self, 0, or invalid PIDs.
         """
-        if not self.is_alive():
-            return
-        if not self.pid or self.pid <= 0 or self.pid == os.getpid():
-            return
-
-        if sys.platform == "win32":
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(self.pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
-                    timeout=5.0,
-                )
-            except Exception:
+        if self.is_alive() and self.pid and self.pid > 0 and self.pid != os.getpid():
+            if sys.platform == "win32":
                 try:
-                    self.proc.kill()
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(self.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                        timeout=5.0,
+                    )
                 except Exception:
                     pass
-        else:
-            try:
-                self.proc.kill()
-            except Exception:
-                pass
+                if self.is_alive():
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+            else:
+                try:
+                    pgid = os.getpgid(self.pid)
+                    if pgid != os.getpgrp():
+                        os.killpg(pgid, signal.SIGKILL)
+                    else:
+                        self.proc.kill()
+                except Exception:
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+
+        # Reap process handle without waiting indefinitely
+        try:
+            self.proc.wait(timeout=2.0)
+        except Exception:
+            pass
 
         # Safely close open pipes to unblock reader threads
         for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
@@ -283,7 +314,7 @@ class MCPProcess:
         init_params = {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "mws", "version": "0.2.5"},
+            "clientInfo": {"name": "mws", "version": __version__},
         }
         self.send_request("initialize", init_params, timeout=30.0)
         self.send_notification("notifications/initialized")
@@ -364,10 +395,8 @@ class MCPProcess:
         }
 
     def terminate(self) -> None:
-        """Gracefully shut down the child server process and its process tree."""
+        """Gracefully shut down the child server process, its process tree, pipes, and threads."""
         with self._lock:
-            if not self.is_alive():
-                return
             self.kill_process_tree()
 
 
@@ -529,7 +558,9 @@ class ProcessPool:
 
     def get_or_spawn(self, server_name: str) -> MCPProcess:
         """Get an existing warm MCP process or spawn a new one on demand."""
-        norm_name = server_name.lower().replace("_", "-")
+        norm_name = canonicalize_server_name(server_name)
+        if not norm_name:
+            raise ValueError(f"Invalid empty server name: {server_name!r}")
 
         # Check circuit breaker before attempting to spawn
         blocked_msg = self.circuit_breaker.check_availability(norm_name)
@@ -556,17 +587,25 @@ class ProcessPool:
                         f"Unknown MCP server '{norm_name}'. Available servers: {', '.join(sorted(available.keys()))}"
                     )
 
+                proc: Optional[MCPProcess] = None
                 try:
                     proc = MCPProcess(
                         name=norm_name,
                         command=srv_spec["command"],
                         args=srv_spec["args"],
+                        env_overrides=srv_spec.get("env"),
+                        cwd=srv_spec.get("cwd"),
                     )
                     proc.initialize()
                     self._processes[norm_name] = proc
                     self.circuit_breaker.record_success(norm_name)
                     return proc
                 except Exception as e:
+                    if proc is not None:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
                     self.circuit_breaker.record_infrastructure_failure(norm_name, str(e))
                     raise
         except Exception:
@@ -576,7 +615,9 @@ class ProcessPool:
 
     def stop_server(self, server_name: str) -> bool:
         """Stop a specific active child MCP server."""
-        norm_name = server_name.lower().replace("_", "-")
+        norm_name = canonicalize_server_name(server_name)
+        if not norm_name:
+            raise ValueError(f"Invalid empty server name: {server_name!r}")
         with self._pool_lock:
             proc = self._processes.pop(norm_name, None)
             if proc:

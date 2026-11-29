@@ -233,8 +233,10 @@ def test_call_tool_and_describe_tool_accepts_clean_name():
 def test_argument_normalization_and_bidirectional_casing():
     import inspect
     from unittest.mock import patch
+
+    from mcp_win_stdio.ssh.server import ssh_exec, ssh_exec_script
+
     from mcp_win_stdio.server.catalog import normalize_arguments
-    from mcp_win_stdio.ssh.server import ssh_exec_script, ssh_exec
 
     # 1. Handler signature verification: 'script' and 'shell' are natively declared properties on ssh_exec_script
     sig_script = inspect.signature(ssh_exec_script)
