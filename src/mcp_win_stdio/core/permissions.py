@@ -171,8 +171,8 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("gateway", "search_tools"),
 }
 
-# Explicit catalog of mutating tools (123 tools).
-# Together with SAFE_READ_TOOLS (129 tools), accounts for all 252 runtime tools.
+# Explicit catalog of mutating tools (128 tools).
+# Together with SAFE_READ_TOOLS (129 tools), accounts for all 257 runtime tools.
 MUTATING_TOOLS: Set[Tuple[str, str]] = {
     # db (15 tools)
     ("db", "add_connection"),

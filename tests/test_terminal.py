@@ -124,16 +124,40 @@ class TestTerminalExecution:
         assert res["success"] is True
         assert res["steps"][0]["stdout"].strip() == "custom_value_42"
 
-    def test_configured_env_values_are_redacted_from_captured_output(self, tmp_path: Path):
-        secret = "s3c"
+    def test_pwd_env_value_is_not_redacted_solely_by_name(self, tmp_path: Path):
+        pwd_value = "ordinary-working-directory"
         res = terminal_run(
             command=sys.executable,
             args=[
                 "-c",
-                "import os, sys; print(os.environ['API_SECRET']); print(os.environ['API_SECRET'], file=sys.stderr)",
+                "import os, sys; print(os.environ['PWD']); print(os.environ['PWD'], file=sys.stderr)",
             ],
             workspace=str(tmp_path),
-            env={"API_SECRET": secret},
+            env={"PWD": pwd_value},
+        )
+
+        assert res["success"] is True
+        assert res["steps"][0]["stdout"].strip() == pwd_value
+        assert res["steps"][0]["stderr"].strip() == pwd_value
+
+    @pytest.mark.parametrize(
+        ("env_name", "secret"),
+        [
+            ("PASSWORD", "root-password-value"),
+            ("DB_PASSWORD", "database-password-value"),
+            ("TOKEN", "access-token-value"),
+            ("API_KEY", "api-key-value"),
+        ],
+    )
+    def test_secret_env_values_are_redacted_from_stdout_and_stderr(self, tmp_path: Path, env_name: str, secret: str):
+        res = terminal_run(
+            command=sys.executable,
+            args=[
+                "-c",
+                f"import os, sys; print(os.environ[{env_name!r}]); print(os.environ[{env_name!r}], file=sys.stderr)",
+            ],
+            workspace=str(tmp_path),
+            env={env_name: secret},
         )
 
         assert res["success"] is True
@@ -369,9 +393,10 @@ class TestTerminalSecurityAndDiscovery:
         auth_token = CURRENT_AUTH_MODE.set("none")
         sensitive_token = CURRENT_ALLOW_SENSITIVE_READS.set(True)
         try:
-            with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch(
-                "mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn"
-            ) as get_or_spawn:
+            with (
+                patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"),
+                patch("mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn") as get_or_spawn,
+            ):
                 result = call_tool(
                     server="terminal",
                     name="terminal_run",

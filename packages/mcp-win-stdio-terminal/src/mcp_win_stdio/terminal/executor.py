@@ -5,6 +5,7 @@ timeout enforcement, and orphan-free process-tree termination.
 """
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -23,6 +24,10 @@ DEFAULT_TIMEOUT_SECONDS = 120.0
 MAX_TIMEOUT_SECONDS = 600.0
 DEFAULT_MAX_OUTPUT_BYTES = 65_536
 MAX_ALLOWED_OUTPUT_BYTES = 1_048_576  # 1 MiB cap per stream
+SECRET_ENV_NAME_PATTERN = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:password|passwd|secret|token|authkey|private[_-]?key|"
+    r"api[_-]?key|credential|access[_-]?key|ssh[_-]?key)(?:$|[^a-z0-9])"
+)
 
 
 def _redact_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
@@ -141,26 +146,7 @@ def execute_single_command(
     timeout = max(0.1, min(float(spec.timeout_seconds), MAX_TIMEOUT_SECONDS))
     output_limit = max(1024, min(int(max_output_bytes), MAX_ALLOWED_OUTPUT_BYTES))
 
-    secret_markers = (
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "authkey",
-        "private_key",
-        "privatekey",
-        "api_key",
-        "apikey",
-        "credential",
-        "access_key",
-        "ssh_key",
-    )
-    secret_values = [
-        value
-        for key, value in env_overrides.items()
-        if value and any(marker in key.lower() for marker in secret_markers)
-    ]
+    secret_values = [value for key, value in env_overrides.items() if value and SECRET_ENV_NAME_PATTERN.search(key)]
     start = time.perf_counter()
 
     try:

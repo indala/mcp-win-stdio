@@ -47,8 +47,7 @@ Each server is published as an independent, lightweight PyPI package. Installing
 | **TypeScript** | `pip install mcp-win-stdio-tsc` | 12 | 0ms in-memory compilation error cache, dynamic multi-project config (add_project/use_project), multi-tsconfig watchers |
 | **RAG** | `pip install mcp-win-stdio-rag` | 11 | Web crawling, local/remote repo indexing, hybrid BM25 + TF-IDF search, context and collection lifecycle |
 | **Excel & DB** | `pip install mcp-win-stdio-excel-db` | 9 | Zero-context streaming, cross-joins, master reconciliation with tolerance, transactional migration plan, dry-run sync |
-| **Arch** | `pip install mcp-win-stdio-arch
-pip install mcp-win-stdio-terminal` | 5 | Vertical full-stack blueprint flowcharts, execution trace down to storage entities, ERD, blast-radius analysis |
+| **Arch** | `pip install mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution trace down to storage entities, ERD, blast-radius analysis |
 | **Terminal** | `pip install mcp-win-stdio-terminal` | 2 | Session-isolated local workspace command & multi-step execution across PowerShell, pwsh, cmd, Git Bash, and WSL |
 
 ### Install Individual Servers:
