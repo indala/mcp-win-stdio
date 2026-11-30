@@ -20,6 +20,7 @@ from mcp_win_stdio.core.audit import redact_secrets
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT, SessionContext
 from mcp_win_stdio.core.discovery import BUILTIN_SERVERS, get_server_info
 from mcp_win_stdio.core.permissions import (
+    CURRENT_ALLOW_SENSITIVE_READS,
     CURRENT_AUTH_MODE,
     CURRENT_SCOPE_FILTER,
     ToolScopeFilter,
@@ -122,6 +123,45 @@ class TestTerminalExecution:
         )
         assert res["success"] is True
         assert res["steps"][0]["stdout"].strip() == "custom_value_42"
+
+    def test_configured_env_values_are_redacted_from_captured_output(self, tmp_path: Path):
+        secret = "s3c"
+        res = terminal_run(
+            command=sys.executable,
+            args=[
+                "-c",
+                "import os, sys; print(os.environ['API_SECRET']); print(os.environ['API_SECRET'], file=sys.stderr)",
+            ],
+            workspace=str(tmp_path),
+            env={"API_SECRET": secret},
+        )
+
+        assert res["success"] is True
+        assert res["steps"][0]["stdout"].strip() == "******"
+        assert res["steps"][0]["stderr"].strip() == "******"
+        assert secret not in str(res)
+
+    def test_configured_env_values_are_redacted_on_timeout(self, tmp_path: Path):
+        secret = "terminal-timeout-secret-42"
+        script = (
+            "import os, sys, time; "
+            "print(os.environ['API_SECRET']); "
+            "print(os.environ['API_SECRET'], file=sys.stderr); "
+            "sys.stdout.flush(); sys.stderr.flush(); time.sleep(10)"
+        )
+        res = terminal_run(
+            command=sys.executable,
+            args=["-c", script],
+            workspace=str(tmp_path),
+            env={"API_SECRET": secret},
+            timeout_seconds=0.2,
+        )
+
+        assert res["success"] is False
+        assert res["steps"][0]["timed_out"] is True
+        assert res["steps"][0]["stdout"].strip() == "******"
+        assert res["steps"][0]["stderr"].splitlines()[0] == "******"
+        assert secret not in str(res)
 
     def test_missing_executable(self, tmp_path: Path):
         res = terminal_run(
@@ -316,6 +356,34 @@ class TestTerminalSecurityAndDiscovery:
         )
         assert ok is False
         assert "--auth none" in (err or "")
+
+    def test_allow_sensitive_reads_does_not_authorize_terminal_tools(self):
+        for tool in ("terminal_configure", "terminal_run"):
+            ok, err = check_tool_permission(
+                "terminal", tool, mode="read_write", auth_mode="none", allow_sensitive_reads=True
+            )
+            assert ok is False
+            assert "require authentication" in (err or "")
+
+    def test_unauthenticated_terminal_run_is_denied_before_child_spawn(self):
+        auth_token = CURRENT_AUTH_MODE.set("none")
+        sensitive_token = CURRENT_ALLOW_SENSITIVE_READS.set(True)
+        try:
+            with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch(
+                "mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn"
+            ) as get_or_spawn:
+                result = call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "print('should not run')"]},
+                    ctx=_make_tunnel_ctx("unauth-terminal-test"),
+                )
+            assert result["isError"] is True
+            assert "require authentication" in result["error"]
+            get_or_spawn.assert_not_called()
+        finally:
+            CURRENT_ALLOW_SENSITIVE_READS.reset(sensitive_token)
+            CURRENT_AUTH_MODE.reset(auth_token)
 
     def test_scope_filter_enforced(self):
         sf = ToolScopeFilter(disallow_servers={"terminal"})

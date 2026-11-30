@@ -1,4 +1,4 @@
-from mcp_win_stdio.core.context import ContextManager
+from mcp_win_stdio.core.context import ContextManager, SessionContext
 
 
 def test_context_stack_push_pop():
@@ -64,6 +64,39 @@ def test_argument_resolution():
     )
     assert args2["connection"] == "explicit_db"
     assert injected2 == {}
+
+
+def test_terminal_configuration_replaces_env_while_runs_merge_it():
+    ctx = SessionContext()
+    ctx.set("terminal", {"env": {"SAVED": "existing"}})
+
+    configure_args, _ = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_configure",
+        arguments={"env": {}},
+    )
+    assert configure_args["env"] == {}
+
+    retained_args, _ = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_configure",
+        arguments={"workspace": "project"},
+    )
+    assert retained_args["env"] == {"SAVED": "existing"}
+
+    update_args, _ = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_configure",
+        arguments={"env": {"NEW": "replacement"}},
+    )
+    assert update_args["env"] == {"NEW": "replacement"}
+
+    run_args, _ = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_run",
+        arguments={"env": {"CALL": "override"}},
+    )
+    assert run_args["env"] == {"SAVED": "existing", "CALL": "override"}
 
 
 def test_snapshot():

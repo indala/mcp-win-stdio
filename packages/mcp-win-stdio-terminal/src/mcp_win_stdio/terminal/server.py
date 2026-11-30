@@ -61,7 +61,9 @@ def terminal_configure(
     Args:
         type: Shell runtime ('powershell', 'pwsh', 'cmd', 'bash', 'wsl'). Defaults to platform default.
         workspace: Active workspace directory path (validated to exist and be a directory).
-        env: Optional dictionary of environment variable overrides (values are never echoed back).
+        env: Optional environment variable overrides. Omit to keep existing values; provide a dictionary
+            to replace them, or an empty dictionary to clear them. Values from secret-like variable names
+            are redacted from captured output; inherited process environment values are not identified.
         clear: If True, clears the active terminal configuration for this session.
     """
     if clear:
@@ -122,7 +124,9 @@ def terminal_run(
         steps: Sequential list of step objects: [{'command': '...', 'args': [...], 'shell': false, 'timeout_seconds': 120}].
         type: Optional shell type override (normally injected from session configuration).
         workspace: Optional workspace directory override (normally injected from session configuration).
-        env: Optional environment variable overrides (merged with session env if configured).
+        env: Optional environment variable overrides (merged with session env if configured). Values from
+            secret-like variable names are redacted from captured output; inherited process environment
+            values are not identified.
         continue_on_error: If False (default), stops on the first failed step and marks remaining steps skipped.
         timeout_seconds: Per-step execution timeout in seconds (default: 120, max: 600).
         max_output_bytes: Maximum captured bytes per stream (default: 65536).

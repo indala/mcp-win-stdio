@@ -156,7 +156,7 @@ class SessionContext:
                             if "env" not in args or args["env"] is None:
                                 args["env"] = dict(term_env)
                                 injected["env_keys"] = sorted(term_env.keys())
-                            elif isinstance(args["env"], dict):
+                            elif tool_name == "terminal_run" and isinstance(args["env"], dict):
                                 merged_env = dict(term_env)
                                 merged_env.update(args["env"])
                                 args["env"] = merged_env

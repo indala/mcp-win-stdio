@@ -35,7 +35,7 @@ def _redact_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
     except Exception:
         pass
     for secret in extra_secrets:
-        if secret and len(secret) >= 4 and secret in out:
+        if secret and secret in out:
             out = out.replace(secret, "******")
     return out
 
@@ -141,7 +141,26 @@ def execute_single_command(
     timeout = max(0.1, min(float(spec.timeout_seconds), MAX_TIMEOUT_SECONDS))
     output_limit = max(1024, min(int(max_output_bytes), MAX_ALLOWED_OUTPUT_BYTES))
 
-    secret_values = [v for v in env_overrides.values() if v]
+    secret_markers = (
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "authkey",
+        "private_key",
+        "privatekey",
+        "api_key",
+        "apikey",
+        "credential",
+        "access_key",
+        "ssh_key",
+    )
+    secret_values = [
+        value
+        for key, value in env_overrides.items()
+        if value and any(marker in key.lower() for marker in secret_markers)
+    ]
     start = time.perf_counter()
 
     try:
@@ -263,6 +282,8 @@ def execute_single_command(
 
     stdout_text = out_bytes.decode("utf-8", errors="replace")
     stderr_text = err_bytes.decode("utf-8", errors="replace")
+    stdout_text = _redact_text(stdout_text, secret_values)
+    stderr_text = _redact_text(stderr_text, secret_values)
 
     if timed_out:
         timeout_msg = f"Command timed out after {timeout:.1f}s and process tree was terminated."

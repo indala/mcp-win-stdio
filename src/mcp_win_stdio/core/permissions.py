@@ -454,6 +454,16 @@ def check_tool_permission(
         else CURRENT_ALLOW_SENSITIVE_READS.get()
     )
 
+    if eff_auth == "none" and srv == "terminal" and tool in {
+        "terminal_configure",
+        "terminal_run",
+    }:
+        return (
+            False,
+            "Access Denied: Terminal tools require authentication and are restricted on unauthenticated "
+            "public tunnels (--auth none). Use '--auth bearer' for protected access.",
+        )
+
     if eff_auth == "none" and not eff_allow_sens:
         if (srv, tool) in UNAUTHENTICATED_RESTRICTED_TOOLS or srv == "ssh" or srv not in BUILTIN_SERVER_NAMES:
             return (
