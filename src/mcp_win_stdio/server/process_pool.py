@@ -112,7 +112,8 @@ class MCPProcess:
             except Exception:
                 self._job = None
             # Resume the suspended process regardless of job assignment success
-            if start_suspended:
+            if start_suspended and hasattr(self.proc, "_handle"):
+                resume_error: Optional[str] = None
                 try:
                     import ctypes
                     from ctypes import wintypes
@@ -121,10 +122,26 @@ class MCPProcess:
                     ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
                     ntdll.NtResumeProcess.restype = ctypes.c_long
                     h_proc = getattr(self.proc, "_handle", None)
-                    if h_proc is not None:
-                        ntdll.NtResumeProcess(int(h_proc))
-                except Exception:
-                    pass
+                    if h_proc is None:
+                        resume_error = (
+                            f"Missing process handle for MCP server '{self.name}' (PID {self.pid}); "
+                            "cannot resume suspended process."
+                        )
+                    else:
+                        status = ntdll.NtResumeProcess(int(h_proc))
+                        if status != 0:
+                            resume_error = (
+                                f"NtResumeProcess failed for MCP server '{self.name}' (PID {self.pid}) "
+                                f"with NTSTATUS {status:#x}."
+                            )
+                except Exception as exc:
+                    resume_error = (
+                        f"Failed to resume suspended MCP server '{self.name}' (PID {self.pid}): {exc}"
+                    )
+
+                if resume_error is not None:
+                    self.kill_process_tree()
+                    raise RuntimeError(resume_error)
 
         # Continuously drain stderr into bounded ring buffer to prevent pipe deadlock
         self._stderr_buffer: collections.deque[str] = collections.deque(maxlen=100)

@@ -13,9 +13,43 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, literal, text
+from sqlalchemy.dialects import mysql as mysql_dialect
+from sqlalchemy.dialects import postgresql as pg_dialect
+from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.engine.interfaces import Dialect
 
 _SQL_IDENT_PART_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_$]*\Z")
+
+
+def _resolve_dialect(engine: Any = None) -> Tuple[str, Dialect]:
+    """Resolve the SQLAlchemy Dialect name and Dialect instance for an engine or mock."""
+    dialect_obj = getattr(engine, "dialect", None) if engine is not None else None
+    dialect_name = str(getattr(dialect_obj, "name", "") or "").lower()
+    if isinstance(dialect_obj, Dialect):
+        return dialect_name or "postgresql", dialect_obj
+    if dialect_name in ("mysql", "mariadb"):
+        return dialect_name, mysql_dialect.dialect()
+    if dialect_name == "sqlite":
+        return dialect_name, sqlite_dialect.dialect()
+    return dialect_name or "postgresql", pg_dialect.dialect()
+
+
+def _mysql_dialect_warnings(uses_update: bool, uses_ignore: bool) -> List[str]:
+    """Return explicit semantic compatibility notes for MySQL/MariaDB upsert statements."""
+    warnings: List[str] = []
+    if uses_update:
+        warnings.append(
+            "MySQL ON DUPLICATE KEY UPDATE triggers on a conflict with any PRIMARY KEY or UNIQUE index "
+            "(not solely the supplied key_columns), and VALUES(col) is deprecated as of MySQL 8.0.20 "
+            "though still supported in current MySQL/MariaDB versions."
+        )
+    if uses_ignore:
+        warnings.append(
+            "MySQL INSERT IGNORE suppresses or downgrades other row-level errors (such as data truncation, "
+            "invalid values, or missing NOT NULL defaults) in addition to duplicate-key conflicts."
+        )
+    return warnings
 
 
 def _quote_sql_identifier(ident: str, engine: Any = None, *, allow_qualified: bool = False) -> str:
@@ -42,20 +76,41 @@ def _quote_sql_identifier(ident: str, engine: Any = None, *, allow_qualified: bo
     return ".".join(quoted_parts)
 
 
-def _clean_sql_val(v: Any) -> str:
-    """Format a Python value safely for SQL generation."""
+def _clean_sql_val(v: Any, engine: Any = None) -> str:
+    """Format a Python value safely for standalone SQL script generation using dialect-aware literal rendering."""
     if pd.isna(v) or v is None:
         return "NULL"
-    elif isinstance(v, bool):
+    if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
-    elif isinstance(v, (int, float)):
+    if isinstance(v, (int, float)):
         if math.isnan(v) or math.isinf(v):
             return "NULL"
         return str(v)
-    else:
-        # Escape single quotes
-        escaped = str(v).replace("'", "''")
-        return f"'{escaped}'"
+    dialect_name, dialect_obj = _resolve_dialect(engine)
+    value = str(v)
+    if dialect_name == "postgresql":
+        # PostgreSQL's default standard_conforming_strings=on treats backslashes
+        # literally. Escape only single quotes; SQLAlchemy's generic PostgreSQL
+        # literal processor doubles backslashes, which changes the stored value
+        # under the default server setting.
+        return "'" + value.replace("'", "''") + "'"
+    compiled = literal(value).compile(dialect=dialect_obj, compile_kwargs={"literal_binds": True})
+    return str(compiled)
+
+
+def _normalize_param_val(v: Any) -> Any:
+    """Normalize a Python/pandas value for SQLAlchemy parameterized execution."""
+    if pd.isna(v) or v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        if math.isnan(v) or math.isinf(v):
+            return None
+        return v.item() if hasattr(v, "item") else v
+    if isinstance(v, pd.Timestamp):
+        return v.to_pydatetime()
+    return v.item() if hasattr(v, "item") else v
 
 
 def _resolve_fk_mappings(engine, fk_lookups: Optional[Dict[str, Dict[str, str]]]) -> Dict[str, Dict[str, Any]]:
@@ -91,7 +146,7 @@ def _resolve_fk_mappings(engine, fk_lookups: Optional[Dict[str, Dict[str, str]]]
     return resolved_maps
 
 
-def _generate_table_statements(
+def _generate_table_operations(
     df: pd.DataFrame,
     target_table: str,
     key_columns: List[str],
@@ -99,8 +154,11 @@ def _generate_table_statements(
     engine: Any = None,
     on_conflict_action: str = "update",
     fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
-) -> Tuple[List[str], List[Dict[str, Any]], int]:
-    """Build INSERT/UPSERT SQL statements and FK errors for a single DataFrame -> table mapping."""
+) -> Tuple[List[str], List[Tuple[str, Dict[str, Any]]], List[Dict[str, Any]], int]:
+    """
+    Build both standalone dialect-rendered SQL statements and parameterized SQLAlchemy
+    (template, params) operations for a single DataFrame -> table mapping.
+    """
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
@@ -120,7 +178,30 @@ def _generate_table_statements(
     inv_mapping = {v: k for k, v in column_mapping.items()}
     update_cols = [c for c in db_columns if c not in key_columns]
 
+    dialect_name, _ = _resolve_dialect(engine)
+    is_mysql = dialect_name in ("mysql", "mariadb")
+
+    if on_conflict_action.lower() == "update" and update_cols:
+        if is_mysql:
+            update_clauses = [f"{q_db_columns[c]} = VALUES({q_db_columns[c]})" for c in update_cols]
+            conflict_sql = "ON DUPLICATE KEY UPDATE\n    " + ",\n    ".join(update_clauses)
+        else:
+            update_clauses = [f"{q_db_columns[c]} = EXCLUDED.{q_db_columns[c]}" for c in update_cols]
+            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
+                update_clauses
+            )
+    else:
+        if is_mysql:
+            conflict_sql = None  # Will use INSERT IGNORE
+        else:
+            conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO NOTHING"
+
+    col_list_str = ", ".join(q_db_columns[c] for c in db_columns)
+    param_names = [f"p_{i}" for i in range(len(db_columns))]
+    bind_placeholders = ", ".join(f":{p}" for p in param_names)
+
     statements: List[str] = []
+    param_ops: List[Tuple[str, Dict[str, Any]]] = []
     fk_errors: List[Dict[str, Any]] = []
 
     for idx, row in df.iterrows():
@@ -156,37 +237,49 @@ def _generate_table_statements(
         if has_error:
             continue
 
-        col_list_str = ", ".join(q_db_columns[c] for c in db_columns)
-        val_list_str = ", ".join([_clean_sql_val(row_data[c]) for c in db_columns])
-
-        # Detect dialect for MySQL vs PostgreSQL/SQLite upsert syntax
-        dialect_name = ""
-        if engine is not None and getattr(engine, "dialect", None) is not None:
-            dialect_name = str(getattr(engine.dialect, "name", "") or "").lower()
-        is_mysql = dialect_name in ("mysql", "mariadb")
-
-        if on_conflict_action.lower() == "update" and update_cols:
-            if is_mysql:
-                update_clauses = [f"{q_db_columns[c]} = VALUES({q_db_columns[c]})" for c in update_cols]
-                conflict_sql = "ON DUPLICATE KEY UPDATE\n    " + ",\n    ".join(update_clauses)
-            else:
-                update_clauses = [f"{q_db_columns[c]} = EXCLUDED.{q_db_columns[c]}" for c in update_cols]
-                conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO UPDATE SET\n    " + ",\n    ".join(
-                    update_clauses
-                )
-        else:
-            if is_mysql:
-                conflict_sql = None  # Will use INSERT IGNORE
-            else:
-                conflict_sql = f"ON CONFLICT ({', '.join(q_key_columns)}) DO NOTHING"
+        val_list_str = ", ".join(_clean_sql_val(row_data[c], engine=engine) for c in db_columns)
+        params = {p: _normalize_param_val(row_data[c]) for p, c in zip(param_names, db_columns)}
 
         if is_mysql and conflict_sql is None:
             stmt = f"INSERT IGNORE INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str});"
+            param_stmt = f"INSERT IGNORE INTO {q_target_table} ({col_list_str})\nVALUES ({bind_placeholders});"
         else:
             stmt = f"INSERT INTO {q_target_table} ({col_list_str})\nVALUES ({val_list_str})\n{conflict_sql};"
+            param_stmt = f"INSERT INTO {q_target_table} ({col_list_str})\nVALUES ({bind_placeholders})\n{conflict_sql};"
         statements.append(stmt)
+        param_ops.append((param_stmt, params))
 
-    return statements, fk_errors, len(df)
+    return statements, param_ops, fk_errors, len(df)
+
+
+def _generate_table_statements(
+    df: pd.DataFrame,
+    target_table: str,
+    key_columns: List[str],
+    column_mapping: Dict[str, str],
+    engine: Any = None,
+    on_conflict_action: str = "update",
+    fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
+) -> Tuple[List[str], List[Dict[str, Any]], int]:
+    """
+    Build INSERT/UPSERT SQL statements and FK errors for a single DataFrame -> table mapping.
+
+    Note on MySQL/MariaDB semantics:
+    - ``ON DUPLICATE KEY UPDATE`` triggers on a conflict with any PRIMARY KEY or UNIQUE index
+      (not solely ``key_columns``), and ``VALUES(col)`` is deprecated in MySQL >= 8.0.20.
+    - ``INSERT IGNORE`` (used for ``on_conflict_action="nothing"`` or key-only tables) suppresses
+      or downgrades other row-level errors (e.g. truncation/invalid values) beyond duplicate keys.
+    """
+    statements, _, fk_errors, total_rows = _generate_table_operations(
+        df=df,
+        target_table=target_table,
+        key_columns=key_columns,
+        column_mapping=column_mapping,
+        engine=engine,
+        on_conflict_action=on_conflict_action,
+        fk_lookups=fk_lookups,
+    )
+    return statements, fk_errors, total_rows
 
 
 def _build_master_migration_plan(
@@ -201,7 +294,7 @@ def _build_master_migration_plan(
     fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
     price_history_table: Optional[str] = None,
     db_resolver_func=None,
-) -> Tuple[Dict[str, Any], List[str]]:
+) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]]]:
     t_start = datetime.now()
     xl_file = Path(excel_path).resolve()
     if not xl_file.exists():
@@ -214,7 +307,7 @@ def _build_master_migration_plan(
         db_url = db_resolver_func(connection_name_or_url) if db_resolver_func else connection_name_or_url
         engine = create_engine(resolve_sqlalchemy_url(db_url))
 
-    insert_stmts, fk_errors, total_rows = _generate_table_statements(
+    insert_stmts, param_ops, fk_errors, total_rows = _generate_table_operations(
         df=df,
         target_table=target_table,
         key_columns=key_columns,
@@ -238,10 +331,20 @@ def _build_master_migration_plan(
 
     duration = (datetime.now() - t_start).total_seconds()
     processed_count = len(insert_stmts)
+    dialect_name, _ = _resolve_dialect(engine)
+    db_columns = list(column_mapping.values())
+    update_cols = [c for c in db_columns if c not in key_columns]
+    uses_update = on_conflict_action.lower() == "update" and bool(update_cols)
+    dialect_warnings = (
+        _mysql_dialect_warnings(uses_update=uses_update, uses_ignore=not uses_update)
+        if dialect_name in ("mysql", "mariadb")
+        else []
+    )
 
     plan = {
         "status": "success",
         "target_table": target_table,
+        "dialect": dialect_name,
         "total_excel_rows": total_rows,
         "valid_migratable_rows": processed_count,
         "fk_unresolved_errors_count": len(fk_errors),
@@ -249,9 +352,10 @@ def _build_master_migration_plan(
         "generated_statements_count": processed_count,
         "output_sql_file": out_file_str,
         "sql_preview": sql_statements[:5],
+        "dialect_warnings": dialect_warnings,
         "duration_seconds": round(duration, 3),
     }
-    return plan, insert_stmts
+    return plan, param_ops
 
 
 def generate_master_migration_plan(
@@ -300,12 +404,19 @@ def sync_master_to_db(
     db_resolver_func=None,
 ) -> Dict[str, Any]:
     """
-    Safely execute master data synchronization against live PostgreSQL/MySQL database.
+    Safely execute master data synchronization against live PostgreSQL/MySQL/SQLite database
+    using parameterized SQLAlchemy execution.
     Supports transactional dry-run mode that guarantees zero database side-effects while
     validating constraints, types, and primary keys.
+
+    Note on MySQL/MariaDB semantics:
+    - ``ON DUPLICATE KEY UPDATE`` matches any PRIMARY KEY or UNIQUE index on the target table,
+      not solely ``key_columns``, and ``VALUES(col)`` is deprecated in MySQL >= 8.0.20.
+    - ``INSERT IGNORE`` (when all columns are keys) suppresses/downgrades other row-level errors
+      (e.g. truncation or invalid values) beyond duplicate keys.
     """
     t_start = datetime.now()
-    plan, insert_stmts = _build_master_migration_plan(
+    plan, param_ops = _build_master_migration_plan(
         excel_path=excel_path,
         target_table=target_table,
         key_columns=key_columns,
@@ -321,6 +432,8 @@ def sync_master_to_db(
             "status": "aborted",
             "reason": f"Foreign key validation failed for {plan['fk_unresolved_errors_count']} rows.",
             "fk_errors": plan["fk_errors_sample"],
+            "dialect": plan["dialect"],
+            "dialect_warnings": plan["dialect_warnings"],
         }
 
     db_url = db_resolver_func(connection_name_or_url) if db_resolver_func else connection_name_or_url
@@ -330,8 +443,8 @@ def sync_master_to_db(
     with engine.connect() as conn:
         trans = conn.begin()
         try:
-            for stmt in insert_stmts:
-                conn.execute(text(stmt))
+            for stmt_sql, params in param_ops:
+                conn.execute(text(stmt_sql), params)
                 executed_count += 1
 
             if dry_run:
@@ -355,6 +468,8 @@ def sync_master_to_db(
         "dry_run": dry_run,
         "rows_processed": executed_count,
         "target_table": target_table,
+        "dialect": plan["dialect"],
+        "dialect_warnings": plan["dialect_warnings"],
         "duration_seconds": round(duration, 3),
     }
 
@@ -366,7 +481,7 @@ def _build_multi_table_migration_plan(
     output_sql_path: Optional[str] = None,
     on_conflict_action: str = "update",
     db_resolver_func=None,
-) -> Tuple[Dict[str, Any], List[str]]:
+) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]]]:
     t_start = datetime.now()
     xl_file = Path(excel_path).resolve()
     if not xl_file.exists():
@@ -380,12 +495,17 @@ def _build_multi_table_migration_plan(
         engine = create_engine(resolve_sqlalchemy_url(db_url))
 
     all_insert_stmts: List[str] = []
+    all_param_ops: List[Tuple[str, Dict[str, Any]]] = []
     sql_chunks: List[str] = [
         f"-- Multi-Table Migration Script\n-- Generated from {xl_file.name} at {datetime.now().isoformat()}\nBEGIN;\n"
     ]
     all_fk_errors: List[Dict[str, Any]] = []
     table_summaries: List[Dict[str, Any]] = []
     total_rows_read = 0
+    uses_mysql_update = False
+    uses_mysql_ignore = False
+    dialect_name, _ = _resolve_dialect(engine)
+    is_mysql = dialect_name in ("mysql", "mariadb")
 
     with pd.ExcelFile(xl_file) as xls:
         for spec in table_mappings:
@@ -407,7 +527,7 @@ def _build_multi_table_migration_plan(
                 )
 
             df = pd.read_excel(xls, sheet_name=sheet_name)
-            stmts, fk_errors, row_count = _generate_table_statements(
+            stmts, param_ops, fk_errors, row_count = _generate_table_operations(
                 df=df,
                 target_table=target_table,
                 key_columns=key_columns,
@@ -417,9 +537,18 @@ def _build_multi_table_migration_plan(
                 fk_lookups=fk_lookups,
             )
 
+            if is_mysql:
+                db_cols = list(col_mapping.values())
+                has_update_cols = any(c not in key_columns for c in db_cols)
+                if conflict_action.lower() == "update" and has_update_cols:
+                    uses_mysql_update = True
+                else:
+                    uses_mysql_ignore = True
+
             total_rows_read += row_count
             all_fk_errors.extend(fk_errors)
             all_insert_stmts.extend(stmts)
+            all_param_ops.extend(param_ops)
 
             sql_chunks.append(f"\n-- Table: {target_table} (sheet: {sheet_name})")
             sql_chunks.extend(stmts)
@@ -445,8 +574,14 @@ def _build_multi_table_migration_plan(
         out_file_str = str(out_p)
 
     duration = (datetime.now() - t_start).total_seconds()
+    dialect_warnings = (
+        _mysql_dialect_warnings(uses_update=uses_mysql_update, uses_ignore=uses_mysql_ignore)
+        if is_mysql
+        else []
+    )
     plan = {
         "status": "success",
+        "dialect": dialect_name,
         "tables_count": len(table_summaries),
         "total_excel_rows": total_rows_read,
         "valid_migratable_rows": len(all_insert_stmts),
@@ -456,9 +591,10 @@ def _build_multi_table_migration_plan(
         "output_sql_file": out_file_str,
         "sql_preview": sql_chunks[:6],
         "tables": table_summaries,
+        "dialect_warnings": dialect_warnings,
         "duration_seconds": round(duration, 3),
     }
-    return plan, all_insert_stmts
+    return plan, all_param_ops
 
 
 def generate_multi_table_migration_plan(
@@ -489,9 +625,12 @@ def sync_multi_table_to_db(
     on_conflict_action: str = "update",
     db_resolver_func=None,
 ) -> Dict[str, Any]:
-    """Synchronize multiple Excel sheets into multiple DB tables within a single atomic transaction."""
+    """
+    Synchronize multiple Excel sheets into multiple DB tables within a single atomic transaction
+    using parameterized SQLAlchemy execution.
+    """
     t_start = datetime.now()
-    plan, all_insert_stmts = _build_multi_table_migration_plan(
+    plan, all_param_ops = _build_multi_table_migration_plan(
         excel_path=excel_path,
         table_mappings=table_mappings,
         connection_name_or_url=connection_name_or_url,
@@ -505,6 +644,8 @@ def sync_multi_table_to_db(
             "reason": f"Foreign key validation failed for {plan['fk_unresolved_errors_count']} rows.",
             "fk_errors": plan["fk_errors_sample"],
             "tables": plan["tables"],
+            "dialect": plan["dialect"],
+            "dialect_warnings": plan["dialect_warnings"],
         }
 
     db_url = db_resolver_func(connection_name_or_url) if db_resolver_func else connection_name_or_url
@@ -514,8 +655,8 @@ def sync_multi_table_to_db(
     with engine.connect() as conn:
         trans = conn.begin()
         try:
-            for stmt in all_insert_stmts:
-                conn.execute(text(stmt))
+            for stmt_sql, params in all_param_ops:
+                conn.execute(text(stmt_sql), params)
                 executed_count += 1
 
             if dry_run:
@@ -541,5 +682,7 @@ def sync_multi_table_to_db(
         "tables_count": plan["tables_count"],
         "rows_processed": executed_count,
         "tables": plan["tables"],
+        "dialect": plan["dialect"],
+        "dialect_warnings": plan["dialect_warnings"],
         "duration_seconds": round(duration, 3),
     }
