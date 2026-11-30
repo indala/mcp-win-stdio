@@ -18,6 +18,7 @@ SUPPORTED_CONTEXT_TYPES = {
     "ssh_host": "Active SSH remote host alias (e.g. 'hostinger-prod', 'staging')",
     "workspace": "Active workspace or repository directory path",
     "workbook": "Active Excel workbook file path or name",
+    "terminal": "Active terminal execution configuration (shell type, workspace, optional env overrides)",
 }
 
 
@@ -95,6 +96,8 @@ class SessionContext:
             for ctype, desc in SUPPORTED_CONTEXT_TYPES.items():
                 stack = self._stacks.get(ctype, [])
                 active_val = copy.deepcopy(stack[-1]) if stack else None
+                if ctype == "terminal" and isinstance(active_val, dict) and isinstance(active_val.get("env"), dict):
+                    active_val["env"] = {k: "******" for k in active_val["env"]}
                 result[ctype] = {
                     "active": active_val,
                     "depth": len(stack),
@@ -136,7 +139,35 @@ class SessionContext:
                         args["host"] = active_host
                         injected["host"] = active_host
 
-            # 3. Workspace injection
+            # 3. Terminal context injection (type, workspace, env) for terminal server
+            if server == "terminal" or tool_name in ("terminal_run", "terminal_configure"):
+                term_cfg = self.get("terminal")
+                is_clear = bool(args.get("clear")) if tool_name == "terminal_configure" else False
+                if not is_clear:
+                    if isinstance(term_cfg, dict):
+                        if "type" not in args and term_cfg.get("type"):
+                            args["type"] = term_cfg["type"]
+                            injected["type"] = term_cfg["type"]
+                        if "workspace" not in args and term_cfg.get("workspace"):
+                            args["workspace"] = term_cfg["workspace"]
+                            injected["workspace"] = term_cfg["workspace"]
+                        term_env = term_cfg.get("env")
+                        if isinstance(term_env, dict) and term_env:
+                            if "env" not in args or args["env"] is None:
+                                args["env"] = dict(term_env)
+                                injected["env_keys"] = sorted(term_env.keys())
+                            elif isinstance(args["env"], dict):
+                                merged_env = dict(term_env)
+                                merged_env.update(args["env"])
+                                args["env"] = merged_env
+                                injected["env_keys"] = sorted(merged_env.keys())
+                    if tool_name == "terminal_run" and "workspace" not in args:
+                        active_ws = self.get("workspace")
+                        if active_ws:
+                            args["workspace"] = active_ws
+                            injected["workspace"] = active_ws
+
+            # 4. Workspace injection
             if not any(k in args for k in ("workspace", "workspace_root", "directory", "project_root")):
                 if expected_params and any(p in ("workspace", "workspace_root", "directory", "project_root") for p in expected_params):
                     active_ws = self.get("workspace")

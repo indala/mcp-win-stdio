@@ -48,6 +48,7 @@ PACKAGE_ORDER: List[Tuple[str, str]] = [
     ("mcp-win-stdio-git", "mcp_win_stdio_git"),
     ("mcp-win-stdio-rag", "mcp_win_stdio_rag"),
     ("mcp-win-stdio-ssh", "mcp_win_stdio_ssh"),
+    ("mcp-win-stdio-terminal", "mcp_win_stdio_terminal"),
     ("mcp-win-stdio-tsc", "mcp_win_stdio_tsc"),
     ("mcp-win-stdio-word", "mcp_win_stdio_word"),
     ("mcp-win-stdio", "mcp_win_stdio"),  # Root orchestrator uploaded last

@@ -68,6 +68,9 @@ excel-db = [
 arch = [
     "mcp-win-stdio-arch>=0.5.6",
 ]
+terminal = [
+    "mcp-win-stdio-terminal>=0.5.6",
+]
 all = [
     "mcp-win-stdio-excel>=0.5.6",
     "mcp-win-stdio-word>=0.5.6",
@@ -79,6 +82,7 @@ all = [
     "mcp-win-stdio-rag>=0.5.6",
     "mcp-win-stdio-excel-db>=0.5.6",
     "mcp-win-stdio-arch>=0.5.6",
+    "mcp-win-stdio-terminal>=0.5.6",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -129,6 +133,7 @@ extraPaths = [
     "packages/mcp-win-stdio-git/src",
     "packages/mcp-win-stdio-rag/src",
     "packages/mcp-win-stdio-ssh/src",
+    "packages/mcp-win-stdio-terminal/src",
     "packages/mcp-win-stdio-tsc/src",
     "packages/mcp-win-stdio-word/src",
 ]
@@ -147,5 +152,6 @@ mcp-win-stdio-ssh = { workspace = true }
 mcp-win-stdio-rag = { workspace = true }
 mcp-win-stdio-excel-db = { workspace = true }
 mcp-win-stdio-arch = { workspace = true }
+mcp-win-stdio-terminal = { workspace = true }
 
 

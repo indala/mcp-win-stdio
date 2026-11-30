@@ -58,7 +58,11 @@ class MCPProcess:
             for k, v in env_overrides.items():
                 env[str(k)] = str(v)
         existing_pp = env.get("PYTHONPATH", "")
-        extra_paths = [p for p in sys.path if "packages" in p or "src" in p]
+        extra_paths = [
+            p
+            for p in sys.path
+            if ("packages" in p or "src" in p) and "site-packages" not in p and "dist-packages" not in p
+        ]
         if extra_paths:
             combined = os.pathsep.join(extra_paths)
             env["PYTHONPATH"] = f"{combined}{os.pathsep}{existing_pp}" if existing_pp else combined

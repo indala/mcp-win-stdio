@@ -32,6 +32,7 @@ PACKAGES = [
     ROOT_DIR / "packages" / "mcp-win-stdio-rag",
     ROOT_DIR / "packages" / "mcp-win-stdio-excel-db",
     ROOT_DIR / "packages" / "mcp-win-stdio-arch",
+    ROOT_DIR / "packages" / "mcp-win-stdio-terminal",
 ]
 
 

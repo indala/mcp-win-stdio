@@ -395,11 +395,21 @@ def get_server_prompt(
     )
 
 
+def _redact_context_value(ctype: Optional[str], val: Any) -> Any:
+    """Redact sensitive environment values from terminal context before returning to callers."""
+    if (ctype or "").lower().strip() == "terminal" and isinstance(val, dict):
+        redacted = dict(val)
+        if isinstance(redacted.get("env"), dict):
+            redacted["env"] = {k: "******" for k in redacted["env"]}
+        return redacted
+    return val
+
+
 @mcp.tool()
 def manage_context(
     action: str = "get",
     type: Optional[str] = None,
-    value: Optional[str] = None,
+    value: Optional[Union[str, Dict[str, Any]]] = None,
     ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """
@@ -451,40 +461,60 @@ def manage_context(
             "status": "success",
             "session_id": session.session_id,
             "type": type,
-            "active": session.get(type),
+            "active": _redact_context_value(type, session.get(type)),
         }
     elif act == "set":
         if not type or value is None:
             return {"status": "error", "error": "Both 'type' and 'value' are required for 'set'."}
-        session.set(type, value)
+        stored_val: Any = value
+        if type.lower().strip() == "terminal" and isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                if not isinstance(parsed, dict):
+                    return {"status": "error", "error": "Terminal context value must be a JSON object/dictionary."}
+                stored_val = parsed
+            except Exception as exc:
+                return {"status": "error", "error": f"Invalid JSON for terminal context: {exc}"}
+        session.set(type, stored_val)
+        safe_val = _redact_context_value(type, stored_val)
         return {
             "status": "success",
             "session_id": session.session_id,
-            "message": f"Context '{type}' set to '{value}'.",
-            "active": value,
+            "message": f"Context '{type}' set.",
+            "active": safe_val,
         }
     elif act == "push":
         if not type or value is None:
             return {"status": "error", "error": "Both 'type' and 'value' are required for 'push'."}
-        session.push(type, value)
+        stored_val = value
+        if type.lower().strip() == "terminal" and isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                if not isinstance(parsed, dict):
+                    return {"status": "error", "error": "Terminal context value must be a JSON object/dictionary."}
+                stored_val = parsed
+            except Exception as exc:
+                return {"status": "error", "error": f"Invalid JSON for terminal context: {exc}"}
+        session.push(type, stored_val)
+        safe_val = _redact_context_value(type, stored_val)
         return {
             "status": "success",
             "session_id": session.session_id,
-            "message": f"Context '{type}' pushed '{value}' onto stack.",
-            "active": value,
+            "message": f"Context '{type}' pushed onto stack.",
+            "active": safe_val,
             "depth": len(session._stacks.get(type.lower().strip(), [])),
         }
     elif act == "pop":
         if not type:
             return {"status": "error", "error": "'type' is required for 'pop'."}
-        removed = session.pop(type)
-        new_active = session.get(type)
+        removed = _redact_context_value(type, session.pop(type))
+        new_active = _redact_context_value(type, session.get(type))
         return {
             "status": "success",
             "session_id": session.session_id,
             "popped": removed,
             "active": new_active,
-            "message": f"Context '{type}' popped '{removed}'. Restored previous context: '{new_active}'.",
+            "message": f"Context '{type}' popped. Restored previous context.",
         }
     elif act == "clear":
         session.clear(type)
@@ -624,6 +654,29 @@ def describe_tool(
             "error": f"Tool '{target_tool}' not found on server '{target_server}'. Use search_tools to discover available tools."
         }
     return res
+
+
+def _extract_tool_payload(res: Any) -> Optional[Dict[str, Any]]:
+    """Extract structured dict payload from either a direct dict or MCP content envelope."""
+    if not isinstance(res, dict):
+        return None
+    if "status" in res or "config" in res or "cleared" in res:
+        return res
+    content = res.get("content")
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "json" and isinstance(item.get("data"), dict):
+                return item["data"]
+            if item.get("type") == "text" and isinstance(item.get("text"), str):
+                try:
+                    parsed = json.loads(item["text"])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except Exception:
+                    pass
+    return None
 
 
 @mcp.tool()
@@ -825,6 +878,26 @@ def call_tool(
         proc = GLOBAL_POOL.get_or_spawn(target_server)
         res = proc.call_tool(target_tool, norm_args)
         GLOBAL_POOL.circuit_breaker.record_success(target_server)
+        if (
+            target_server == "terminal"
+            and target_tool == "terminal_configure"
+            and isinstance(res, dict)
+            and not res.get("isError")
+        ):
+            payload = _extract_tool_payload(res)
+            if payload and payload.get("status") == "success":
+                if payload.get("cleared") or norm_args.get("clear"):
+                    session.clear("terminal")
+                elif isinstance(payload.get("config"), dict):
+                    cfg = payload["config"]
+                    session.set(
+                        "terminal",
+                        {
+                            "type": cfg.get("type"),
+                            "workspace": cfg.get("workspace"),
+                            "env": dict(norm_args.get("env") or {}),
+                        },
+                    )
     except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as infra_err:
         GLOBAL_POOL.circuit_breaker.record_infrastructure_failure(target_server, str(infra_err))
         duration_ms = (time.perf_counter() - start_time) * 1000

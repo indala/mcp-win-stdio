@@ -74,7 +74,9 @@ def redact_secrets(val: Any) -> Any:
         out = {}
         for k, v in val.items():
             k_lower = str(k).lower()
-            if any(s in k_lower for s in ("password", "passwd", "pwd", "secret", "token", "authkey", "private_key", "api_key", "apikey")):
+            if k_lower == "env" and isinstance(v, dict):
+                out[k] = {ek: "******" for ek in v}
+            elif any(s in k_lower for s in ("password", "passwd", "pwd", "secret", "token", "authkey", "private_key", "api_key", "apikey")):
                 out[k] = "******"
             else:
                 out[k] = redact_secrets(v)

@@ -204,7 +204,7 @@ def test_automated_251_tool_completeness_audit():
     tools_by_server["gateway"] = sorted(gw_tools)
 
     total_runtime_tools = sum(len(t) for t in tools_by_server.values())
-    assert total_runtime_tools == 255, f"Expected 255 tools, found {total_runtime_tools}"
+    assert total_runtime_tools == 257, f"Expected 257 tools, found {total_runtime_tools}"
 
     safe_count = 0
     mutating_count = 0
@@ -223,8 +223,8 @@ def test_automated_251_tool_completeness_audit():
                 assert "Permission Denied" in err
 
     assert safe_count == 129
-    assert mutating_count == 126
-    assert safe_count + mutating_count == 255
+    assert mutating_count == 128
+    assert safe_count + mutating_count == 257
 
 
 def test_unknown_and_unclassified_tools_fail_closed():

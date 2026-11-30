@@ -309,6 +309,10 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("tsc", "use_project"),
     ("tsc", "watch_project"),
 
+    # terminal (2 tools - arbitrary execution is always high-risk / mutating)
+    ("terminal", "terminal_configure"),
+    ("terminal", "terminal_run"),
+
     # word (9 tools)
     ("word", "add_heading"),
     ("word", "add_paragraph"),
@@ -387,6 +391,9 @@ UNAUTHENTICATED_RESTRICTED_TOOLS: Set[Tuple[str, str]] = {
     ("ssh", "list_hosts"),
     ("ssh", "list_active_connections"),
     ("ssh", "test_host"),
+    # Terminal tools expose local shell execution and workspace configuration
+    ("terminal", "terminal_configure"),
+    ("terminal", "terminal_run"),
 }
 
 
@@ -546,6 +553,7 @@ class ToolScopeFilter:
         "git",
         "rag",
         "ssh",
+        "terminal",
         "tsc",
         "word",
     }

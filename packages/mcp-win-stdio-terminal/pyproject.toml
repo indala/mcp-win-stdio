@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-win-stdio-terminal"
+version = "0.5.6"
+description = "Windows-optimized Workspace Terminal MCP server: multi-shell execution, session-isolated workspace context, sequential steps, and bounded process lifecycle."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [
+    { name = "Mohan Kumar Indala" }
+]
+keywords = ["mcp", "claude", "terminal", "shell", "powershell", "pwsh", "cmd", "bash", "wsl", "windows", "ai", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Build Tools",
+]
+
+dependencies = [
+    "mcp-win-stdio>=0.5.6",
+    "mcp>=2.0.0",
+]
+
+[project.scripts]
+mcp-win-stdio-terminal = "mcp_win_stdio.terminal.cli:main"
+mws-terminal = "mcp_win_stdio.terminal.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_win_stdio"]
+
+[tool.uv.sources]
+mcp-win-stdio = { workspace = true }

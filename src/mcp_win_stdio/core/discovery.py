@@ -130,6 +130,18 @@ BUILTIN_SERVERS = {
         "dependencies": ["networkx"],
         "optional_dependencies": [],
     },
+    "terminal": {
+        "name": "terminal",
+        "package": "mcp-win-stdio-terminal",
+        "title": "Workspace Terminal MCP (Multi-Shell & Session-Isolated)",
+        "module": "mcp_win_stdio.terminal.server",
+        "description": "2 tools: session-isolated terminal configuration (terminal_configure) and bounded foreground command/step execution (terminal_run) across PowerShell, pwsh, cmd, Git Bash, and WSL.",
+        "tools_count": 2,
+        "is_builtin": True,
+        "required_pip": ["mcp-win-stdio-terminal"],
+        "dependencies": ["mcp"],
+        "optional_dependencies": [],
+    },
     "server": {
         "name": "server",
         "package": "mcp-win-stdio",

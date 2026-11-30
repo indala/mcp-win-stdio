@@ -459,9 +459,10 @@ def cmd_install(args: argparse.Namespace) -> None:
             print(
                 "  [9] excel-db  -> pip install mcp-win-stdio-excel-db (Zero-context streaming, cross-joins, diff auditor)"
             )
-            print('  [10] all      -> pip install "mcp-win-stdio[all]" (All 9 servers)')
-            print("  [11] Exit")
-            choice = input("\nEnter choice (1-11) [default: 10]: ").strip() or "10"
+            print("  [10] terminal -> pip install mcp-win-stdio-terminal (Workspace Terminal: multi-shell & session-isolated)")
+            print('  [11] all      -> pip install "mcp-win-stdio[all]" (All servers)')
+            print("  [12] Exit")
+            choice = input("\nEnter choice (1-12) [default: 11]: ").strip() or "11"
             mapping = {
                 "1": "excel",
                 "2": "word",
@@ -472,7 +473,8 @@ def cmd_install(args: argparse.Namespace) -> None:
                 "7": "ssh",
                 "8": "rag",
                 "9": "excel-db",
-                "10": "all",
+                "10": "terminal",
+                "11": "all",
             }
             if choice not in mapping:
                 print("Installation cancelled.")
@@ -4013,6 +4015,7 @@ def main() -> None:
         "excel_db",
         "ssh",
         "arch",
+        "terminal",
         "server",
         "gateway",
         "mws",
