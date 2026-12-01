@@ -559,8 +559,9 @@ def test_transport_session_persistence_across_multiple_calls():
     GLOBAL_CONTEXT.clear()
 
 
-def test_streamable_http_idle_timeout_releases_context_session():
-    """Verify MCP HTTP idle termination releases the transport-owned context."""
+def test_streamable_http_session_termination_releases_context_session():
+    """Verify HTTP session termination releases the transport-owned context."""
+    import inspect
     import time
 
     from mcp.server.transport_security import TransportSecuritySettings
@@ -569,10 +570,15 @@ def test_streamable_http_idle_timeout_releases_context_session():
     from mcp_win_stdio.core.context import GLOBAL_CONTEXT
     from mcp_win_stdio.server.server import mcp
 
-    app = mcp.streamable_http_app(
-        session_idle_timeout=0.5,
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-    )
+    app_options = {
+        "transport_security": TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    }
+    supports_idle_timeout = "session_idle_timeout" in inspect.signature(
+        mcp.streamable_http_app
+    ).parameters
+    if supports_idle_timeout:
+        app_options["session_idle_timeout"] = 0.5
+    app = mcp.streamable_http_app(**app_options)
     session_id = None
     try:
         with TestClient(app) as client:
@@ -642,6 +648,13 @@ def test_streamable_http_idle_timeout_releases_context_session():
             assert error_resp.status_code == 200
             assert "could not parse string as JSON" in error_resp.text
             assert session_id in GLOBAL_CONTEXT._sessions
+
+            if not supports_idle_timeout:
+                close_resp = client.delete(
+                    "/mcp",
+                    headers={"mcp-session-id": session_id},
+                )
+                assert close_resp.status_code == 200
 
             deadline = time.monotonic() + 3.0
             while session_id in GLOBAL_CONTEXT._sessions and time.monotonic() < deadline:
