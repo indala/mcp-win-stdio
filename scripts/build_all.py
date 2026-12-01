@@ -1,5 +1,5 @@
 """
-Build script to compile wheels and source distributions for all 11 packages (root + 10 subpackages).
+Build script to compile wheels and source distributions for all 12 packages (root + 11 subpackages).
 """
 
 import shutil
@@ -49,12 +49,14 @@ def clean():
 
 def build_all():
     clean()
-    print("🚀 Building all 11 packages (root + 10 subpackages)...")
+    print("🚀 Building all 12 packages (root + 11 subpackages)...")
 
+    built_count = 0
     for pkg in PACKAGES:
         rel_name = pkg.name if pkg != ROOT_DIR else "mcp-win-stdio (root)"
         print(f"\n📦 Building: {rel_name} ({pkg})...")
         res = subprocess.run([sys.executable, "-m", "build", str(pkg)], check=True)
+        built_count += 1
 
         # Move artifacts to central dist directory
         pkg_dist = pkg / "dist"
@@ -62,7 +64,7 @@ def build_all():
             for artifact in pkg_dist.iterdir():
                 shutil.copy2(artifact, DIST_DIR / artifact.name)
 
-    print("\n✅ All packages built successfully into dist/:")
+    print(f"\n✅ All {built_count} packages built successfully into dist/:")
     for item in sorted(DIST_DIR.iterdir()):
         print(f"  • {item.name} ({item.stat().st_size / 1024:.1f} KB)")
 

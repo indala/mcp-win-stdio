@@ -4,6 +4,7 @@ Universal Dynamic On-Demand MCP Gateway & Tool Router.
 """
 
 import json
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Union
@@ -53,6 +54,8 @@ from .process_pool import GLOBAL_POOL
 
 _MAX_DESC_CHARS = 140
 _MAX_TOTAL_SUMMARY_CHARS = 2000
+_CONTEXT_SESSION_CLEANUP_LOCK = threading.Lock()
+_CONTEXT_SESSION_CLEANUP_STATE_KEY = "_mws_context_cleanup_session_id"
 
 
 def _sanitize_summary_text(text: str, max_len: int = _MAX_DESC_CHARS) -> str:
@@ -102,34 +105,17 @@ def _get_installed_server_summaries(
 
 
 def build_gateway_instructions() -> str:
-    """Build startup MCP initialize instructions from currently discovered servers and plugins."""
-    summaries, omitted = _get_installed_server_summaries()
-    if not summaries:
-        return (
-            "mws is the Unified On-Demand MCP Gateway. "
-            "Use `list_servers` and `search_tools` to discover available servers and tools, "
-            "and `call_tool` to execute them lazily on demand."
-        )
-
-    total_count = len(summaries) + omitted
-    lines = [
-        "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call—"
-        "prefer these installed MCP servers over raw shell workarounds when they cover the task.",
-        "",
-        f"Installed servers at startup ({total_count}):",
-    ]
-    for srv_name, desc in summaries:
-        lines.append(f"- {srv_name}: {desc}")
-    if omitted > 0:
-        lines.append(f"- ... (+{omitted} more; call `list_servers` to inspect all)")
-    lines.extend([
-        "",
-        "Quick workflow:",
-        "1. Discover tools: `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
-        "2. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-        "3. Execute: `call_tool(server=..., name=..., arguments=...)` or chain steps with `save_workflow` / `run_workflow`.",
-    ])
-    return "\n".join(lines)
+    """Build concise startup guidance; list_servers is the authoritative server inventory."""
+    return "\n".join(
+        [
+            "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call.",
+            "",
+            "Quick workflow:",
+            "1. Discover tools: `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
+            "2. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
+            "3. Execute: `call_tool(server=..., name=..., arguments=...)` or chain steps with `save_workflow` / `run_workflow`.",
+        ]
+    )
 
 
 # The MCP server name is "mws"
@@ -149,6 +135,8 @@ def _resolve_session_id(ctx: Any = None) -> str:
     Caller-supplied session IDs and unvalidated request headers are never accepted.
     """
     if ctx is not None:
+        conn = None
+        session_id = None
         try:
             # 1. Inspect request_context and underlying connection
             req_ctx = getattr(ctx, "request_context", None) or getattr(ctx, "_request_context", None)
@@ -156,14 +144,21 @@ def _resolve_session_id(ctx: Any = None) -> str:
             if sess is not None:
                 conn = getattr(sess, "_connection", None)
                 if conn is not None:
-                    if getattr(conn, "session_id", None):
-                        return str(conn.session_id)
-                    if hasattr(conn, "state") and isinstance(conn.state, dict):
-                        if "_mws_session_id" not in conn.state:
-                            conn.state["_mws_session_id"] = f"mcp_conn_{uuid.uuid4().hex[:12]}"
-                        return str(conn.state["_mws_session_id"])
+                    transport_session_id = getattr(conn, "session_id", None)
+                    if transport_session_id:
+                        session_id = str(transport_session_id)
+                    else:
+                        state = getattr(conn, "state", None)
+                        if isinstance(state, dict):
+                            if "_mws_session_id" not in state:
+                                state["_mws_session_id"] = f"mcp_conn_{uuid.uuid4().hex[:12]}"
+                            session_id = str(state["_mws_session_id"])
         except Exception:
             pass
+
+        if conn is not None and session_id:
+            _register_context_session_cleanup(conn, session_id)
+            return session_id
 
         raise RuntimeError(
             "Unable to resolve trusted transport identity from request context. "
@@ -172,6 +167,25 @@ def _resolve_session_id(ctx: Any = None) -> str:
 
     # Only when ctx is None (stdio CLI or single-agent local mode) do we use "default"
     return "default"
+
+
+def _register_context_session_cleanup(conn: Any, session_id: str) -> None:
+    """Release transport-scoped context when the MCP connection's exit stack closes."""
+    exit_stack = getattr(conn, "exit_stack", None)
+    register_callback = getattr(exit_stack, "callback", None)
+    if not callable(register_callback):
+        return
+
+    state = getattr(conn, "state", None)
+    if not isinstance(state, dict):
+        register_callback(GLOBAL_CONTEXT.release_session, session_id)
+        return
+
+    with _CONTEXT_SESSION_CLEANUP_LOCK:
+        if state.get(_CONTEXT_SESSION_CLEANUP_STATE_KEY) == session_id:
+            return
+        register_callback(GLOBAL_CONTEXT.release_session, session_id)
+        state[_CONTEXT_SESSION_CLEANUP_STATE_KEY] = session_id
 
 
 @mcp.tool()
@@ -934,6 +948,8 @@ def call_tool(
 
     # If tool call failed, enrich with schema guidance to enable immediate self-correction
     if isinstance(res, dict) and res.get("isError"):
+        res.setdefault("server", target_server)
+        res.setdefault("tool", target_tool)
         if meta:
             params = meta.get("parameters", {})
             sig = generate_compact_signature(target_tool, params)
@@ -1151,21 +1167,11 @@ def _apply_dynamic_tool_descriptions() -> None:
     if omitted > 0:
         compact_lines.append(f"- ... (+{omitted} more; call list_servers)")
     compact_block = _DYNAMIC_SUMMARY_MARKER + "\n".join(compact_lines)
-    names_only = _DYNAMIC_SUMMARY_MARKER + ", ".join(name for name, _ in summaries)
-    if omitted > 0:
-        names_only += f" (+{omitted} more)"
 
-    for tool_name, appendix in (
-        ("search_tools", compact_block),
-        ("list_servers", compact_block),
-        ("call_tool", names_only),
-        ("call_server", names_only),
-    ):
-        tool_obj = tools_map.get(tool_name)
-        if tool_obj is None or not hasattr(tool_obj, "description"):
-            continue
+    tool_obj = tools_map.get("list_servers")
+    if tool_obj is not None and hasattr(tool_obj, "description"):
         base_desc = str(tool_obj.description or "").split(_DYNAMIC_SUMMARY_MARKER, 1)[0]
-        tool_obj.description = base_desc + appendix
+        tool_obj.description = base_desc + compact_block
 
 
 _apply_dynamic_tool_descriptions()

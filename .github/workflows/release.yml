@@ -17,16 +17,16 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build 11 Packages & Create GitHub Release
+    name: Build 12 Packages & Create GitHub Release
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -36,7 +36,7 @@ jobs:
       - name: Verify uv.lock freshness
         run: uv lock --check
 
-      - name: Build all 11 packages
+      - name: Build all 12 packages
         run: python scripts/build_all.py
 
       - name: Validate distributions with Twine
@@ -69,10 +69,10 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

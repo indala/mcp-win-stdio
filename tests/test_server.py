@@ -518,6 +518,7 @@ def test_session_enumeration_protection():
 
 def test_transport_session_persistence_across_multiple_calls():
     """Verify real transport connection state persists session context across multiple tool calls."""
+    from contextlib import ExitStack
     from unittest.mock import MagicMock
 
     from mcp_win_stdio.core.context import GLOBAL_CONTEXT
@@ -529,6 +530,7 @@ def test_transport_session_persistence_across_multiple_calls():
     conn = MagicMock()
     conn.session_id = None
     conn.state = {}
+    conn.exit_stack = ExitStack()
     sess = MagicMock()
     sess._connection = conn
 
@@ -549,7 +551,154 @@ def test_transport_session_persistence_across_multiple_calls():
     assert res2["status"] == "success"
     assert res2["active"] == "/persistent/project"
 
+    session_id = conn.state["_mws_session_id"]
+    assert session_id in GLOBAL_CONTEXT._sessions
+    conn.exit_stack.close()
+    assert session_id not in GLOBAL_CONTEXT._sessions
+
     GLOBAL_CONTEXT.clear()
+
+
+def test_streamable_http_idle_timeout_releases_context_session():
+    """Verify MCP HTTP idle termination releases the transport-owned context."""
+    import time
+
+    from mcp.server.transport_security import TransportSecuritySettings
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.server.server import mcp
+
+    app = mcp.streamable_http_app(
+        session_idle_timeout=0.5,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    session_id = None
+    try:
+        with TestClient(app) as client:
+            init_resp = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "lifecycle-test", "version": "1.0"},
+                    },
+                },
+                headers={"Accept": "application/json, text/event-stream"},
+            )
+            assert init_resp.status_code == 200
+            session_id = init_resp.headers["mcp-session-id"]
+            client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers={"mcp-session-id": session_id},
+            )
+
+            call_resp = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "manage_context",
+                        "arguments": {
+                            "action": "set",
+                            "type": "workspace",
+                            "value": "/http/lifecycle",
+                        },
+                    },
+                },
+                headers={
+                    "mcp-session-id": session_id,
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            assert call_resp.status_code == 200
+            assert "/http/lifecycle" in call_resp.text
+            assert session_id in GLOBAL_CONTEXT._sessions
+            assert GLOBAL_CONTEXT.get("workspace", session_id=session_id) == "/http/lifecycle"
+
+            error_resp = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "call_tool",
+                        "arguments": {"name": "unused", "arguments": "not-json"},
+                    },
+                },
+                headers={
+                    "mcp-session-id": session_id,
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            assert error_resp.status_code == 200
+            assert "could not parse string as JSON" in error_resp.text
+            assert session_id in GLOBAL_CONTEXT._sessions
+
+            deadline = time.monotonic() + 3.0
+            while session_id in GLOBAL_CONTEXT._sessions and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert session_id not in GLOBAL_CONTEXT._sessions
+    finally:
+        if session_id:
+            GLOBAL_CONTEXT.release_session(session_id)
+
+
+def test_call_server_and_call_tool_share_transport_context_cleanup():
+    """Verify all gateway context-using entry points share one transport identity."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.server import server as server_module
+
+    conn = SimpleNamespace(session_id=None, state={}, exit_stack=ExitStack())
+    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(_connection=conn)))
+    previous_sessions = set(GLOBAL_CONTEXT._sessions)
+
+    try:
+        set_result = server_module.manage_context(
+            action="set",
+            type="workspace",
+            value="/shared/transport",
+            ctx=ctx,
+        )
+        session_id = set_result["session_id"]
+
+        with patch.object(server_module, "discover_available_servers", return_value={"arch": {}}), patch.object(
+            server_module,
+            "get_server_catalog",
+            return_value={
+                "servers": {
+                    "arch": {
+                        "tools": [],
+                        "status": "ready",
+                        "installed": True,
+                        "description": "test server",
+                    }
+                }
+            },
+        ):
+            server_result = server_module.call_server("arch", stack=False, ctx=ctx)
+            tool_result = server_module.call_tool(name="", ctx=ctx)
+
+        assert server_result["active_context"]["workspace"]["active"] == "/shared/transport"
+        assert tool_result["isError"] is True
+        assert set(GLOBAL_CONTEXT._sessions) - previous_sessions == {session_id}
+        assert conn.state["_mws_session_id"] == session_id
+    finally:
+        conn.exit_stack.close()
+        if "session_id" in locals():
+            GLOBAL_CONTEXT.release_session(session_id)
 
 
 def test_e2e_mcp_transport_session_isolation_and_persistence():
@@ -564,9 +713,11 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
     from mcp.client.session import ClientSession
     from mcp.shared.memory import create_client_server_memory_streams
 
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
     from mcp_win_stdio.server.server import mcp
 
     lowlevel_server = getattr(mcp, "_lowlevel_server", None) or mcp._mcp_server
+    created_session_ids = []
 
     async def scenario():
         # Client 1 connects
@@ -586,6 +737,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
                     assert data1["status"] == "success"
                     c1_sid = data1["session_id"]
                     assert c1_sid.startswith("mcp_conn_")
+                    created_session_ids.append(c1_sid)
 
                     # Client 1 calls manage_context a second time: context persisted and session_id identical
                     r1_persisted = await session1.call_tool("manage_context", {"action": "get", "type": "workspace"})
@@ -611,6 +763,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
                                 assert data2_init["status"] == "success"
                                 c2_sid = data2_init["session_id"]
                                 assert c2_sid != c1_sid
+                                created_session_ids.append(c2_sid)
                                 assert data2_init["active"] is None
 
                                 # Client 2 sets its own workspace
@@ -630,6 +783,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
                 tg1.cancel_scope.cancel()
 
     anyio.run(scenario)
+    assert all(sid not in GLOBAL_CONTEXT._sessions for sid in created_session_ids)
 
 
 def test_agent_server_tool_disambiguation():
@@ -652,24 +806,24 @@ def test_agent_server_tool_disambiguation():
 
 
 def test_dynamic_gateway_instructions_and_tool_descriptions():
-    """Verify mcp.instructions and meta-tool descriptions dynamically reflect installed servers."""
+    """Verify server discovery stays in one tool description instead of being repeated."""
     from unittest.mock import patch
 
     from mcp_win_stdio.server import server as srv_mod
 
-    # 1. Default startup instructions and tool descriptions include discovered servers
     instructions = srv_mod.mcp.instructions or ""
-    assert "Installed servers at startup" in instructions
-    assert "db:" in instructions
+    assert "list_servers" in instructions
+    assert "Installed servers at startup" not in instructions
+    assert "db:" not in instructions
     assert "tsc_project" not in instructions
     assert "'workspace'" in instructions
 
     tools_map = srv_mod.mcp._tool_manager._tools
-    assert "Installed servers available via mws:" in tools_map["search_tools"].description
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
-    assert "Installed servers available via mws:" in tools_map["call_tool"].description
+    assert len(tools_map) == 18
+    for tool_name in ("search_tools", "call_tool", "call_server"):
+        assert "Installed servers available via mws:" not in tools_map[tool_name].description
 
-    # 2. Mocked dynamic server set (e.g. only 1 builtin + 1 custom plugin with control chars)
     fake_servers = {
         "db": {"type": "builtin", "description": "Built-in db MCP server"},
         "my-plugin": {"type": "plugin", "description": "Custom CRM\x00\n  sync plugin"},
@@ -677,32 +831,27 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
     try:
         with patch.object(srv_mod, "discover_available_servers", return_value=fake_servers):
             dyn_instructions = srv_mod.build_gateway_instructions()
-            assert "Installed servers at startup (2):" in dyn_instructions
-            assert "- db:" in dyn_instructions
-            assert "- my-plugin: Custom CRM sync plugin" in dyn_instructions
+            assert "Installed servers at startup" not in dyn_instructions
+            assert "- db:" not in dyn_instructions
+            assert "- my-plugin" not in dyn_instructions
             assert "\x00" not in dyn_instructions
-            assert "- excel:" not in dyn_instructions
 
-            # Idempotent tool description update
+            # Idempotent inventory update appears only in list_servers
             srv_mod._apply_dynamic_tool_descriptions()
             srv_mod._apply_dynamic_tool_descriptions()
-            search_desc = tools_map["search_tools"].description
-            assert search_desc.count(srv_mod._DYNAMIC_SUMMARY_MARKER) == 1
-            assert "- my-plugin: Custom CRM sync plugin" in search_desc
-            assert "db, my-plugin" in tools_map["call_tool"].description
+            list_desc = tools_map["list_servers"].description
+            assert list_desc.count(srv_mod._DYNAMIC_SUMMARY_MARKER) == 1
+            assert "- my-plugin: Custom CRM sync plugin" in list_desc
+            assert srv_mod._DYNAMIC_SUMMARY_MARKER not in tools_map["search_tools"].description
+            assert srv_mod._DYNAMIC_SUMMARY_MARKER not in tools_map["call_tool"].description
 
-        # 3. Total character budget caps many plugins gracefully
-        many_plugins = {
-            f"plugin-{i:02d}": {"type": "plugin", "description": "x" * 120}
-            for i in range(30)
-        }
+        many_plugins = {f"plugin-{i:02d}": {"type": "plugin", "description": "x" * 120} for i in range(30)}
         with patch.object(srv_mod, "discover_available_servers", return_value=many_plugins):
-            capped_instructions = srv_mod.build_gateway_instructions()
-            assert "Installed servers at startup (30):" in capped_instructions
-            assert "(+" in capped_instructions
-            assert len(capped_instructions) < 2800
+            srv_mod._apply_dynamic_tool_descriptions()
+            capped_description = tools_map["list_servers"].description
+            assert "(+" in capped_description
+            assert len(capped_description) < 5000
     finally:
-        # Restore real descriptions so subsequent tests see the actual environment
         srv_mod._apply_dynamic_tool_descriptions()
 
 
@@ -742,6 +891,28 @@ def test_process_pool_preserves_large_payload_for_artifact_spill():
         handle = artifact_meta["handle"]
         art = read_artifact(handle=handle, offset=0, limit=100)
         assert art.get("error") is None
+
+        mock_spawn.return_value.call_tool.return_value = {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Error executing tool: unsupported_format: query_excel_sql does not support CSV input. "
+                        "Hint: convert the file to an Excel workbook."
+                    ),
+                }
+            ],
+        }
+        error = call_tool(
+            server="excel",
+            name="query_excel_sql",
+            arguments={"file_path": "sample.csv", "sql_query": "SELECT * FROM sheet"},
+        )
+        assert error["isError"] is True
+        assert error["server"] == "excel"
+        assert error["tool"] == "query_excel_sql"
+        assert error["content"][0]["text"].startswith("Error executing tool: unsupported_format:")
 
     # 4. Plain-text log >120K starting with '{' (malformed JSON) still reads bounded via read_artifact
     brace_log = "{2026-11-28} [INFO] startup\n" + ("log line\n" * 15_000)
@@ -1321,6 +1492,7 @@ def test_foreign_mcp_transaction_nesting_exceptions_and_cross_process(tmp_path, 
                 [sys.executable, "-u", "-c", child_code],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
                 text=True,
             )
 

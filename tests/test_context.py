@@ -282,3 +282,37 @@ def test_expired_session_pruned_on_retrieval():
     assert reg.get("workspace", session_id="exp_sid") is None
 
 
+def test_transport_session_release_recovers_full_capacity():
+    """Closed transport sessions release capacity without evicting live sessions."""
+    import pytest
+
+    reg = ContextManager(
+        max_sessions=100,
+        max_idle_seconds=7200.0,
+        active_lease_seconds=1800.0,
+    )
+    for index in range(100):
+        reg.set("workspace", f"/workspace/{index}", session_id=f"transport_{index}")
+
+    with pytest.raises(RuntimeError, match="Maximum active sessions limit"):
+        reg.get_session("transport_100")
+
+    assert reg.release_session("transport_0") is True
+    assert reg.release_session("transport_0") is False
+    assert reg.get("workspace", session_id="transport_1") == "/workspace/1"
+
+    import concurrent.futures
+
+    def create_after_close(index):
+        try:
+            return reg.get_session(f"after_close_{index}").session_id
+        except RuntimeError:
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+        created = [sid for sid in executor.map(create_after_close, range(10)) if sid]
+
+    assert len(created) == 1
+    assert len(reg._sessions) == 100
+
+

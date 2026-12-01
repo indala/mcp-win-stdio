@@ -1,6 +1,6 @@
 # Complete MCP Servers & Tools Reference
 
-The `mcp-win-stdio` (`mws`) suite provides **233 audited tools** organized across 10 modular, independently published PyPI packages, accessible standalone or orchestrated on-demand via the Unified Gateway (`mws server`).
+The 11 built-in child servers provide **239 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 18 meta-tools separately. In the current configured catalog, four foreign Hostinger proxies add 12 tools, for 251 child-server tools across 15 registered child servers (269 tools including the gateway); foreign-server counts vary by installation.
 
 ---
 
@@ -8,17 +8,18 @@ The `mcp-win-stdio` (`mws`) suite provides **233 audited tools** organized acros
 
 | Package | Standalone PyPI Distribution | Tools | Domain |
 | :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `mcp-win-stdio` | Gateway | Anti-bloat dynamic tool router, workflow engine, and tunnel bridge |
+| **mws Server / Hub** | `mcp-win-stdio` | 18 (gateway) | Anti-bloat dynamic tool router, workflow engine, and tunnel bridge |
 | **Git & GitHub** | `mcp-win-stdio-git` | 46 | Local repository operations, bookmarks, diffs, and GitHub CLI workflows |
-| **Excel** | `mcp-win-stdio-excel` | 44 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
-| **Database** | `mcp-win-stdio-db` | 36 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |
+| **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
+| **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |
 | **SSH** | `mcp-win-stdio-ssh` | 34 | Multi-host connection pool, PTY terminal sessions, background jobs, SFTP |
 | **Word** | `mcp-win-stdio-word` | 20 | Multi-unit geometry, typography, tables, template filling, COM PDF export |
 | **Explorer** | `mcp-win-stdio-explorer` | 16 | Token-safe collapsible tree, AST code outlines, regex grep, fuzzy search, targeted edits |
 | **TypeScript** | `mcp-win-stdio-tsc` | 12 | 0ms in-memory cache, multi-project watchers, actionable diagnostic fixes |
 | **RAG** | `mcp-win-stdio-rag` | 11 | Web crawling, local & remote repository indexing, hybrid BM25 + TF-IDF search |
-| **Excel & DB** | `mcp-win-stdio-excel-db` | 9 | Zero-context streaming from DB to Excel, chunked upserts, cross-source joins |
+| **Excel & DB** | `mcp-win-stdio-excel-db` | 11 | Zero-context streaming from DB to Excel, chunked upserts, cross-source joins |
 | **Arch** | `mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution tracing, ERD diagrams |
+| **Terminal** | `mcp-win-stdio-terminal` | 2 | Session-isolated local command execution across supported shells |
 
 ---
 
@@ -32,16 +33,16 @@ The `mcp-win-stdio` (`mws`) suite provides **233 audited tools** organized acros
   * `pr_quickstart`: Stage, commit, push, and open PR in one turn.
   * `issue_start_work`: Fetches issue metadata and branches cleanly to `feature/<id>-<slug>`.
 
-### 2. Polyglot Database MCP (`mcp-win-stdio-db`) — 36 Tools
+### 2. Polyglot Database MCP (`mcp-win-stdio-db`) — 37 Tools
 * **Schema & Inspection**: `list_connections`, `use_database`, `list_databases`, `list_schemas`, `describe_table` (automatic cross-schema resolution), `get_table_ddl`, `schema_overview`, `compact_schema_overview`, `get_table_sample`, `search_schema`, `generate_erd`.
 * **Execution & Diagnostics**: `read_query` (hardened read-only execution with lexical/token SQL validation and database-level transaction limits), `execute_query` (transactional DDL/DML with destructive-DDL confirmation and before-image DML undo), `explain_query`, `undo_query`, `get_database_stats`, `analyze_table_indexes`, `compare_schemas` (structural diff with migration SQL), `audit_database_health` (unindexed foreign keys, dead tuples, table bloat), `list_slow_queries`, `get_locks`, `diff_data`.
 * **Connection & DBA Operations**: `add_connection`, `edit_connection`, `remove_connection`, `test_connection`, `create_database`, `drop_database` (safety confirmation required), `clone_database` (instant template clone on PostgreSQL), `terminate_connections`, `list_active_queries`, `get_audit_log`.
 * **Streaming Utilities**: `dump_database` (`pg_dump`/`mysqldump`), `restore_database` (`psql`/`mysql`), `export_table`, `import_csv`.
 
-### 3. Excel MCP (`mcp-win-stdio-excel`) — 44 Tools
-* **Pandas Querying & Analysis**: `query_rows`, `read_range`, `get_column_values`, `compare_column_values`, `summarize_column`, `search_text`, `profile_sheet`, `query_excel_sql`.
+### 3. Excel MCP (`mcp-win-stdio-excel`) — 45 Tools
+* **Pandas Querying & Analysis**: `get_workbook_info`, `preview_sheet`, `query_rows`, `read_range`, `get_column_values`, `compare_column_values`, `summarize_column`, `search_text`, `profile_sheet`, `query_excel_sql`.
 * **Reconciliation & Merging**: `analyze_reconciliation_keys`, `reconcile_and_merge` (RapidFuzz fuzzy joins with 3-tab audit workbook).
-* **OpenPyXL Editing & Formatting**: `create_workbook`, `append_rows`, `add_sheet`, `rename_sheet`, `delete_sheet`, `update_cells`, `write_range`, `format_cells`, `get_cell_formatting`, `apply_conditional_formatting`, `set_sheet_layout_and_freeze`, `clean_and_deduplicate_sheet`, `transform_sheet_data`, `export_transformed_workbook`, `audit_formulas`, `search_and_replace_cells`, `create_table`, `list_tables`, `insert_column`, `delete_column`, `insert_rows`, `delete_rows`, `merge_cells`, `diff_workbooks`, `create_chart`, `export_to_csv`, `export_to_json`.
+* **OpenPyXL Editing & Formatting**: `create_workbook`, `append_rows`, `add_sheet`, `rename_sheet`, `delete_sheet`, `update_cells`, `write_range`, `batch_update_sheets`, `format_cells`, `get_cell_formatting`, `apply_conditional_formatting`, `set_sheet_layout_and_freeze`, `clean_and_deduplicate_sheet`, `transform_sheet_data`, `export_transformed_workbook`, `audit_formulas`, `search_and_replace_cells`, `create_table`, `list_tables`, `insert_column`, `delete_column`, `insert_rows`, `delete_rows`, `merge_cells`, `diff_workbooks`, `create_chart`, `export_to_csv`, `export_to_json`.
 * **Native Windows COM Automation**: `recalculate_and_save`, `export_to_pdf`, `refresh_data_and_pivots`, `run_vba_macro`, `get_active_excel_window`.
 
 ### 4. Multi-SSH MCP (`mcp-win-stdio-ssh`) — 34 Tools
@@ -61,8 +62,10 @@ The `mcp-win-stdio` (`mws`) suite provides **233 audited tools** organized acros
 * **Token-Safe Directory Navigation**: `list_dir`, `get_directory_tree` (collapses heavy dependencies like `node_modules`, `.next`, `dist`, `.git`), `workspace_summary`, `export_tree_to_file`.
 * **Fast Search**: `find_files` (glob matching), `fuzzy_find` (RapidFuzz typo-tolerant filename searching), `grep_search` (in-file regex grep with context windows).
 * **Code Intelligence**: `get_code_outline` (AST extraction of Python classes/functions and JS/TS signatures), `get_file_info`, `find_symbol`, `get_code_stats`, `find_duplicate_files`.
-* **Safe Content Access**: `read_file` (windowed line slicing with binary protection), `read_head_tail`.
-* **Targeted File Authoring (Mutating)**: `replace_in_file` (exact contiguous text replacement), `write_file` (atomic file creation, overwrite, or append within configured workspace boundaries).
+* **Content Access**: `read_file` (windowed line slicing with binary protection), `read_head_tail`.
+* **File Authoring (Mutating)**: `replace_in_file` (exact contiguous text replacement), `write_file` (file creation, overwrite, or append at the supplied host path).
+
+Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox.
 
 ### 7. TypeScript Diagnostic Watcher MCP (`mcp-win-stdio-tsc`) — 12 Tools
 * **Dynamic Multi-Project Registry**: `list_projects`, `use_project`, `add_project`, `remove_project`.
@@ -74,13 +77,16 @@ The `mcp-win-stdio` (`mws`) suite provides **233 audited tools** organized acros
 * **Hybrid Search & Retrieval**: `query_knowledge_base` (hybrid BM25 + TF-IDF semantic retrieval), `find_related_chunks`, `get_chunk_context`, `get_knowledge_tree`.
 * **Lifecycle & Maintenance**: `list_rag_collections`, `rag_status`, `delete_rag_collection`, `prune_rag_cache`.
 
-### 9. Excel & DB Power Engine MCP (`mcp-win-stdio-excel-db`) — 9 Tools
+### 9. Excel & DB Power Engine MCP (`mcp-win-stdio-excel-db`) — 11 Tools
 * **Zero-Context Streaming**: `db_to_excel_stream` (streams millions of database rows directly to Excel without loading data into the LLM context window).
 * **Chunked Batch Upserting**: `excel_to_db_upsert` (bulk-inserts Excel data into PostgreSQL or MySQL with validation).
 * **Federated Cross-Joins**: `query_unified_sources` (in-memory DuckDB/SQLite join across an SQL database table and an Excel sheet).
-* **Master Reconciliation**: `reconcile_db_vs_excel`, `compare_master_datasets`, `generate_master_migration_plan`, `sync_master_to_db`, `py_template_pipeline`, `db_to_excel_template`.
+* **Master Reconciliation**: `reconcile_db_vs_excel`, `compare_master_datasets`, `generate_master_migration_plan`, `sync_master_to_db`, `generate_multi_table_migration_plan`, `sync_multi_table_to_db`, `py_template_pipeline`, `db_to_excel_template`.
 
 ### 10. Architecture Knowledge Graph MCP (`mcp-win-stdio-arch`) — 5 Tools
 * **Blueprint Generation**: `blueprint_feature` (generates full-stack vertical feature flowcharts across UI, API, and database layers).
 * **Tracing & Blast-Radius**: `blueprint_trace` (traces entry points through service layers down to database entities), `blueprint_impact` (dependency impact analysis for proposed refactors).
 * **Diagramming & Auditing**: `blueprint_erd` (generates entity-relationship diagrams from schema models), `blueprint_audit` (audits workspace architecture health and cross-layer mismatches).
+
+### 11. Workspace Terminal MCP (`mcp-win-stdio-terminal`) — 2 Tools
+* **Session-Isolated Local Execution**: `terminal_configure` and `terminal_run` for bounded command execution across supported shells.

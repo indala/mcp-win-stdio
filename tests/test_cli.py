@@ -41,19 +41,21 @@ def test_discovery():
     assert "excel-db" in servers
     assert "arch" in servers
     assert "server" in servers
+    assert "terminal" in servers
 
-    assert servers["excel"]["tools_count"] == 44
+    assert servers["excel"]["tools_count"] == 45
     assert servers["word"]["tools_count"] == 20
-    assert servers["explorer"]["tools_count"] == 14
+    assert servers["explorer"]["tools_count"] == 16
     assert servers["tsc"]["tools_count"] == 12
-    assert servers["db"]["tools_count"] == 34
+    assert servers["db"]["tools_count"] == 37
     assert servers["git"]["tools_count"] == 46
     assert servers["ssh"]["tools_count"] == 34
     assert servers["rag"]["tools_count"] == 11
-    assert servers["excel-db"]["tools_count"] == 9
+    assert servers["excel-db"]["tools_count"] == 11
     assert servers["arch"]["tools_count"] == 5
-    assert servers["server"]["tools_count"] == 11
-    print("[PASS] Discovery test passed for all 11 servers.")
+    assert servers["terminal"]["tools_count"] == 2
+    assert servers["server"]["tools_count"] == 18
+    print("[PASS] Discovery test passed for all 11 child servers and the gateway.")
 
 
 def test_guides():

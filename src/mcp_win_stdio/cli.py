@@ -116,7 +116,7 @@ def print_dashboard() -> None:
     print("-" * 76)
     print(" 🛠️  Quick Commands:")
     print("   mws guide [server] [client] -> Copy-paste configs & instructions for any agent")
-    print("   mws server                 -> Run Unified Gateway MCP over stdio (ALL 220+ tools)")
+    print("   mws server                 -> Route discovered child-server tools through the gateway")
     print("   mws run <server>           -> Launch individual MCP server over stdio")
     print("   mws config [db|ssh|tsc]    -> Interactive wizard for DBs, SSH keys, & TS projects")
     print("   mws doctor [--fix-path]    -> Run health checks (COM, Python, DB, Git, PATH)")
@@ -199,7 +199,7 @@ def print_global_guide() -> None:
     print("\n" + "=" * 80)
     print("   📖  mws Universal MCP Guide — Multi-Agent Configuration Hub")
     print("=" * 80)
-    print("\nmws provides 220+ tools across 10 modular servers on Windows.")
+    print("\nmws provides 239 built-in child-server tools across 11 servers, plus 18 gateway meta-tools.")
     print("Zero-Mutation Philosophy: mws never modifies your agent's config files automatically.")
     print("Simply copy and paste the snippet below into your AI client of choice!\n")
 

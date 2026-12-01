@@ -268,6 +268,18 @@ def test_excel_context_protection():
         assert "code" in sql_res["columns"]
         assert isinstance(sql_res["rows"], list)
 
+        for extension, format_name in ((".csv", "CSV"), (".tsv", "TSV")):
+            tabular_path = Path(tmp_path).with_suffix(extension)
+            try:
+                tabular_path.write_text("code,qty\nA,1\n", encoding="utf-8")
+                with pytest.raises(
+                    ValueError,
+                    match=f"unsupported_format: query_excel_sql does not support {format_name} input",
+                ):
+                    query_excel_sql(str(tabular_path), "SELECT * FROM sheet")
+            finally:
+                tabular_path.unlink(missing_ok=True)
+
         # 9. Test audit_formulas and search_and_replace_cells
         import openpyxl
         from mcp_win_stdio.excel.server import audit_formulas, search_and_replace_cells

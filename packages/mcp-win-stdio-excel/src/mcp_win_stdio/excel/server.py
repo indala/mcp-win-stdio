@@ -2302,6 +2302,15 @@ def query_excel_sql(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
+    suffix = os.path.splitext(file_path)[1].lower()
+    if suffix in {".csv", ".tsv"}:
+        format_name = "CSV" if suffix == ".csv" else "TSV"
+        raise ValueError(
+            f"unsupported_format: query_excel_sql does not support {format_name} input. "
+            "Hint: use export_transformed_workbook for supported CSV transformations, "
+            "or convert the file to an Excel workbook before querying it with SQL."
+        )
+
     h_idx = header_row if header_row is not None else 0
     df = pd.read_excel(file_path, sheet_name=sheet_name or 0, header=h_idx)
 

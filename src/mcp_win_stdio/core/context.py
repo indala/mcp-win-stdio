@@ -267,6 +267,14 @@ class ContextRegistry:
             self._sessions[sid] = SessionContext(session_id=sid)
             return self._sessions[sid]
 
+    def release_session(self, session_id: Optional[str]) -> bool:
+        """Remove a context after its owning transport connection has closed."""
+        sid = (session_id or "").strip()
+        if not sid:
+            return False
+        with self._lock:
+            return self._sessions.pop(sid, None) is not None
+
     def list_sessions(self) -> List[Dict[str, Any]]:
         now = time.time()
         with self._lock:

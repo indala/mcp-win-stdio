@@ -38,7 +38,7 @@ your-repo/
 
 ### 1️⃣ `.mcp.json` / Workspace MCP Configuration
 
-You can configure individual servers or simply use the **Unified On-Demand Gateway** (`server`) which dynamically proxies all 233 modular tools across all 10 servers (plus 18 gateway tools) with minimal token overhead:
+You can configure individual servers or simply use the **Unified On-Demand Gateway** (`server`), which dynamically proxies 239 built-in child-server tools across 11 servers. The gateway exposes 18 meta-tools separately; foreign MCP proxies are discovered from each installation's configuration and add a variable number of child tools:
 
 ```json
 {

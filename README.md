@@ -8,9 +8,11 @@ Windows-optimized **Model Context Protocol (MCP)** suite and non-invasive CLI hu
 
 ---
 
-## 🌟 Highlights (233+ Audited Tools Across 10 Modular Servers)
+## 🌟 Highlights (239 Built-in Child-Server Tools Across 11 Servers)
 
-* **Unified On-Demand Gateway & Workflow Engine (`mws server`)**: Configure just `mws server` (or `python -m mcp_win_stdio.server`) in Claude Desktop, Cursor, Gemini, or Antigravity. Dynamic discovery, routing, workflows, and lazy child-server startup avoid loading all 200+ tools into the agent context upfront.
+The built-in child servers expose 239 tools; the gateway exposes 18 meta-tools separately. Foreign MCP proxies are configured per installation. The current catalog snapshot has four Hostinger proxies with 12 tools, bringing the child-server total to 15 servers and 251 tools (269 including the gateway).
+
+* **Unified On-Demand Gateway & Workflow Engine (`mws server`)**: Configure just `mws server` (or `python -m mcp_win_stdio.server`) in Claude Desktop, Cursor, Gemini, or Antigravity. Dynamic discovery, routing, workflows, and lazy child-server startup avoid loading all child tool schemas into the agent context upfront.
 * **Secure Remote Tunneling & OAuth 2.0 PKCE (`mws tunnel`)**: Expose local Windows tools to remote and web-based agents (Claude Web, ChatGPT Custom GPTs, Cursor, MCP Inspector) over encrypted tunnels (`cloudflare`, `ngrok`) or Direct HTTPS (`direct`) with terminal-generated 6-digit Host-Owner Approval PINs, PKCE (`S256`), and strict permission ceilings.
 * **MCP Resources & Prompts Gateway**: Discover and read child-server resources, resource templates, and rendered prompts through `mws`, with cursor-based pagination and large-result artifact handling.
 * **Agent-Synthesized Workflows (`.mws/workflows/`)**: AI agents and developers can chain multiple MCP tools into named composite pipelines with argument templating and error halting.
@@ -18,15 +20,16 @@ Windows-optimized **Model Context Protocol (MCP)** suite and non-invasive CLI hu
 * **Universal Multi-Agent Guide (`mws guide`)**: Generates tailored copy-paste configuration snippets and exact configuration file paths for 10 major AI agents without mutating user files.
 * **Cascading Clean Uninstallation (`mws uninstall self`)**: Dynamically discovers and purges all installed `mcp-win-stdio-*` distributions in one atomic batch.
 * **Git & GitHub MCP (46 Tools)**: Unified local Git management (init, remotes, restore, bookmarks, branches, commits, diffs) and remote GitHub CLI (`gh`) operations (PR checks, releases, issues, Actions).
-* **Excel MCP (44 Tools)**: High-speed Pandas queries, multi-column reconciliation with RapidFuzz, native Excel Tables, row/col mutations, formulas, cell merging, workbook diffing, and Office COM automation.
-* **Polyglot Database MCP (36 Tools)**: PostgreSQL & MySQL manager with dynamic connection hub, lexical-validated safe read queries, transaction boundaries, schema diffing with migration SQL, Mermaid ERD, slow queries, and lock trees.
+* **Excel MCP (45 Tools)**: High-speed Pandas queries, multi-column reconciliation with RapidFuzz, native Excel Tables, row/col mutations, formulas, cell merging, workbook diffing, and Office COM automation.
+* **Polyglot Database MCP (37 Tools)**: PostgreSQL & MySQL manager with dynamic connection hub, lexical-validated safe read queries, transaction boundaries, schema diffing with migration SQL, Mermaid ERD, slow queries, and lock trees.
 * **Multi-SSH MCP (34 Tools)**: Multi-host connection pooling, auto-discovery of `~/.ssh/config`, interactive PTY terminal sessions, detached background jobs, systemd/docker services, SFTP file management, and port forwarding.
 * **Word MCP (20 Tools)**: Multi-unit geometry (in, cm, mm, pt), multi-column layout, typography, document authoring, template placeholder filling, and native Word COM PDF export.
 * **Workspace Explorer MCP (16 Tools)**: Token-safe directory exploration, collapsible heavy folders, `.gitignore` resolution, in-file regex grep, RapidFuzz fuzzy search, Python/TypeScript code outlines, and targeted file authoring (`replace_in_file`, `write_file`).
 * **TypeScript Diagnostic Watcher MCP (12 Tools)**: Persistent background `tsc` compiler watchers maintaining an in-memory cache for instantaneous (0ms latency) error inspection and actionable fixes.
 * **RAG MCP (11 Tools)**: Multi-collection web crawling, incremental local and remote repository indexing, hybrid BM25 + TF-IDF search, and knowledge trees.
-* **Excel & DB Power Engine MCP (9 Tools)**: Zero-context streaming from database to Excel, chunked upserting, in-memory cross-source SQL joins, automated reconciliation diffs, and migration planning.
+* **Excel & DB Power Engine MCP (11 Tools)**: Zero-context streaming from database to Excel, chunked upserting, in-memory cross-source SQL joins, automated reconciliation diffs, and migration planning.
 * **Architecture Knowledge Graph MCP (5 Tools)**: Full-stack vertical blueprint flowcharts, execution trace down to storage entities, ERD diagrams, and blast-radius impact analysis.
+* **Workspace Terminal MCP (2 Tools)**: Session-isolated local command execution across supported Windows and Unix-like shells.
 * **Extensible User Plugins**: Drop any standalone Python MCP script into `~/.mcp-win-stdio/plugins/` and it is immediately discovered and proxied.
 
 ---
@@ -37,16 +40,16 @@ Each server is published as an independent, lightweight PyPI package. Installing
 
 | Server | Standalone Package | Tools | Primary Capabilities |
 | :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `pip install mcp-win-stdio` | Gateway | Unified On-Demand Gateway, Composite Workflow Engine, & Remote Tunnel Bridge |
+| **mws Server / Hub** | `pip install mcp-win-stdio` | 18 | Unified On-Demand Gateway, Composite Workflow Engine, & Remote Tunnel Bridge |
 | **Git & GitHub** | `pip install mcp-win-stdio-git` | 46 | Local Git init/remotes/restore/bookmarks/branches, commits, diffs + GitHub PR checks, releases, issues, Actions |
-| **Excel** | `pip install mcp-win-stdio-excel` | 44 | Native Excel Tables, row/col mutations, formulas, Pandas queries, RapidFuzz reconciliation, Office COM automation |
-| **Database** | `pip install mcp-win-stdio-db` | 36 | PostgreSQL & MySQL dynamic pooling, lexical query defense, cross-schema resolution, index audits, schema diffs, Mermaid ERD |
+| **Excel** | `pip install mcp-win-stdio-excel` | 45 | Native Excel Tables, row/col mutations, formulas, Pandas queries, RapidFuzz reconciliation, Office COM automation |
+| **Database** | `pip install mcp-win-stdio-db` | 37 | PostgreSQL & MySQL dynamic pooling, lexical query defense, cross-schema resolution, index audits, schema diffs, Mermaid ERD |
 | **SSH** | `pip install mcp-win-stdio-ssh` | 34 | Multi-host pooling, ~/.ssh/config discovery, PTY shells, background jobs, systemd/docker, package management, SFTP, tunnels |
 | **Word** | `pip install mcp-win-stdio-word` | 20 | Margins (in, cm, mm, pt), multi-column layout, typography, document authoring, template filling, Office COM PDF export |
 | **Explorer** | `pip install mcp-win-stdio-explorer` | 16 | Token-safe collapsible tree, .gitignore resolution, in-file grep, AST outlines, fuzzy search, targeted edits (`replace_in_file`, `write_file`) |
 | **TypeScript** | `pip install mcp-win-stdio-tsc` | 12 | 0ms in-memory compilation error cache, dynamic multi-project config (add_project/use_project), multi-tsconfig watchers |
 | **RAG** | `pip install mcp-win-stdio-rag` | 11 | Web crawling, local/remote repo indexing, hybrid BM25 + TF-IDF search, context and collection lifecycle |
-| **Excel & DB** | `pip install mcp-win-stdio-excel-db` | 9 | Zero-context streaming, cross-joins, master reconciliation with tolerance, transactional migration plan, dry-run sync |
+| **Excel & DB** | `pip install mcp-win-stdio-excel-db` | 11 | Zero-context streaming, cross-joins, master reconciliation with tolerance, transactional migration plan, dry-run sync |
 | **Arch** | `pip install mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution trace down to storage entities, ERD, blast-radius analysis |
 | **Terminal** | `pip install mcp-win-stdio-terminal` | 2 | Session-isolated local workspace command & multi-step execution across PowerShell, pwsh, cmd, Git Bash, and WSL |
 
@@ -88,7 +91,7 @@ mws
 Output:
 ```text
 ============================================================================
-   🚀  mcp-win-stdio — Windows Model Context Protocol Suite (v0.5.6)
+   🚀     mcp-win-stdio — Windows Model Context Protocol Suite (v0.5.6)
 ============================================================================
 
  Single-Source Hub:      C:\Users\admin\.mcp-win-stdio
@@ -97,16 +100,18 @@ Output:
 ----------------------------------------------------------------------------
 SERVER       STATUS           TOOLS    DESCRIPTION
 ----------------------------------------------------------------------------
-git          [Installed]      46       46 tools: Local Git branching, commits, GitHub PRs...
-excel        [Installed]      44       44 tools: Pandas queries, RapidFuzz reconciliation...
-db           [Installed]      36       36 tools: Polyglot multi-server pooling, lexical defense...
-ssh          [Installed]      34       34 tools: Multi-host SSH pooling, PTY, SFTP...
+excel        [Installed]      45       45 tools: Pandas queries, RapidFuzz reconciliation...
 word         [Installed]      20       20 tools: Multi-unit margins, tables, typography...
 explorer     [Installed]      16       16 tools: Token-safe collapsible tree, grep, file edits...
 tsc          [Installed]      12       12 tools: Background tsc compiler watchers...
+db           [Installed]      37       37 tools: Polyglot multi-server pooling, lexical defense...
+git          [Installed]      46       46 tools: Local Git branching, commits, GitHub PRs...
+ssh          [Installed]      34       34 tools: Multi-host SSH pooling, PTY, SFTP...
 rag          [Installed]      11       11 tools: Web crawling, local & remote repo indexing...
-excel-db     [Installed]      9        9 tools: Zero-context streaming, cross-joins...
+excel-db     [Installed]      11       11 tools: Zero-context streaming, cross-joins...
 arch         [Installed]      5        5 tools: Full-stack blueprints, execution tracing...
+terminal     [Installed]      2        2 tools: Session-isolated local command execution...
+server       [Installed]      18       18 meta-tools: Gateway discovery, routing, workflows...
 ----------------------------------------------------------------------------
  💡 Quick Commands:
    mws guide             -> Universal setup instructions & config snippets
@@ -171,7 +176,7 @@ For complete documentation on OAuth 2.0 flows, PKCE verification, and connecting
 | Command | Usage | Description |
 | :--- | :--- | :--- |
 | `mws` | — | Home dashboard showing suite health, supported agents, server statuses, and quick commands. |
-| `mws server` | `mws server` | Runs the Unified On-Demand Gateway MCP server (loads 233+ tools dynamically, anti-bloat). |
+| `mws server` | `mws server` | Runs the Unified On-Demand Gateway MCP server, routing discovered child-server tools on demand; the gateway exposes 18 meta-tools. |
 | `mws tunnel` | `mws tunnel [--type cloudflare\|ngrok\|direct] [--auth oauth\|bearer\|none] [--mode read_only\|read_write]` | Exposes local MWS tools to web agents via Cloudflare Tunnel, ngrok (auto-login), or Direct HTTPS (`~/.mcp-win-stdio/certs/`) with OAuth 2.0 PKCE. |
 | `mws guide` | `mws guide [server] [client]` | **Universal Multi-Agent Guide**: copy-paste snippets, tool specs, and Windows config file paths. |
 | `mws workflow` | `mws workflow [list\|run\|view\|delete]` | **Composite Workflows**: execute multi-step tool pipelines in zero LLM turns. |
@@ -189,19 +194,20 @@ For complete documentation on OAuth 2.0 flows, PKCE verification, and connecting
 
 ## 🛠️ Complete Server Inventory
 
-For full parameter details, schemas, and usage examples for all 233+ tools, refer to:
+For full parameter details, schemas, and usage examples for the 239 built-in child-server tools, refer to:
 👉 [Complete MCP Servers & Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)
 
 * **Git & GitHub (46 tools)**: Comprehensive local git state machine, commits, branches, stashes, diffs, blame, and full GitHub CLI actions (PRs, releases, issues).
-* **Excel (44 tools)**: Pandas dataframe queries, RapidFuzz 3-tab reconciliation, openpyxl styling, charts, and native Excel COM PDF export.
-* **Polyglot Database (36 tools)**: PostgreSQL & MySQL pools, lexical-guarded `read_query`, transaction isolation, index audits, schema diffs with migration scripts.
+* **Excel (45 tools)**: Pandas dataframe queries, RapidFuzz 3-tab reconciliation, openpyxl styling, charts, and native Excel COM PDF export.
+* **Polyglot Database (37 tools)**: PostgreSQL & MySQL pools, lexical-guarded `read_query`, transaction isolation, index audits, schema diffs with migration scripts.
 * **Multi-SSH (34 tools)**: Connection pooling, `~/.ssh/config` parsing, interactive PTY terminal emulation, background jobs, SFTP file transfer.
 * **Word (20 tools)**: Physical margin geometry (in, cm, mm, pt), typography, tables, template placeholder substitution, and COM PDF export.
 * **Workspace Explorer (16 tools)**: Collapsible heavy trees (`node_modules`), in-file regex grep, RapidFuzz filename search, code outlines, and targeted file edits (`replace_in_file`, `write_file`).
 * **TypeScript (12 tools)**: Instant 0ms cached error queries, multi-tsconfig compilation watchers, and suggested diagnostic fixes.
 * **RAG (11 tools)**: Documentation web crawling, local/remote codebase chunking, and hybrid BM25 + TF-IDF knowledge base querying.
-* **Excel & DB Power Engine (9 tools)**: Zero-context streaming from SQL to Excel, cross-source joins, master reconciliation, and migration plans.
+* **Excel & DB Power Engine (11 tools)**: Zero-context streaming from SQL to Excel, cross-source joins, master reconciliation, and migration plans.
 * **Architecture Knowledge Graph (5 tools)**: Full-stack blueprint flowcharts, execution trace down to storage entities, and blast-radius impact analysis.
+* **Workspace Terminal (2 tools)**: Session-isolated local commands across supported shells.
 
 ---
 
@@ -242,7 +248,7 @@ Register any external stdio MCP server (e.g., `npx`, `uvx`, `node`, or `python` 
 
 When an AI client connects to `mws server`, the MCP `initialize` handshake automatically includes dynamic `instructions` generated from all currently discovered built-in servers, custom plugins, and enabled foreign MCPs:
 
-* **Zero-bloat server awareness:** Clients immediately receive the list of installed servers and short descriptions at startup without loading 233+ full tool schemas into context.
+* **Zero-bloat server awareness:** Clients discover installed servers on demand without loading every child tool schema into context.
 * **Built-in workflow guidance:** The handshake instructions guide agents through on-demand discovery (`search_tools`, `list_servers`), session context pinning (`manage_context`), lazy execution (`call_tool`), and multi-step workflows (`save_workflow`, `run_workflow`).
 
 ---
