@@ -8,6 +8,8 @@ import base64
 import hashlib
 import json
 import secrets
+import time
+import urllib.parse
 from typing import Any
 from unittest.mock import patch
 
@@ -21,6 +23,7 @@ from mcp_win_stdio.core.tunnel_auth.oauth import (
     SCOPE_READ,
     SCOPE_WRITE,
     is_valid_redirect_uri,
+    normalize_resource_uri,
     verify_pkce,
 )
 from mcp_win_stdio.server.server import mcp
@@ -100,12 +103,29 @@ def test_oauth_discovery_endpoints():
         assert "S256" in data_auth["code_challenge_methods_supported"]
         assert "authorization_code" in data_auth["grant_types_supported"]
 
-        # 2. RFC 9728 Protected Resource Metadata
-        r_res = client.get("/.well-known/oauth-protected-resource")
-        assert r_res.status_code == 200
-        data_res = r_res.json()
-        assert data_res["resource"] == "https://mws-test.trycloudflare.com/mcp"
-        assert "https://mws-test.trycloudflare.com" in data_res["authorization_servers"]
+        # 2. RFC 9728 Protected Resource Metadata (root + path-suffixed /mcp)
+        for prm_path in (
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+        ):
+            r_res = client.get(prm_path)
+            assert r_res.status_code == 200
+            assert r_res.headers.get("access-control-allow-origin") == "*"
+            data_res = r_res.json()
+            assert data_res["resource"] == "https://mws-test.trycloudflare.com/mcp"
+            assert "https://mws-test.trycloudflare.com" in data_res["authorization_servers"]
+            assert data_res["bearer_methods_supported"] == ["header"]
+            assert set(data_res["scopes_supported"]) == {SCOPE_READ, SCOPE_WRITE}
+
+        # 3. Unrelated well-known / non-OAuth paths MUST NOT bypass authentication
+        for protected_path in (
+            "/.well-known/oauth-protected-resource/other",
+            "/.well-known/unknown",
+            "/mcp",
+            "/secret",
+        ):
+            r_unauth = client.get(protected_path)
+            assert r_unauth.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +572,18 @@ def test_oauth_unauthenticated_mcp_returns_401_with_www_authenticate():
         assert res.status_code == 401
         www_auth = res.headers.get("www-authenticate", "")
         assert 'Bearer realm="mcp-win-stdio"' in www_auth
-        assert 'resource_metadata="https://tunnel.trycloudflare.com/.well-known/oauth-protected-resource"' in www_auth
+        assert 'resource_metadata="https://tunnel.trycloudflare.com/.well-known/oauth-protected-resource/mcp"' in www_auth
+        assert res.headers.get("access-control-allow-origin") == "*"
+        assert "WWW-Authenticate" in res.headers.get("access-control-expose-headers", "")
+
+        # Verify the advertised RFC 9728 path-suffixed resource_metadata URL is reachable without authentication
+        import re
+        m = re.search(r'resource_metadata="https://tunnel\.trycloudflare\.com([^"]+)"', www_auth)
+        assert m is not None
+        assert m.group(1) == "/.well-known/oauth-protected-resource/mcp"
+        rm_resp = client.get(m.group(1))
+        assert rm_resp.status_code == 200
+        assert rm_resp.json()["resource"] == "https://tunnel.trycloudflare.com/mcp"
 
 
 def test_oauth_html_injection_prevention():
@@ -695,3 +726,560 @@ def test_oauth_token_requires_client_id_and_secure_revocation():
         assert len(provider._auth_codes) == 0
         assert len(provider._active_tokens) == 0
         assert len(provider._pending_authorizations) == 0
+
+
+def _decode_token_payload(token: str) -> dict[str, Any]:
+    payload_part = token.split(".")[0]
+    padded = payload_part + "=" * (-len(payload_part) % 4)
+    return json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+
+
+def test_oauth_resource_and_issuer_binding_happy_path():
+    """
+    Phase 2: Verify RFC 8707 resource propagation, aud binding in access tokens,
+    and RFC 9207 iss parameter in authorization redirects and server metadata.
+    """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url)
+    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    app = mcp.streamable_http_app(transport_security=sec)
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        as_meta = client.get("/.well-known/oauth-authorization-server").json()
+        assert as_meta["issuer"] == public_url
+        assert as_meta["authorization_response_iss_parameter_supported"] is True
+
+        reg_res = client.post("/oauth/register", json={
+            "client_name": "Resource Test App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        client_id = reg_res.json()["client_id"]
+        redirect_uri = "https://app.example.com/callback"
+        verifier, challenge = _generate_pkce_pair()
+
+        client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": canonical_resource,
+                "state": "res_ok_1",
+            },
+        )
+        tx_id = list(provider._pending_authorizations.keys())[0]
+        tx = provider._pending_authorizations[tx_id]
+        assert tx["resource"] == canonical_resource
+
+        approve_res = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "approve",
+                "operator_pin": tx["pin"],
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        assert approve_res.status_code == 302
+        parsed_loc = urllib.parse.urlsplit(approve_res.headers["location"])
+        qs = urllib.parse.parse_qs(parsed_loc.query)
+        assert qs["iss"] == [public_url]
+        assert qs["state"] == ["res_ok_1"]
+        code = qs["code"][0]
+
+        token_res = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": canonical_resource,
+            },
+        )
+        assert token_res.status_code == 200
+        access_token = token_res.json()["access_token"]
+        claims = _decode_token_payload(access_token)
+        assert claims["aud"] == canonical_resource
+
+        mcp_res = client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            },
+        )
+        assert mcp_res.status_code == 200
+        assert mcp_res.headers.get("mcp-session-id")
+        assert '"jsonrpc":"2.0"' in mcp_res.text
+        assert '"result":' in mcp_res.text
+
+
+def test_oauth_resource_mismatch_and_missing_resource_rejected():
+    """
+    Phase 2 negative tests:
+    - Mismatched, empty, or fragment-containing resource at /oauth/authorize is rejected with invalid_target + iss.
+    - Mismatched or empty resource at /oauth/token is rejected with invalid_target and burns the auth code.
+    """
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        reg_res = client.post("/oauth/register", json={
+            "client_name": "Mismatch Test App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        client_id = reg_res.json()["client_id"]
+        redirect_uri = "https://app.example.com/callback"
+        verifier, challenge = _generate_pkce_pair()
+
+        # 1. Wrong resource host/path at /oauth/authorize -> invalid_target + iss
+        for bad_resource in (
+            "https://other-tunnel.trycloudflare.com/mcp",
+            f"{public_url}/other",
+            f"{canonical_resource}#frag",
+            "",
+        ):
+            res_bad = client.get(
+                "/oauth/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": bad_resource,
+                    "state": "bad_res_state",
+                },
+                follow_redirects=False,
+            )
+            assert res_bad.status_code == 302
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(res_bad.headers["location"]).query)
+            assert qs["error"] == ["invalid_target"]
+            assert qs["iss"] == [public_url]
+            assert qs["state"] == ["bad_res_state"]
+
+        # 2. Error redirect for invalid response_type also includes iss
+        res_bad_type = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "token",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "state": "bad_type_state",
+            },
+            follow_redirects=False,
+        )
+        assert res_bad_type.status_code == 302
+        qs_type = urllib.parse.parse_qs(urllib.parse.urlsplit(res_bad_type.headers["location"]).query)
+        assert qs_type["error"] == ["unsupported_response_type"]
+        assert qs_type["iss"] == [public_url]
+
+        # 3. Valid /oauth/authorize followed by mismatched resource at /oauth/token
+        client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": canonical_resource,
+            },
+        )
+        tx_id = list(provider._pending_authorizations.keys())[0]
+        tx = provider._pending_authorizations[tx_id]
+        approve_res = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "approve",
+                "operator_pin": tx["pin"],
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve_res.headers["location"]).query)["code"][0]
+
+        tok_bad = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": "https://other-tunnel.trycloudflare.com/mcp",
+            },
+        )
+        assert tok_bad.status_code == 400
+        assert tok_bad.json()["error"] == "invalid_target"
+
+        # Single-use auth code MUST now be burned even with the right resource
+        tok_replay = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": canonical_resource,
+            },
+        )
+        assert tok_replay.status_code == 400
+        assert tok_replay.json()["error"] == "invalid_grant"
+
+
+def test_oauth_token_missing_or_incorrect_audience_rejected():
+    """
+    Phase 2 negative tests:
+    - A valid-signature token missing the `aud` claim is rejected with 401 invalid_token.
+    - A valid-signature token bound to another resource's `aud` is rejected with 401 invalid_token.
+    """
+    provider = OAuthProvider(permission_mode="read_only", public_url="https://tunnel-b.trycloudflare.com")
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    missing_aud_token = provider._mint_token({
+        "sub": "client-1",
+        "scope": SCOPE_READ,
+        "mode": "read_only",
+        "exp": int(time.time()) + 300,
+        "jti": "jti-missing-aud",
+    })
+    wrong_aud_token = provider._mint_token({
+        "sub": "client-1",
+        "aud": "https://tunnel-a.trycloudflare.com/mcp",
+        "scope": SCOPE_READ,
+        "mode": "read_only",
+        "exp": int(time.time()) + 300,
+        "jti": "jti-wrong-aud",
+    })
+
+    with TestClient(app) as client:
+        for bad_tok in (missing_aud_token, wrong_aud_token):
+            res = client.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {bad_tok}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            )
+            assert res.status_code == 401
+            assert 'error="invalid_token"' in res.headers.get("www-authenticate", "")
+            assert 'resource_metadata="https://tunnel-b.trycloudflare.com/.well-known/oauth-protected-resource/mcp"' in res.headers.get("www-authenticate", "")
+
+
+def test_normalize_resource_uri_validation():
+    """
+    Phase 2 review: Verify strict RFC 8707 resource URI validation & normalization.
+    """
+    assert normalize_resource_uri("https://Tunnel.TryCloudflare.COM/mcp") == "https://tunnel.trycloudflare.com/mcp"
+    assert normalize_resource_uri("https://Tunnel.TryCloudflare.COM/mcp/") == "https://tunnel.trycloudflare.com/mcp/"
+    assert normalize_resource_uri("https://example.com/mcp") != normalize_resource_uri("https://example.com/mcp/")
+    assert normalize_resource_uri("http://127.0.0.1:8080/mcp") == "http://127.0.0.1:8080/mcp"
+    assert normalize_resource_uri("http://[::1]:8080/mcp") == "http://[::1]:8080/mcp"
+    assert normalize_resource_uri("https://Example.COM:8443/mcp?foo=bar") == "https://example.com:8443/mcp?foo=bar"
+    # Path case sensitivity MUST be preserved (no unsafe equivalence)
+    assert normalize_resource_uri("https://tunnel.trycloudflare.com/MCP") == "https://tunnel.trycloudflare.com/MCP"
+    assert normalize_resource_uri("https://tunnel.trycloudflare.com/MCP") != normalize_resource_uri("https://tunnel.trycloudflare.com/mcp")
+
+    # Malformed / deceptive URIs MUST be rejected
+    for bad in (
+        "",
+        "   ",
+        "/mcp",
+        "ftp://tunnel.trycloudflare.com/mcp",
+        "https:///mcp",
+        "https://user:pass@tunnel.trycloudflare.com/mcp",
+        "https://user@tunnel.trycloudflare.com/mcp",
+        "https://tunnel.trycloudflare.com:99999/mcp",
+        "https://tunnel.trycloudflare.com:abc/mcp",
+        "https://tunnel.trycloudflare.com:/mcp",
+        "https://tunnel.trycloudflare.com/mcp#frag",
+        "https://tunnel.trycloudflare.com/mcp#",
+        "https://tunnel.trycloudflare.com/mcp\n",
+    ):
+        assert normalize_resource_uri(bad) is None, f"Expected None for {bad!r}"
+
+
+def test_oauth_denial_redirect_includes_iss_and_state():
+    """
+    Phase 2 review: RFC 9207 requires `iss` on all authorization responses,
+    including user denial (`error=access_denied`).
+    """
+    public_url = "https://tunnel.trycloudflare.com"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        reg_res = client.post("/oauth/register", json={
+            "client_name": "Denial Test App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        client_id = reg_res.json()["client_id"]
+        redirect_uri = "https://app.example.com/callback"
+        _, challenge = _generate_pkce_pair()
+
+        client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "deny_state_42",
+            },
+        )
+        tx_id = list(provider._pending_authorizations.keys())[0]
+        tx = provider._pending_authorizations[tx_id]
+
+        deny_res = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "deny",
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        assert deny_res.status_code == 302
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(deny_res.headers["location"]).query)
+        assert qs["error"] == ["access_denied"]
+        assert qs["iss"] == [public_url]
+        assert qs["state"] == ["deny_state_42"]
+
+
+def test_oauth_legacy_missing_resource_compatibility():
+    """
+    Phase 2 review: Verify intentional backward compatibility for legacy clients
+    that omit `resource` at /oauth/authorize and/or /oauth/token:
+    - Binds to canonical /mcp resource.
+    - Token receives `aud` == canonical /mcp resource.
+    - Token is rejected by a different resource server.
+    """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    public_url_a = "https://tunnel-a.trycloudflare.com"
+    canonical_a = f"{public_url_a}/mcp"
+    provider_a = OAuthProvider(permission_mode="read_only", public_url=public_url_a)
+    app_a = mcp.streamable_http_app(transport_security=sec)
+    app_a.add_middleware(TunnelAuthMiddleware, auth_provider=provider_a, permission_mode="read_only")
+
+    provider_b = OAuthProvider(permission_mode="read_only", public_url="https://tunnel-b.trycloudflare.com")
+    app_b = mcp.streamable_http_app(transport_security=sec)
+    app_b.add_middleware(TunnelAuthMiddleware, auth_provider=provider_b, permission_mode="read_only")
+
+    with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
+        reg_res = client_a.post("/oauth/register", json={
+            "client_name": "Legacy App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        client_id = reg_res.json()["client_id"]
+        redirect_uri = "https://app.example.com/callback"
+        verifier, challenge = _generate_pkce_pair()
+
+        # Omit `resource` at /oauth/authorize
+        client_a.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        tx_id = list(provider_a._pending_authorizations.keys())[0]
+        tx = provider_a._pending_authorizations[tx_id]
+        assert tx["resource"] == canonical_a
+
+        approve_res = client_a.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "approve",
+                "operator_pin": tx["pin"],
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve_res.headers["location"]).query)["code"][0]
+
+        # Omit `resource` at /oauth/token
+        tok_res = client_a.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok_res.status_code == 200
+        access_token = tok_res.json()["access_token"]
+        assert _decode_token_payload(access_token)["aud"] == canonical_a
+
+        # Accepted on resource A, rejected on resource B
+        ok_res = client_a.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            },
+        )
+        assert ok_res.status_code == 200
+        assert ok_res.headers.get("mcp-session-id")
+        assert '"jsonrpc":"2.0"' in ok_res.text
+        assert '"result":' in ok_res.text
+
+        bad_res = client_b.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            },
+        )
+        assert bad_res.status_code == 401
+        assert 'error="invalid_token"' in bad_res.headers.get("www-authenticate", "")
+
+
+def test_oauth_public_url_overrides_spoofed_host_headers():
+    """
+    Phase 2 review: When `public_url` is configured, incoming Host / X-Forwarded-Proto
+    headers must not alter the advertised issuer or canonical resource.
+    """
+    public_url = "https://trusted-tunnel.trycloudflare.com"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        spoof_headers = {"Host": "evil.attacker.com", "X-Forwarded-Proto": "http"}
+        as_meta = client.get("/.well-known/oauth-authorization-server", headers=spoof_headers).json()
+        assert as_meta["issuer"] == public_url
+
+        pr_meta = client.get("/.well-known/oauth-protected-resource/mcp", headers=spoof_headers).json()
+        assert pr_meta["resource"] == f"{public_url}/mcp"
+
+
+def test_oauth_trailing_slash_resource_mismatch_rejected():
+    """
+    Phase 2 final review: `/mcp/` and `/mcp` are distinct resource identifiers;
+    when the canonical resource is `/mcp`, `/mcp/` must be rejected at both
+    /oauth/authorize and /oauth/token.
+    """
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+    trailing_slash_resource = f"{public_url}/mcp/"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        reg_res = client.post("/oauth/register", json={
+            "client_name": "Trailing Slash Test App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        client_id = reg_res.json()["client_id"]
+        redirect_uri = "https://app.example.com/callback"
+        verifier, challenge = _generate_pkce_pair()
+
+        # 1. /oauth/authorize rejects `/mcp/`
+        auth_res = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": trailing_slash_resource,
+                "state": "slash_state",
+            },
+            follow_redirects=False,
+        )
+        assert auth_res.status_code == 302
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_res.headers["location"]).query)
+        assert qs["error"] == ["invalid_target"]
+        assert qs["state"] == ["slash_state"]
+        assert qs["iss"] == [public_url]
+
+        # 2. /oauth/token rejects `/mcp/` when code was issued for `/mcp`
+        client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": canonical_resource,
+            },
+        )
+        tx_id = list(provider._pending_authorizations.keys())[0]
+        tx = provider._pending_authorizations[tx_id]
+        approve_res = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "approve",
+                "operator_pin": tx["pin"],
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve_res.headers["location"]).query)["code"][0]
+
+        tok_res = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": trailing_slash_resource,
+            },
+        )
+        assert tok_res.status_code == 400
+        assert tok_res.json()["error"] == "invalid_target"

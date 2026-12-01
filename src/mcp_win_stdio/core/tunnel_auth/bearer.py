@@ -35,6 +35,7 @@ class BearerAuthProvider(AuthProvider):
                     "message": "Missing or malformed Authorization header. Expected 'Bearer <token>'.",
                 },
                 status_code=401,
+                headers={"WWW-Authenticate": 'Bearer realm="mcp-win-stdio"'},
             )
 
         received_token = auth_header[7:].strip()
@@ -45,6 +46,12 @@ class BearerAuthProvider(AuthProvider):
                     "message": "Invalid Bearer token.",
                 },
                 status_code=401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer realm="mcp-win-stdio", error="invalid_token", '
+                        'error_description="Invalid Bearer token"'
+                    )
+                },
             )
 
         return None

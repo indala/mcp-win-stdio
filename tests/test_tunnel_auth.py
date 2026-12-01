@@ -93,6 +93,8 @@ def test_bearer_provider_authenticate_failures():
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
     assert "Missing or malformed Authorization header" in res.body.decode()
+    assert res.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
+    assert "secret_key_456" not in res.body.decode()
 
     # Wrong scheme
     req_wrong_scheme = MagicMock(spec=Request)
@@ -101,6 +103,7 @@ def test_bearer_provider_authenticate_failures():
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
     assert "Missing or malformed Authorization header" in res.body.decode()
+    assert res.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
 
     # Wrong token
     req_wrong_tok = MagicMock(spec=Request)
@@ -109,6 +112,11 @@ def test_bearer_provider_authenticate_failures():
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
     assert "Invalid Bearer token" in res.body.decode()
+    www_auth = res.headers.get("www-authenticate", "")
+    assert www_auth.startswith('Bearer realm="mcp-win-stdio"')
+    assert 'error="invalid_token"' in www_auth
+    assert "secret_key_456" not in res.body.decode()
+    assert "secret_key_456" not in www_auth
 
 
 def test_bearer_provider_client_config():
@@ -333,3 +341,44 @@ def test_gateway_save_workflow_permission_guard():
         assert "Permission Denied" in res.get("error", "")
     finally:
         set_runtime_mode_override(None)
+
+
+def test_bearer_middleware_401_challenge_and_cors_headers():
+    """Verify Bearer 401 responses include WWW-Authenticate and CORS expose headers through TunnelAuthMiddleware."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    prov = BearerAuthProvider(token="super_secret_bearer_xyz")
+    app = Starlette(routes=[Route("/mcp", lambda r: JSONResponse({"ok": True}), methods=["GET", "POST"])])
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        # Missing credentials
+        r_missing = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        assert r_missing.status_code == 401
+        assert r_missing.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
+        assert r_missing.headers.get("access-control-allow-origin") == "*"
+        assert "WWW-Authenticate" in r_missing.headers.get("access-control-expose-headers", "")
+
+        # Invalid credentials
+        r_invalid = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            headers={"Authorization": "Bearer wrong_token"},
+        )
+        assert r_invalid.status_code == 401
+        www_invalid = r_invalid.headers.get("www-authenticate", "")
+        assert 'error="invalid_token"' in www_invalid
+        assert "super_secret_bearer_xyz" not in r_invalid.text
+        assert "super_secret_bearer_xyz" not in www_invalid
+        assert r_invalid.headers.get("access-control-allow-origin") == "*"
+        assert "WWW-Authenticate" in r_invalid.headers.get("access-control-expose-headers", "")
+
+        # Valid credentials succeed
+        r_ok = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            headers={"Authorization": "Bearer super_secret_bearer_xyz"},
+        )
+        assert r_ok.status_code == 200

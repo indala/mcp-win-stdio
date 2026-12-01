@@ -84,6 +84,43 @@ def build_redirect_url(redirect_uri: str, params: Dict[str, Optional[str]]) -> s
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
 
 
+def normalize_resource_uri(uri: str) -> Optional[str]:
+    """
+    Validate and normalize an RFC 8707 resource URI.
+    Must be an absolute http(s) URI with a valid authority (no userinfo, valid port),
+    and no fragment. Normalizes scheme and hostname case while preserving the path
+    exactly (including case and trailing slashes), explicit ports, and query.
+    Returns normalized URI or None if invalid.
+    """
+    if not uri or not isinstance(uri, str):
+        return None
+    if any(c.isspace() or ord(c) < 32 for c in uri) or "#" in uri:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(uri)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.netloc or parsed.fragment:
+            return None
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            return None
+        hostname = (parsed.hostname or "").lower()
+        if not hostname:
+            return None
+        port = parsed.port
+        if port is not None and not (1 <= port <= 65535):
+            return None
+        host_port_tail = parsed.netloc.rsplit("]", 1)[-1]
+        if ":" in host_port_tail and port is None:
+            return None
+        authority = f"[{hostname}]" if ":" in hostname else hostname
+        if port is not None:
+            authority = f"{authority}:{port}"
+        path = parsed.path
+        return urllib.parse.urlunsplit((scheme, authority, path, parsed.query, ""))
+    except Exception:
+        return None
+
+
 def verify_pkce(code_verifier: str, code_challenge: str) -> bool:
     """
     Verify RFC 7636 S256 PKCE code_verifier against code_challenge using constant-time comparison.
@@ -109,6 +146,7 @@ class OAuthProvider(AuthProvider):
     OAUTH_PATHS = {
         "/.well-known/oauth-authorization-server",
         "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
         "/oauth/register",
         "/oauth/authorize",
         "/oauth/approve",
@@ -200,12 +238,25 @@ class OAuthProvider(AuthProvider):
         return path in self.OAUTH_PATHS
 
     def _get_base_url(self, request: Request) -> str:
-        """Resolve external base URL: public tunnel URL if known, else Host header."""
+        """
+        Resolve external base URL for issuer and canonical resource construction.
+
+        Trust model:
+        - When `public_url` is configured (standard tunnel deployment), it is used
+          directly and incoming `Host` / `X-Forwarded-Proto` headers are ignored.
+        - When `public_url` is unset, `Host` and `X-Forwarded-Proto` are used as a
+          fallback; deployments without `public_url` must run behind a trusted
+          reverse proxy or tunnel that validates and overwrites those headers.
+        """
         if self._public_url:
             return self._public_url
         host = request.headers.get("host") or "127.0.0.1"
         scheme = "https" if request.headers.get("x-forwarded-proto") == "https" else "http"
         return f"{scheme}://{host}"
+
+    def _get_canonical_resource(self, request: Request) -> str:
+        """Return the canonical RFC 8707 / RFC 9728 MCP resource URI for this server."""
+        return f"{self._get_base_url(request)}/mcp"
 
     def _mint_token(self, payload: Dict[str, Any]) -> str:
         """Mint a cryptographically signed HMAC-SHA256 Bearer access token."""
@@ -214,9 +265,13 @@ class OAuthProvider(AuthProvider):
         sig_str = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
         return f"{payload_bytes.decode('ascii')}.{sig_str}"
 
-    def _verify_token(self, token: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    def _verify_token(
+        self,
+        token: str,
+        expected_resource: Optional[str] = None,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         """
-        Verify signed HMAC-SHA256 Bearer access token.
+        Verify signed HMAC-SHA256 Bearer access token, including RFC 8707 audience binding.
         Returns (is_valid, payload, error_description).
         """
         if not token or "." not in token:
@@ -247,6 +302,15 @@ class OAuthProvider(AuthProvider):
         if time.time() > exp:
             return False, None, "Token has expired"
 
+        aud = payload.get("aud")
+        if not aud or not isinstance(aud, str):
+            return False, None, "Token missing audience (aud) claim"
+        if expected_resource is not None:
+            norm_aud = normalize_resource_uri(aud)
+            norm_expected = normalize_resource_uri(expected_resource)
+            if not norm_aud or not norm_expected or norm_aud != norm_expected:
+                return False, None, "Token audience does not match this resource"
+
         return True, payload, None
 
     # ---------------------------------------------------------------------------
@@ -268,7 +332,10 @@ class OAuthProvider(AuthProvider):
         path = request.url.path
         if path == "/.well-known/oauth-authorization-server":
             return self._handle_discovery_server(request)
-        elif path == "/.well-known/oauth-protected-resource":
+        elif path in (
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+        ):
             return self._handle_discovery_resource(request)
         elif path == "/oauth/register":
             return await self._handle_register(request)
@@ -297,6 +364,7 @@ class OAuthProvider(AuthProvider):
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": [SCOPE_READ, SCOPE_WRITE],
+            "authorization_response_iss_parameter_supported": True,
         }
         return JSONResponse(metadata, headers={"Access-Control-Allow-Origin": "*"})
 
@@ -419,11 +487,15 @@ class OAuthProvider(AuthProvider):
                 status_code=400,
             )
 
+        issuer = self._get_base_url(request)
+        canonical_resource = self._get_canonical_resource(request)
+
         # Validate response_type
         if response_type != "code":
             params = {
                 "error": "unsupported_response_type",
                 "error_description": "Only response_type=code is supported",
+                "iss": issuer,
             }
             if state:
                 params["state"] = state
@@ -434,10 +506,28 @@ class OAuthProvider(AuthProvider):
             params = {
                 "error": "invalid_request",
                 "error_description": "Mandatory PKCE with code_challenge_method=S256 required",
+                "iss": issuer,
             }
             if state:
                 params["state"] = state
             return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
+
+        # Validate RFC 8707 resource parameter if supplied.
+        # Intentional backward compatibility: legacy clients that omit `resource`
+        # bind to the canonical MCP resource for this server.
+        if "resource" in qp:
+            resource_values = qp.getlist("resource")
+            norm_canonical = normalize_resource_uri(canonical_resource)
+            if not resource_values or any(normalize_resource_uri(r) != norm_canonical for r in resource_values):
+                params = {
+                    "error": "invalid_target",
+                    "error_description": "The requested resource does not match this MCP server.",
+                    "iss": issuer,
+                }
+                if state:
+                    params["state"] = state
+                return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
+        bound_resource = canonical_resource
 
         # Scope ceiling check: requested vs server ceiling
         requested_scope = SCOPE_WRITE if "write" in scope.lower() else SCOPE_READ
@@ -460,6 +550,8 @@ class OAuthProvider(AuthProvider):
             "dest_host": dest_host,
             "scope": requested_scope,
             "effective_mode": effective_mode,
+            "resource": bound_resource,
+            "issuer": issuer,
             "code_challenge": code_challenge,
             "state": state,
             "attempts": 0,
@@ -594,6 +686,7 @@ class OAuthProvider(AuthProvider):
             params = {
                 "error": "access_denied",
                 "error_description": "User denied authorization",
+                "iss": tx.get("issuer") or self._get_base_url(request),
             }
             if state:
                 params["state"] = state
@@ -628,10 +721,14 @@ class OAuthProvider(AuthProvider):
             "code_challenge": tx["code_challenge"],
             "scope": tx["scope"],
             "effective_mode": tx["effective_mode"],
+            "resource": tx.get("resource") or self._get_canonical_resource(request),
             "expires_at": time.time() + self.auth_code_ttl_seconds,
         }
 
-        params = {"code": code}
+        params = {
+            "code": code,
+            "iss": tx.get("issuer") or self._get_base_url(request),
+        }
         if state:
             params["state"] = state
         success_url = build_redirect_url(redirect_uri, params)
@@ -725,6 +822,26 @@ class OAuthProvider(AuthProvider):
                 headers=cors_headers,
             )
 
+        # RFC 8707 resource parameter verification
+        canonical_resource = self._get_canonical_resource(request)
+        bound_resource = auth_record.get("resource") or canonical_resource
+        if "resource" in body:
+            raw_resource = body.get("resource")
+            norm_req_res = normalize_resource_uri(raw_resource) if isinstance(raw_resource, str) else None
+            if (
+                not norm_req_res
+                or norm_req_res != normalize_resource_uri(bound_resource)
+                or norm_req_res != normalize_resource_uri(canonical_resource)
+            ):
+                return JSONResponse(
+                    {
+                        "error": "invalid_target",
+                        "error_description": "The requested resource does not match the authorized MCP resource.",
+                    },
+                    status_code=400,
+                    headers=cors_headers,
+                )
+
         # Mint signed Bearer Access Token
         jti = secrets.token_hex(16)
         exp = int(time.time()) + self.token_ttl_seconds
@@ -733,6 +850,7 @@ class OAuthProvider(AuthProvider):
 
         token_payload = {
             "sub": auth_record["client_id"],
+            "aud": bound_resource,
             "scope": scope,
             "mode": effective_mode,
             "exp": exp,
@@ -777,7 +895,10 @@ class OAuthProvider(AuthProvider):
 
         token = body.get("token")
         if token and isinstance(token, str):
-            is_valid, payload, _ = self._verify_token(token)
+            is_valid, payload, _ = self._verify_token(
+                token,
+                expected_resource=self._get_canonical_resource(request),
+            )
             if is_valid and payload:
                 jti = payload.get("jti")
                 if jti:
@@ -806,7 +927,7 @@ class OAuthProvider(AuthProvider):
                     break
 
         base_url = self._get_base_url(request)
-        resource_metadata_url = f"{base_url}/.well-known/oauth-protected-resource"
+        resource_metadata_url = f"{base_url}/.well-known/oauth-protected-resource/mcp"
 
         if not auth_header.startswith("Bearer "):
             headers = {
@@ -824,7 +945,10 @@ class OAuthProvider(AuthProvider):
             )
 
         token = auth_header[7:].strip()
-        is_valid, payload, err_desc = self._verify_token(token)
+        is_valid, payload, err_desc = self._verify_token(
+            token,
+            expected_resource=self._get_canonical_resource(request),
+        )
 
         if not is_valid or not payload:
             headers = {
