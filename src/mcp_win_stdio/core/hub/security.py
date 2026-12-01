@@ -149,6 +149,56 @@ if sys.platform == "win32":
     ]
     advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
 
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.LPVOID),
+    ]
+    advapi32.GetSecurityInfo.restype = wintypes.DWORD
+
+    class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", wintypes.FILETIME),
+            ("ftLastAccessTime", wintypes.FILETIME),
+            ("ftLastWriteTime", wintypes.FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    kernel32_le = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32_le.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32_le.CreateFileW.restype = wintypes.HANDLE
+
+    kernel32_le.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION),
+    ]
+    kernel32_le.GetFileInformationByHandle.restype = wintypes.BOOL
+
+    kernel32_le.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel32_le.GetFileType.restype = wintypes.DWORD
+
+    kernel32_le.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32_le.CloseHandle.restype = wintypes.BOOL
+
 
 def get_current_user_sid() -> str:
     """Retrieve string SID for the current process token on Windows."""
@@ -234,6 +284,98 @@ def get_sddl_string(path: Union[str, Path]) -> str:
         kernel32.LocalFree(p_sd_out)
 
 
+def _sddl_from_security_descriptor(p_sd_out: Any) -> str:
+    """Convert an allocated Win32 security descriptor pointer to an SDDL string."""
+    p_out_sddl = wintypes.LPWSTR()
+    ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        p_sd_out,
+        SDDL_REVISION_1,
+        DACL_SECURITY_INFORMATION,
+        ctypes.byref(p_out_sddl),
+        None,
+    )
+    if not ok:
+        err_code = ctypes.GetLastError()
+        raise WindowsSecurityError(
+            f"ConvertSecurityDescriptorToStringSecurityDescriptorW failed with error {err_code}"
+        )
+    try:
+        return p_out_sddl.value or ""
+    finally:
+        kernel32.LocalFree(p_out_sddl)
+
+
+def get_handle_sddl_string(handle: Any) -> str:
+    """Retrieve the DACL SDDL string directly from an open Win32 file handle."""
+    if sys.platform != "win32":
+        return ""
+
+    p_sd_out = wintypes.LPVOID()
+    p_dacl_out = wintypes.LPVOID()
+    err = advapi32.GetSecurityInfo(
+        handle,
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        ctypes.byref(p_dacl_out),
+        None,
+        ctypes.byref(p_sd_out),
+    )
+    if err != 0:
+        raise WindowsSecurityError(f"GetSecurityInfo failed for handle with Win32 error {err}")
+    try:
+        return _sddl_from_security_descriptor(p_sd_out)
+    finally:
+        kernel32.LocalFree(p_sd_out)
+
+
+def _verify_sddl_string(sddl: str, target: Union[str, Path]) -> bool:
+    """Verify an SDDL string enforces a protected DACL restricted to allowlisted trustees."""
+    user_sid = get_current_user_sid()
+    allowed_trustees: Set[str] = {
+        user_sid.upper(),
+        *WELL_KNOWN_ALLOWED_TRUSTEES,
+    }
+
+    dacl_header_match = re.search(r"D:([A-Z]*)", sddl)
+    if not dacl_header_match or "P" not in dacl_header_match.group(1):
+        raise WindowsSecurityError(f"DACL on '{target}' is not protected against inheritance (SDDL: {sddl})")
+
+    aces = re.findall(r"\((.*?)\)", sddl)
+    if not aces:
+        raise WindowsSecurityError(f"DACL on '{target}' is empty or lacks ACEs (SDDL: {sddl})")
+
+    has_user_access = False
+
+    for ace in aces:
+        parts = ace.split(";")
+        if len(parts) >= 6:
+            ace_type = parts[0].strip().upper()
+            if ace_type != "A":
+                raise WindowsSecurityError(f"DACL on '{target}' contains non-allow ACE type '{ace_type}' (SDDL: {sddl})")
+
+            trustee = parts[5].strip().upper()
+            if trustee in FORBIDDEN_TRUSTEES:
+                raise WindowsSecurityError(
+                    f"DACL on '{target}' contains forbidden broad trustee '{trustee}' (SDDL: {sddl})"
+                )
+            if trustee not in allowed_trustees:
+                raise WindowsSecurityError(
+                    f"DACL on '{target}' contains unauthorized trustee '{trustee}' outside allowlist (SDDL: {sddl})"
+                )
+
+            if trustee == user_sid.upper() or (trustee == "LA" and user_sid.endswith("-500")):
+                has_user_access = True
+
+    if not has_user_access:
+        raise WindowsSecurityError(
+            f"DACL on '{target}' does not grant access to current user SID '{user_sid}' (SDDL: {sddl})"
+        )
+
+    return True
+
+
 def verify_security_descriptor(path: Union[str, Path], is_directory: bool = False) -> bool:
     """
     Verify that the target path has a protected, non-inherited DACL granting access
@@ -252,56 +394,8 @@ def verify_security_descriptor(path: Union[str, Path], is_directory: bool = Fals
             )
         return True
 
-    user_sid = get_current_user_sid()
     sddl = get_sddl_string(path)
-
-    allowed_trustees: Set[str] = {
-        user_sid.upper(),
-        *WELL_KNOWN_ALLOWED_TRUSTEES,
-    }
-
-    # 1. Verify DACL is protected (inheritance blocked)
-    # SDDL flags after D: must contain P (Protected)
-    dacl_header_match = re.search(r"D:([A-Z]*)", sddl)
-    if not dacl_header_match or "P" not in dacl_header_match.group(1):
-        raise WindowsSecurityError(f"DACL on '{path}' is not protected against inheritance (SDDL: {sddl})")
-
-    # 2. Strict allowlist ACE parse and verification
-    aces = re.findall(r"\((.*?)\)", sddl)
-    if not aces:
-        raise WindowsSecurityError(f"DACL on '{path}' is empty or lacks ACEs (SDDL: {sddl})")
-
-    has_user_access = False
-
-    for ace in aces:
-        parts = ace.split(";")
-        if len(parts) >= 6:
-            ace_type = parts[0].strip().upper()
-            # Enforce that every ACE is an Access-Allowed ACE ("A")
-            if ace_type != "A":
-                raise WindowsSecurityError(f"DACL on '{path}' contains non-allow ACE type '{ace_type}' (SDDL: {sddl})")
-
-            trustee = parts[5].strip().upper()
-            # Explicit denylist check
-            if trustee in FORBIDDEN_TRUSTEES:
-                raise WindowsSecurityError(
-                    f"DACL on '{path}' contains forbidden broad trustee '{trustee}' (SDDL: {sddl})"
-                )
-            # Strict allowlist check: reject unexpected trustees (service accounts, other users)
-            if trustee not in allowed_trustees:
-                raise WindowsSecurityError(
-                    f"DACL on '{path}' contains unauthorized trustee '{trustee}' outside allowlist (SDDL: {sddl})"
-                )
-
-            if trustee == user_sid.upper() or (trustee == "LA" and user_sid.endswith("-500")):
-                has_user_access = True
-
-    if not has_user_access:
-        raise WindowsSecurityError(
-            f"DACL on '{path}' does not grant access to current user SID '{user_sid}' (SDDL: {sddl})"
-        )
-
-    return True
+    return _verify_sddl_string(sddl, path)
 
 
 def _apply_windows_dacl(path: Union[str, Path], sddl: str) -> None:
@@ -393,6 +487,161 @@ def secure_file(path: Union[str, Path]) -> None:
         verify_security_descriptor(path_obj, is_directory=False)
 
 
+def _is_symlink_or_junction(path_obj: Path) -> bool:
+    """Return True if path_obj is a symlink or (on Windows) an NTFS junction."""
+    if path_obj.is_symlink():
+        return True
+    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
+        return True
+    return False
+
+
+def _reject_symlink_or_junction(path_obj: Path, label: str) -> None:
+    """Raise WindowsSecurityError if path_obj is a symlink or NTFS junction."""
+    if path_obj.is_symlink():
+        raise WindowsSecurityError(f"{label} '{path_obj}' is a symlink; rejected")
+    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
+        raise WindowsSecurityError(f"{label} '{path_obj}' is a junction; rejected")
+
+
+def _reject_symlink_or_junction_ancestors(path_obj: Path, label: str) -> None:
+    """Reject path_obj and any intermediate ancestor directory that is a symlink or NTFS junction."""
+    _reject_symlink_or_junction(path_obj, label)
+    for ancestor in path_obj.parents:
+        if ancestor == ancestor.parent:
+            continue
+        _reject_symlink_or_junction(ancestor, "Ancestor directory")
+
+
+def _open_win32_regular_file_nofollow(
+    path_obj: Path,
+    desired_access: int,
+    creation_disposition: int,
+    label: str,
+) -> Any:
+    """
+    Open a regular disk file on Windows without following symlinks/reparse points
+    and without FILE_SHARE_DELETE, validating handle type and attributes.
+    """
+    share_rw = 0x1 | 0x2  # FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE)
+    flags = 0x00200000 | 0x80  # FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL
+    invalid_handle = wintypes.HANDLE(-1).value
+
+    handle = kernel32_le.CreateFileW(
+        str(path_obj),
+        desired_access,
+        share_rw,
+        None,
+        creation_disposition,
+        flags,
+        None,
+    )
+    if handle == invalid_handle or handle is None:
+        err = ctypes.get_last_error()
+        if creation_disposition == 3 and err in (2, 3):  # ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+            raise FileNotFoundError(err, os.strerror(err), str(path_obj))
+        raise OSError(err, f"CreateFileW failed for '{path_obj}': error {err}")
+
+    try:
+        file_type = kernel32_le.GetFileType(handle)
+        if file_type != 0x0001:  # FILE_TYPE_DISK
+            raise WindowsSecurityError(
+                f"{label} '{path_obj}' is not a regular disk file (type={file_type}); rejected"
+            )
+        info = _BY_HANDLE_FILE_INFORMATION()
+        if not kernel32_le.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            err = ctypes.get_last_error()
+            raise OSError(err, f"GetFileInformationByHandle failed for '{path_obj}': error {err}")
+        if info.dwFileAttributes & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            raise WindowsSecurityError(f"{label} '{path_obj}' is a symlink or reparse point; rejected")
+        if info.dwFileAttributes & 0x0010:  # FILE_ATTRIBUTE_DIRECTORY
+            raise WindowsSecurityError(f"{label} '{path_obj}' is a directory; rejected")
+        return handle
+    except Exception:
+        kernel32_le.CloseHandle(handle)
+        raise
+
+
+def _open_lock_file_nofollow(path_obj: Path):
+    """
+    Open a regular lock file without following symlinks or reparse points.
+
+    On Windows, opens with FILE_FLAG_OPEN_REPARSE_POINT and without FILE_SHARE_DELETE,
+    validating that the opened handle is a regular disk file and not a reparse point.
+    On POSIX, requires os.O_NOFOLLOW and mode 0o600, failing closed if unavailable.
+    """
+    if sys.platform == "win32":
+        import msvcrt
+
+        generic_rw = 0x80000000 | 0x40000000  # GENERIC_READ | GENERIC_WRITE
+        handle = _open_win32_regular_file_nofollow(path_obj, generic_rw, 4, "Lock file")
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+        except Exception:
+            kernel32_le.CloseHandle(handle)
+            raise
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise WindowsSecurityError(f"Lock file '{path_obj}' is not a regular file; rejected")
+        except Exception:
+            os.close(fd)
+            raise
+        return os.fdopen(fd, "a+b")
+
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise WindowsSecurityError("Platform lacks os.O_NOFOLLOW required for safe no-follow lock file open.")
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+    fd = os.open(str(path_obj), flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise WindowsSecurityError(f"Lock file '{path_obj}' is not a regular file; rejected")
+    except Exception:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "a+b")
+
+
+def read_secure_text_file(path: Union[str, Path]) -> str:
+    """
+    Safely read a sensitive UTF-8 text file without following symlinks/junctions
+    and verifying security permissions on the opened file handle itself.
+    """
+    target_path = Path(os.path.abspath(path))
+    _reject_symlink_or_junction_ancestors(target_path, "Target path")
+
+    if sys.platform == "win32":
+        import msvcrt
+
+        generic_read = 0x80000000  # GENERIC_READ (includes READ_CONTROL)
+        handle = _open_win32_regular_file_nofollow(target_path, generic_read, 3, "Target path")
+        try:
+            sddl = get_handle_sddl_string(handle)
+            _verify_sddl_string(sddl, target_path)
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except Exception:
+            kernel32_le.CloseHandle(handle)
+            raise
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            return f.read()
+
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise WindowsSecurityError("Platform lacks os.O_NOFOLLOW required for safe no-follow file open.")
+    fd = os.open(str(target_path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise WindowsSecurityError(f"Target path '{target_path}' is not a regular file; rejected")
+        if st.st_mode & 0o077 != 0:
+            raise WindowsSecurityError(
+                f"Insecure POSIX permissions {oct(stat.S_IMODE(st.st_mode))} on {target_path}; expected 0600"
+            )
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        return f.read()
+
+
 def write_secure_json_file(path: Union[str, Path], data: Dict[str, Any]) -> None:
     """
     Safely and atomically write sensitive JSON metadata to disk:
@@ -405,14 +654,11 @@ def write_secure_json_file(path: Union[str, Path], data: Dict[str, Any]) -> None
       7. Re-enforce and verify the protected DACL on the destination file.
       8. Clean up temp file safely on any error without destroying live instance metadata.
     """
-    target_path = Path(path).resolve()
+    target_path = Path(os.path.abspath(path))
     parent_dir = target_path.parent
 
-    # Prevent symlink/junction redirection attacks
-    if parent_dir.is_symlink():
-        raise WindowsSecurityError(f"Parent directory '{parent_dir}' is a symlink; rejected")
-    if target_path.is_symlink():
-        raise WindowsSecurityError(f"Target path '{target_path}' is a symlink; rejected")
+    # Prevent symlink/junction redirection attacks before resolving or securing
+    _reject_symlink_or_junction_ancestors(target_path, "Target path")
 
     secure_directory(parent_dir)
 
@@ -423,9 +669,12 @@ def write_secure_json_file(path: Union[str, Path], data: Dict[str, Any]) -> None
     try:
         # Step 3: Create empty file with exclusive creation semantics (O_CREAT | O_EXCL)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        if hasattr(os, "O_BINARY"):
-            flags |= os.O_BINARY
-        if hasattr(os, "O_NOFOLLOW"):
+        if sys.platform == "win32":
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+        else:
+            if not hasattr(os, "O_NOFOLLOW"):
+                raise WindowsSecurityError("Platform lacks os.O_NOFOLLOW required for safe temp file creation.")
             flags |= os.O_NOFOLLOW
 
         fd = os.open(str(tmp_path), flags, 0o600)
@@ -443,9 +692,8 @@ def write_secure_json_file(path: Union[str, Path], data: Dict[str, Any]) -> None
         # Step 6: Enforce DACL again after write
         secure_file(tmp_path)
 
-        # Before replace, re-verify target is not a symlink/reparse point
-        if target_path.is_symlink():
-            raise WindowsSecurityError(f"Target path '{target_path}' became a symlink during write; aborting")
+        # Before replace, re-verify target and ancestor directories are not symlinks/junctions
+        _reject_symlink_or_junction_ancestors(target_path, "Target path")
 
         # Step 7: Atomic replacement
         tmp_path.replace(target_path)
@@ -471,8 +719,9 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
     Blocks up to timeout seconds. Raises TimeoutError if lock cannot be acquired.
     Kernel automatically releases lock if process crashes or is killed.
     """
-    path_obj = Path(lock_path).resolve()
+    path_obj = Path(os.path.abspath(lock_path))
     parent_dir = path_obj.parent
+    _reject_symlink_or_junction_ancestors(path_obj, "Lock file")
     parent_dir.mkdir(parents=True, exist_ok=True)
 
     if sys.platform == "win32":
@@ -485,7 +734,8 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
     f = None
 
     try:
-        f = open(path_obj, "a+b")
+        f = _open_lock_file_nofollow(path_obj)
+        _reject_symlink_or_junction(path_obj, "Lock file")
         if sys.platform == "win32":
             try:
                 secure_file(path_obj)

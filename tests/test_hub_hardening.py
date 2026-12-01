@@ -912,3 +912,98 @@ def test_supervisor_shutdown_cancels_delayed_restart_deterministically():
 
     finally:
         sup.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions are Windows-specific")
+def test_write_secure_json_file_and_lock_reject_junctions(temp_sec_dir):
+    """Verify write_secure_json_file and interprocess_file_lock reject NTFS junctions without following them."""
+    import subprocess
+
+    real_target = temp_sec_dir / "real_target"
+    real_target.mkdir()
+    junction_dir = temp_sec_dir / "junction_dir"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(junction_dir), str(real_target)], check=True, capture_output=True)
+
+    with pytest.raises(WindowsSecurityError, match="junction"):
+        write_secure_json_file(junction_dir / "meta.json", {"pid": 123})
+    assert not (real_target / "meta.json").exists()
+
+    with pytest.raises(WindowsSecurityError, match="junction"):
+        with interprocess_file_lock(junction_dir / "meta.lock", timeout=1.0):
+            pass
+    assert not (real_target / "meta.lock").exists()
+
+    lock_file = temp_sec_dir / "symlink.lock"
+    with patch.object(Path, "is_symlink", return_value=True):
+        with pytest.raises(WindowsSecurityError, match="symlink"):
+            with interprocess_file_lock(lock_file, timeout=1.0):
+                pass
+
+    # Intermediate ancestor junction must also be rejected
+    nested_dir = junction_dir / "nested" / "sub"
+    with pytest.raises(WindowsSecurityError, match="junction"):
+        write_secure_json_file(nested_dir / "meta.json", {"pid": 123})
+    with pytest.raises(WindowsSecurityError, match="junction"):
+        with interprocess_file_lock(nested_dir / "meta.lock", timeout=1.0):
+            pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native CreateFileW lock behavior")
+def test_windows_lock_file_native_open_prevents_delete_and_rejects_non_regular(temp_sec_dir):
+    """
+    Verify Windows native lock-file opening:
+    - Omits FILE_SHARE_DELETE so held lock files cannot be unlinked/renamed mid-lock.
+    - Rejects non-regular targets such as directories.
+    - Preserves HubInstanceManager acquire/release compatibility.
+    """
+    from mcp_win_stdio.core.hub.control import HubInstanceManager
+
+    lock_file = temp_sec_dir / "native.lock"
+    with interprocess_file_lock(lock_file, timeout=2.0):
+        with pytest.raises(PermissionError):
+            os.remove(lock_file)
+        with pytest.raises(PermissionError):
+            lock_file.rename(temp_sec_dir / "renamed.lock")
+
+    dir_as_lock = temp_sec_dir / "dir_lock"
+    dir_as_lock.mkdir()
+    with pytest.raises((WindowsSecurityError, PermissionError, OSError)):
+        with interprocess_file_lock(dir_as_lock, timeout=1.0):
+            pass
+
+    meta_path = temp_sec_dir / "hub_meta.json"
+    mgr = HubInstanceManager(metadata_path=meta_path)
+    meta = mgr.acquire(pid=os.getpid(), pipe_name="\\\\.\\pipe\\test-hardening-pipe")
+    assert meta.pid == os.getpid()
+    assert meta_path.is_file()
+    mgr.release()
+
+
+def test_posix_nofollow_required_fails_closed(temp_sec_dir, monkeypatch):
+    """Verify POSIX file-open helpers fail closed if os.O_NOFOLLOW is unavailable."""
+    from mcp_win_stdio.core.hub import security as sec
+
+    monkeypatch.setattr(sec.sys, "platform", "linux")
+    monkeypatch.delattr(sec.os, "O_NOFOLLOW", raising=False)
+
+    with pytest.raises(WindowsSecurityError, match="O_NOFOLLOW"):
+        sec._open_lock_file_nofollow(temp_sec_dir / "posix.lock")
+
+    with pytest.raises(WindowsSecurityError, match="O_NOFOLLOW"):
+        sec.read_secure_text_file(temp_sec_dir / "posix.json")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handle DACL check")
+def test_read_secure_text_file_verifies_handle_dacl(temp_sec_dir):
+    """Verify read_secure_text_file reads valid files and rejects weakened file DACLs."""
+    import subprocess
+
+    from mcp_win_stdio.core.hub.security import read_secure_text_file
+
+    target = temp_sec_dir / "secret.json"
+    write_secure_json_file(target, {"secret": "ok"})
+    assert '"secret": "ok"' in read_secure_text_file(target)
+
+    subprocess.run(["icacls", str(target), "/grant", "*S-1-1-0:R"], check=True, capture_output=True)
+    with pytest.raises(WindowsSecurityError, match="forbidden broad trustee"):
+        read_secure_text_file(target)

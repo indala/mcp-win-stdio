@@ -204,6 +204,28 @@ The tunnel server automatically serves all standard discovery and token endpoint
 * `POST /oauth/token`: PKCE `code_verifier` validation, single-use code burning, and minting signed access tokens.
 * `POST /oauth/revoke`: Token revocation endpoint (RFC 7009) with HMAC validation to protect against denial-of-service cache eviction.
 
+### Persistent OAuth State & Operations
+
+To keep registered clients, token verification, and token revocations intact across tunnel restarts, `OAuthProvider` persists security-critical state under `~/.mcp-win-stdio/`:
+
+* **Directory & files:**
+  * State file: `~/.mcp-win-stdio/tunnel_oauth_state.json` (overrideable via `MWS_OAUTH_STATE_FILE` or `OAuthProvider(state_path=...)`).
+  * Cross-process lock file: `~/.mcp-win-stdio/tunnel_oauth_state.json.lock`.
+  * Persisted fields (`schema_version: 1`): 32-byte HMAC signing key (`signing_key_b64`), RFC 7591 dynamically registered `clients` (capped at 200), and `revoked_tokens` (`jti` -> expiration timestamp, capped at 1000). Short-lived consent PINs, authorization codes, and plaintext access tokens are **never** written to disk.
+* **Secret protection & filesystem permissions:**
+  * State is stored **unencrypted** on disk and protected by OS-level permissions rather than encryption at rest.
+  * On Windows, the parent directory and state/lock files use protected explicit DACLs (inheritance disabled, granting access only to the current user, `SYSTEM`, and `Administrators`). On POSIX systems, permissions are enforced as `0o700` on the directory and `0o600` on the files. Symlinks and junctions on the parent directory, state file, or lock file are rejected.
+* **Corrupted or inaccessible state:**
+  * If `tunnel_oauth_state.json` exists and is unreadable, invalid JSON, has an unsupported `schema_version`, has an invalid signing key, or has insecure permissions, `OAuthProvider` **fails closed** with `OAuthStateError` and never silently regenerates a new signing key or overwrites the file.
+  * Individual malformed client records are skipped with a non-sensitive warning without discarding valid registrations or rewriting the state file on load.
+* **Migration & backup/restore:**
+  * Existing installations without `tunnel_oauth_state.json` automatically initialize `schema_version: 1` on first startup.
+  * To back up or restore OAuth state, copy `tunnel_oauth_state.json` while preserving restrictive owner-only permissions (`0o600` / protected Windows DACL); restoring it preserves the signing key, registered clients, and unexpired revocations.
+* **Multi-instance concurrency & performance:**
+  * Concurrent reads/writes across processes are serialized via `interprocess_file_lock` (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) and atomic temp-file replacement (`write_secure_json_file`).
+  * `_verify_token()` reloads revocation state from disk under the lock after fast-fail signature, expiry, and audience checks so revocations made by one tunnel process are immediately enforced by all other processes sharing the same state file. This adds one locked JSON read per valid, unexpired token check (bounded to <=200 clients and <=1000 revocations).
+  * Expired revocations are pruned on writes, while unexpired revocations are **never** evicted; if 1000 unexpired revocations are active, `/oauth/revoke` fails closed with HTTP `503` (`temporarily_unavailable`) rather than dropping existing revocations.
+
 ---
 
 ## 🛑 Prerequisites & Troubleshooting

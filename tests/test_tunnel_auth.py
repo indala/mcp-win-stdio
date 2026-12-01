@@ -55,8 +55,8 @@ def test_create_auth_provider_none():
     assert prov.requires_read_only is True
 
 
-def test_create_auth_provider_oauth():
-    prov = create_auth_provider("oauth", permission_mode="read_only")
+def test_create_auth_provider_oauth(tmp_path):
+    prov = create_auth_provider("oauth", permission_mode="read_only", state_path=tmp_path / "oauth_state.json")
     assert isinstance(prov, OAuthProvider)
     assert prov.auth_mode == "oauth"
     assert prov.permission_mode == "read_only"

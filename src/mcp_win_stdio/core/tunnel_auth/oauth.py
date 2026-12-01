@@ -9,14 +9,30 @@ import hmac
 import html
 import json
 import logging
+import math
+import os
 import re
 import secrets
+import threading
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+
+from mcp_win_stdio.core.config import TUNNEL_OAUTH_STATE_FILE
+from mcp_win_stdio.core.hub.security import (
+    WindowsSecurityError,
+    interprocess_file_lock,
+    read_secure_text_file,
+    secure_directory,
+    secure_file,
+    verify_security_descriptor,
+    write_secure_json_file,
+)
 
 from .base import AuthProvider
 
@@ -26,6 +42,37 @@ logger = logging.getLogger("mcp_win_stdio.tunnel.oauth")
 SCOPE_READ = "mcp:read"
 SCOPE_WRITE = "mcp:write"
 VALID_SCOPES = {SCOPE_READ, SCOPE_WRITE, "read", "write", "read_only", "read_write"}
+
+OAUTH_STATE_SCHEMA_VERSION = 1
+SUPPORTED_GRANT_TYPES = {"authorization_code"}
+SUPPORTED_RESPONSE_TYPES = {"code"}
+SUPPORTED_TOKEN_AUTH_METHODS = {"none"}
+
+
+def _is_symlink_or_junction(path_obj: Path) -> bool:
+    """Return True if path_obj is a symlink or (on Windows) an NTFS junction."""
+    if path_obj.is_symlink():
+        return True
+    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
+        return True
+    return False
+
+
+def _has_symlink_or_junction_ancestor(path_obj: Path) -> bool:
+    """Return True if path_obj or any ancestor directory is a symlink or NTFS junction."""
+    abs_path = Path(os.path.abspath(path_obj))
+    if _is_symlink_or_junction(abs_path):
+        return True
+    for ancestor in abs_path.parents:
+        if ancestor == ancestor.parent:
+            continue
+        if _is_symlink_or_junction(ancestor):
+            return True
+    return False
+
+
+class OAuthStateError(RuntimeError):
+    """Raised when persisted OAuth state is corrupted, insecure, or inaccessible."""
 
 
 def is_valid_redirect_uri(uri: str) -> bool:
@@ -160,6 +207,9 @@ class OAuthProvider(AuthProvider):
         public_url: Optional[str] = None,
         token_ttl_seconds: int = 3600,
         auth_code_ttl_seconds: int = 300,
+        state_path: Optional[Union[str, Path]] = None,
+        max_registered_clients: int = 200,
+        max_revoked_tokens: int = 1000,
         **kwargs: Any,
     ):
         super().__init__(auth_mode="oauth")
@@ -167,32 +217,234 @@ class OAuthProvider(AuthProvider):
         self._public_url = (public_url or "").rstrip("/") if public_url else None
         self.token_ttl_seconds = token_ttl_seconds
         self.auth_code_ttl_seconds = auth_code_ttl_seconds
+        self.max_registered_clients = max(1, int(max_registered_clients))
+        self.max_revoked_tokens = max(1, int(max_revoked_tokens))
 
-        # Cryptographic signing key for HMAC-SHA256 access tokens
-        self._signing_key: bytes = secrets.token_bytes(32)
+        self._state_path = self._resolve_state_path(state_path)
+        self._lock_path = self._state_path.parent / f"{self._state_path.name}.lock"
+        self._state_lock = threading.RLock()
 
-        # In-memory storage for clients, auth codes, tokens, and pending approvals
-        # Pre-configured default client strictly permits only RFC 8252 loopback callbacks
-        self._clients: Dict[str, Dict[str, Any]] = {
-            "mws-default-client": {
-                "client_id": "mws-default-client",
-                "client_name": "Default MCP Client",
-                "redirect_uris": [
-                    "http://localhost/callback",
-                    "http://127.0.0.1/callback",
-                ],
-                "grant_types": ["authorization_code"],
-                "response_types": ["code"],
-                "token_endpoint_auth_method": "none",
-            }
-        }
+        # Ephemeral per-process state (consent PINs, single-use auth codes, active tracking)
         self._pending_authorizations: Dict[str, Dict[str, Any]] = {}
         self._auth_codes: Dict[str, Dict[str, Any]] = {}
         self._active_tokens: Dict[str, Dict[str, Any]] = {}
-        self._revoked_tokens: Set[str] = set()
+
+        # Persistent state (signing key, dynamic clients, unexpired revocations)
+        self._signing_key: bytes = b""
+        self._clients: Dict[str, Dict[str, Any]] = {}
+        self._revoked_tokens: Dict[str, float] = {}
+        self._init_or_load_state()
+
+    @staticmethod
+    def _resolve_state_path(state_path: Optional[Union[str, Path]]) -> Path:
+        if state_path is not None:
+            return Path(state_path)
+        env_path = os.environ.get("MWS_OAUTH_STATE_FILE", "").strip()
+        if env_path:
+            return Path(env_path)
+        return TUNNEL_OAUTH_STATE_FILE
+
+    @staticmethod
+    def _default_client_record() -> Dict[str, Any]:
+        """Pre-configured default client strictly permitting RFC 8252 loopback callbacks."""
+        return {
+            "client_id": "mws-default-client",
+            "client_name": "Default MCP Client",
+            "redirect_uris": [
+                "http://localhost/callback",
+                "http://127.0.0.1/callback",
+            ],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }
+
+    @contextmanager
+    def _locked_state(self) -> Iterator[None]:
+        """Acquire in-process RLock and cross-process file lock with symlink/ACL checks."""
+        with self._state_lock:
+            parent_dir = self._state_path.parent
+            if _has_symlink_or_junction_ancestor(parent_dir):
+                raise OAuthStateError("OAuth state directory must not be a symlink or junction.")
+            if not parent_dir.exists():
+                parent_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                if not self._state_path.exists():
+                    secure_directory(parent_dir)
+                else:
+                    verify_security_descriptor(parent_dir, is_directory=True)
+            except WindowsSecurityError as exc:
+                raise OAuthStateError(f"Insecure OAuth state directory permissions: {exc}") from exc
+
+            if _has_symlink_or_junction_ancestor(self._lock_path):
+                raise OAuthStateError("OAuth lock file must not be a symlink or junction.")
+
+            try:
+                with interprocess_file_lock(self._lock_path, timeout=10.0):
+                    if _has_symlink_or_junction_ancestor(self._lock_path):
+                        raise OAuthStateError("OAuth lock file became a symlink or junction.")
+                    secure_file(self._lock_path)
+                    yield
+            except WindowsSecurityError as exc:
+                raise OAuthStateError(f"Insecure OAuth lock file or symlink rejected: {exc}") from exc
+            except TimeoutError as exc:
+                raise OAuthStateError("Timed out acquiring OAuth state lock.") from exc
+
+    @staticmethod
+    def _validate_client_record(cid: Any, record: Any) -> Optional[Dict[str, Any]]:
+        """Validate a persisted client registration record without trusting disk data."""
+        if not isinstance(cid, str) or not cid or cid == "mws-default-client":
+            return None
+        if not isinstance(record, dict) or record.get("client_id") != cid:
+            return None
+
+        client_name = record.get("client_name")
+        if not isinstance(client_name, str) or not client_name.strip():
+            return None
+
+        redirect_uris = record.get("redirect_uris")
+        if not isinstance(redirect_uris, list) or not redirect_uris:
+            return None
+        validated_uris: List[str] = []
+        for uri in redirect_uris:
+            if not isinstance(uri, str) or not is_valid_redirect_uri(uri):
+                return None
+            validated_uris.append(uri.strip())
+
+        grant_types = record.get("grant_types", ["authorization_code"])
+        response_types = record.get("response_types", ["code"])
+        auth_method = record.get("token_endpoint_auth_method", "none")
+        created_at = record.get("created_at", 0.0)
+
+        if (
+            not isinstance(grant_types, list)
+            or not grant_types
+            or not all(isinstance(g, str) and g in SUPPORTED_GRANT_TYPES for g in grant_types)
+        ):
+            return None
+        if (
+            not isinstance(response_types, list)
+            or not response_types
+            or not all(isinstance(r, str) and r in SUPPORTED_RESPONSE_TYPES for r in response_types)
+        ):
+            return None
+        if not isinstance(auth_method, str) or auth_method not in SUPPORTED_TOKEN_AUTH_METHODS:
+            return None
+        if isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at):
+            return None
+
+        return {
+            "client_id": cid,
+            "client_name": client_name.strip(),
+            "redirect_uris": validated_uris,
+            "grant_types": list(grant_types),
+            "response_types": list(response_types),
+            "token_endpoint_auth_method": auth_method,
+            "created_at": float(created_at),
+        }
+
+    def _read_and_validate_state_unlocked(self) -> Tuple[bytes, Dict[str, Dict[str, Any]], Dict[str, float]]:
+        """Read, permission-check, and validate persisted OAuth state via handle-safe open."""
+        if _has_symlink_or_junction_ancestor(self._state_path):
+            raise OAuthStateError("OAuth state file must not be a symlink or junction.")
+
+        try:
+            raw_text = read_secure_text_file(self._state_path)
+            data = json.loads(raw_text)
+        except FileNotFoundError as exc:
+            raise OAuthStateError("OAuth state file is missing; refusing to silently regenerate signing key.") from exc
+        except WindowsSecurityError as exc:
+            raise OAuthStateError(f"Insecure OAuth state file permissions: {exc}") from exc
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OAuthStateError("Persisted OAuth state file is unreadable or invalid JSON.") from exc
+
+        if not isinstance(data, dict):
+            raise OAuthStateError("Persisted OAuth state must be a JSON object.")
+
+        version = data.get("schema_version")
+        if isinstance(version, bool) or version != OAUTH_STATE_SCHEMA_VERSION:
+            raise OAuthStateError(f"Unsupported OAuth state schema_version: {version!r}")
+
+        key_b64 = data.get("signing_key_b64")
+        if not isinstance(key_b64, str) or not key_b64:
+            raise OAuthStateError("Persisted OAuth state is missing signing_key_b64.")
+        try:
+            padded = key_b64 + "=" * (-len(key_b64) % 4)
+            signing_key = base64.urlsafe_b64decode(padded.encode("ascii"))
+        except Exception as exc:
+            raise OAuthStateError("Persisted OAuth signing_key_b64 is malformed.") from exc
+        if len(signing_key) != 32:
+            raise OAuthStateError("Persisted OAuth signing key has invalid length.")
+
+        raw_revoked = data.get("revoked_tokens", {})
+        if not isinstance(raw_revoked, dict):
+            raise OAuthStateError("Persisted revoked_tokens must be a JSON object.")
+        revoked_tokens: Dict[str, float] = {}
+        for jti, exp_val in raw_revoked.items():
+            if (
+                not isinstance(jti, str)
+                or not jti
+                or isinstance(exp_val, bool)
+                or not isinstance(exp_val, (int, float))
+                or not math.isfinite(exp_val)
+            ):
+                raise OAuthStateError("Persisted revoked_tokens contains malformed entries.")
+            revoked_tokens[jti] = float(exp_val)
+
+        raw_clients = data.get("clients", {})
+        if not isinstance(raw_clients, dict):
+            raise OAuthStateError("Persisted clients must be a JSON object.")
+        valid_clients: Dict[str, Dict[str, Any]] = {}
+        for cid, record in raw_clients.items():
+            validated = self._validate_client_record(cid, record)
+            if validated is None:
+                logger.warning("Ignoring malformed persisted OAuth client record (client_id=%r).", cid)
+                continue
+            valid_clients[cid] = validated
+
+        return signing_key, valid_clients, revoked_tokens
+
+    def _build_state_payload(
+        self,
+        signing_key: bytes,
+        clients: Dict[str, Dict[str, Any]],
+        revoked_tokens: Dict[str, float],
+    ) -> Dict[str, Any]:
+        """Build serializable schema_version=1 OAuth state payload."""
+        key_b64 = base64.urlsafe_b64encode(signing_key).decode("ascii").rstrip("=")
+        persisted_clients = {
+            cid: rec for cid, rec in clients.items() if cid != "mws-default-client"
+        }
+        return {
+            "schema_version": OAUTH_STATE_SCHEMA_VERSION,
+            "signing_key_b64": key_b64,
+            "clients": persisted_clients,
+            "revoked_tokens": revoked_tokens,
+        }
+
+    def _init_or_load_state(self) -> None:
+        """Initialize state file on first run or load and validate existing state."""
+        with self._locked_state():
+            if _has_symlink_or_junction_ancestor(self._state_path):
+                raise OAuthStateError("OAuth state file must not be a symlink or junction.")
+            if self._state_path.exists():
+                signing_key, valid_clients, revoked_tokens = self._read_and_validate_state_unlocked()
+                self._signing_key = signing_key
+                self._clients = {"mws-default-client": self._default_client_record(), **valid_clients}
+                self._revoked_tokens = revoked_tokens
+            else:
+                signing_key = secrets.token_bytes(32)
+                payload = self._build_state_payload(signing_key, {}, {})
+                try:
+                    write_secure_json_file(self._state_path, payload)
+                except WindowsSecurityError as exc:
+                    raise OAuthStateError(f"Failed to persist initial OAuth state: {exc}") from exc
+                self._signing_key = signing_key
+                self._clients = {"mws-default-client": self._default_client_record()}
+                self._revoked_tokens = {}
 
     def _prune_state(self) -> None:
-        """Evict expired items and enforce capacity bounds on in-memory state maps."""
+        """Evict expired ephemeral items and enforce capacity bounds on in-memory maps."""
         now = time.time()
         # 1. Prune pending authorizations (TTL ~300s, max 50)
         expired_auths = [k for k, v in self._pending_authorizations.items() if now > v.get("expires_at", 0)]
@@ -218,16 +470,16 @@ class OAuthProvider(AuthProvider):
             oldest_k = next(iter(self._active_tokens))
             self._active_tokens.pop(oldest_k, None)
 
-        # 4. Prune dynamically registered clients (max 200)
-        while len(self._clients) >= 200:
-            evictable = [k for k in self._clients if k != "mws-default-client"]
-            if not evictable:
-                break
-            self._clients.pop(evictable[0], None)
+        # 4. Enforce dynamic client cap in memory (counts dynamic clients only; never evicts mws-default-client)
+        dynamic_clients = [k for k in self._clients if k != "mws-default-client"]
+        while len(dynamic_clients) > self.max_registered_clients:
+            oldest_cid = dynamic_clients.pop(0)
+            self._clients.pop(oldest_cid, None)
 
-        # 5. Prune revoked tokens (max 1000)
-        if len(self._revoked_tokens) > 1000:
-            self._revoked_tokens = set(list(self._revoked_tokens)[500:])
+        # 5. Prune expired revocations only (never evict unexpired revocations)
+        expired_revoked = [k for k, exp_ts in self._revoked_tokens.items() if now > exp_ts]
+        for k in expired_revoked:
+            self._revoked_tokens.pop(k, None)
 
     def set_public_url(self, public_url: str) -> None:
         """Update public URL once discovered by Cloudflare Tunnel."""
@@ -295,7 +547,7 @@ class OAuthProvider(AuthProvider):
             return False, None, "Invalid token payload encoding"
 
         jti = payload.get("jti")
-        if not jti or jti in self._revoked_tokens:
+        if not jti or not isinstance(jti, str):
             return False, None, "Token has been revoked"
 
         exp = payload.get("exp", 0)
@@ -310,6 +562,17 @@ class OAuthProvider(AuthProvider):
             norm_expected = normalize_resource_uri(expected_resource)
             if not norm_aud or not norm_expected or norm_aud != norm_expected:
                 return False, None, "Token audience does not match this resource"
+
+        # Cross-process revocation visibility: reload persisted revocation state under
+        # the interprocess lock after fast-fail checks so revocations from other processes
+        # are observed immediately without a stale in-memory cache.
+        with self._locked_state():
+            disk_key, _, disk_revoked = self._read_and_validate_state_unlocked()
+            if not secrets.compare_digest(disk_key, self._signing_key):
+                raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+            self._revoked_tokens = disk_revoked
+            if jti in disk_revoked:
+                return False, None, "Token has been revoked"
 
         return True, payload, None
 
@@ -423,8 +686,27 @@ class OAuthProvider(AuthProvider):
             "token_endpoint_auth_method": body.get("token_endpoint_auth_method", "none"),
             "created_at": time.time(),
         }
-        self._prune_state()
-        self._clients[client_id] = client_record
+
+        with self._locked_state():
+            disk_key, disk_clients, disk_revoked = self._read_and_validate_state_unlocked()
+            if not secrets.compare_digest(disk_key, self._signing_key):
+                raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+            now = time.time()
+            pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+            while len(disk_clients) >= self.max_registered_clients:
+                oldest_k = next(iter(disk_clients))
+                disk_clients.pop(oldest_k, None)
+            disk_clients[client_id] = client_record
+
+            payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked)
+            try:
+                write_secure_json_file(self._state_path, payload)
+            except WindowsSecurityError as exc:
+                raise OAuthStateError(f"Failed to persist registered OAuth client: {exc}") from exc
+
+            self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
+            self._revoked_tokens = pruned_revoked
+            self._prune_state()
 
         return JSONResponse(client_record, status_code=201, headers={"Access-Control-Allow-Origin": "*"})
 
@@ -441,6 +723,12 @@ class OAuthProvider(AuthProvider):
         code_challenge_method = qp.get("code_challenge_method")
         scope = qp.get("scope", SCOPE_READ)
         state = qp.get("state")
+
+        # Reload clients from disk if unknown locally so clients registered in another process work
+        if client_id and isinstance(client_id, str) and client_id not in self._clients:
+            with self._locked_state():
+                _, disk_clients, _ = self._read_and_validate_state_unlocked()
+                self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
 
         # RFC 9700 Security BCP: If client_id or redirect_uri is invalid, NEVER redirect
         if not client_id or client_id not in self._clients:
@@ -902,8 +1190,31 @@ class OAuthProvider(AuthProvider):
             if is_valid and payload:
                 jti = payload.get("jti")
                 if jti:
-                    self._revoked_tokens.add(jti)
-                    self._active_tokens.pop(jti, None)
+                    with self._locked_state():
+                        disk_key, disk_clients, disk_revoked = self._read_and_validate_state_unlocked()
+                        if not secrets.compare_digest(disk_key, self._signing_key):
+                            raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+                        now = time.time()
+                        pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+                        if jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
+                            logger.warning("OAuth revocation store reached capacity (%d); rejecting new revocation.", self.max_revoked_tokens)
+                            return JSONResponse(
+                                {
+                                    "error": "temporarily_unavailable",
+                                    "error_description": "Token revocation store is at capacity.",
+                                },
+                                status_code=503,
+                                headers={"Access-Control-Allow-Origin": "*"},
+                            )
+                        exp_ts = float(payload.get("exp", now + self.token_ttl_seconds))
+                        pruned_revoked[jti] = exp_ts
+                        state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked)
+                        try:
+                            write_secure_json_file(self._state_path, state_payload)
+                        except WindowsSecurityError as exc:
+                            raise OAuthStateError(f"Failed to persist OAuth token revocation: {exc}") from exc
+                        self._revoked_tokens = pruned_revoked
+                        self._active_tokens.pop(jti, None)
         return JSONResponse({"status": "revoked"}, headers={"Access-Control-Allow-Origin": "*"})
 
     # ---------------------------------------------------------------------------
@@ -1004,8 +1315,7 @@ class OAuthProvider(AuthProvider):
         }
 
     async def shutdown(self) -> None:
-        """Clean up active sessions and revoked tokens upon tunnel termination."""
+        """Clean up ephemeral in-memory state upon tunnel termination; preserve persisted revocations."""
         self._pending_authorizations.clear()
         self._auth_codes.clear()
         self._active_tokens.clear()
-        self._revoked_tokens.clear()

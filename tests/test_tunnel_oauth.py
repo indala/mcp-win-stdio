@@ -22,11 +22,18 @@ from mcp_win_stdio.core.tunnel_auth import OAuthProvider, create_auth_provider
 from mcp_win_stdio.core.tunnel_auth.oauth import (
     SCOPE_READ,
     SCOPE_WRITE,
+    OAuthStateError,
     is_valid_redirect_uri,
     normalize_resource_uri,
     verify_pkce,
 )
 from mcp_win_stdio.server.server import mcp
+
+
+@pytest.fixture(autouse=True)
+def _isolated_oauth_state(tmp_path, monkeypatch):
+    """Isolate OAuth state persistence per test so ~/.mcp-win-stdio is untouched."""
+    monkeypatch.setenv("MWS_OAUTH_STATE_FILE", str(tmp_path / "tunnel_oauth_state.json"))
 
 
 def _generate_pkce_pair() -> tuple[str, str]:
@@ -411,7 +418,8 @@ def test_oauth_bounded_state_maps_and_pruning():
         provider._clients[f"client_{i}"] = {"client_id": f"client_{i}"}
 
     provider._prune_state()
-    assert len(provider._clients) <= 200
+    dynamic_clients = [cid for cid in provider._clients if cid != "mws-default-client"]
+    assert len(dynamic_clients) == 200
     # Crucial: mws-default-client must NEVER be evicted
     assert "mws-default-client" in provider._clients
 
@@ -719,10 +727,11 @@ def test_oauth_token_requires_client_id_and_secure_revocation():
         # Now the legitimate token is revoked
         assert len(provider._revoked_tokens) == 1
 
-        # 5. Verify shutdown() clears all state
+        # 5. Verify shutdown() clears ephemeral state while preserving persisted revocations
         import asyncio
         asyncio.run(provider.shutdown())
-        assert len(provider._revoked_tokens) == 0
+        assert len(provider._active_tokens) == 0
+        assert len(provider._revoked_tokens) == 1
         assert len(provider._auth_codes) == 0
         assert len(provider._active_tokens) == 0
         assert len(provider._pending_authorizations) == 0
@@ -1283,3 +1292,587 @@ def test_oauth_trailing_slash_resource_mismatch_rejected():
         )
         assert tok_res.status_code == 400
         assert tok_res.json()["error"] == "invalid_target"
+
+
+# ---------------------------------------------------------------------------
+# 7. Phase 3: Persistent OAuth State, Integrity, Security & Concurrency
+# ---------------------------------------------------------------------------
+
+
+def test_phase3_signing_key_and_token_verification_survive_restart(tmp_path):
+    """
+    Phase 3:
+    - First initialization creates state file and persists signing key.
+    - Subsequent initialization reuses the exact same key.
+    - Tokens signed before restart remain verifiable after restart.
+    """
+    state_file = tmp_path / "oauth_state.json"
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+
+    provider1 = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    assert state_file.exists()
+    key1 = provider1._signing_key
+
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    app1 = mcp.streamable_http_app(transport_security=sec)
+    app1.add_middleware(TunnelAuthMiddleware, auth_provider=provider1, permission_mode="read_only")
+
+    with TestClient(app1) as client1:
+        reg_res = client1.post("/oauth/register", json={
+            "client_name": "Persistent App",
+            "redirect_uris": ["https://app.example.com/callback"],
+        })
+        assert reg_res.status_code == 201
+        client_id = reg_res.json()["client_id"]
+        verifier, challenge = _generate_pkce_pair()
+
+        client1.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://app.example.com/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": canonical_resource,
+            },
+        )
+        tx_id = list(provider1._pending_authorizations.keys())[0]
+        tx = provider1._pending_authorizations[tx_id]
+        approve_res = client1.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx_id,
+                "action": "approve",
+                "operator_pin": tx["pin"],
+                "csrf_token": tx["csrf_token"],
+            },
+            follow_redirects=False,
+        )
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve_res.headers["location"]).query)["code"][0]
+        tok_res = client1.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "https://app.example.com/callback",
+                "client_id": client_id,
+                "code_verifier": verifier,
+                "resource": canonical_resource,
+            },
+        )
+        assert tok_res.status_code == 200
+        access_token = tok_res.json()["access_token"]
+
+    # Restart with a fresh OAuthProvider pointing at the same state file
+    provider2 = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    assert provider2._signing_key == key1
+    assert client_id in provider2._clients
+
+    app2 = mcp.streamable_http_app(transport_security=sec)
+    app2.add_middleware(TunnelAuthMiddleware, auth_provider=provider2, permission_mode="read_only")
+    with TestClient(app2) as client2:
+        mcp_res = client2.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            },
+        )
+        assert mcp_res.status_code == 200
+        assert mcp_res.headers.get("mcp-session-id")
+
+        # Redirect URI restriction remains enforced for persisted client after restart
+        bad_auth = client2.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://evil.example.com/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert bad_auth.status_code == 400
+        assert "Unregistered redirect_uri" in bad_auth.text
+
+
+def test_phase3_corrupted_or_missing_state_fails_closed(tmp_path):
+    """
+    Phase 3:
+    - Corrupted JSON, unsupported schema_version, invalid signing_key_b64, or
+      malformed revoked_tokens must fail closed with OAuthStateError without
+      silently regenerating a new key or overwriting the file.
+    - Deleting the state file after init causes verification to fail closed.
+    """
+    from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+    state_file = tmp_path / "corrupt_state.json"
+    provider = OAuthProvider(permission_mode="read_only", state_path=state_file)
+    valid_payload = json.loads(state_file.read_text(encoding="utf-8"))
+
+    # 1. Invalid JSON
+    state_file.write_text("{not-valid-json", encoding="utf-8")
+    with pytest.raises(OAuthStateError):
+        OAuthProvider(permission_mode="read_only", state_path=state_file)
+    assert state_file.read_text(encoding="utf-8") == "{not-valid-json"
+
+    # 2. Unsupported schema_version
+    bad_schema = {**valid_payload, "schema_version": 99}
+    write_secure_json_file(state_file, bad_schema)
+    with pytest.raises(OAuthStateError):
+        OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    # 3. Short / invalid signing key
+    bad_key = {**valid_payload, "signing_key_b64": base64.urlsafe_b64encode(b"short").decode("ascii").rstrip("=")}
+    write_secure_json_file(state_file, bad_key)
+    with pytest.raises(OAuthStateError):
+        OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    # 4. Malformed revoked_tokens
+    bad_rev = {**valid_payload, "revoked_tokens": ["not-a-dict"]}
+    write_secure_json_file(state_file, bad_rev)
+    with pytest.raises(OAuthStateError):
+        OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    # 5. Missing state file after init fails closed on verify (no silent regeneration)
+    write_secure_json_file(state_file, valid_payload)
+    live_provider = OAuthProvider(permission_mode="read_only", public_url="https://tunnel.trycloudflare.com", state_path=state_file)
+    token = live_provider._mint_token({
+        "sub": "mws-default-client",
+        "aud": "https://tunnel.trycloudflare.com/mcp",
+        "scope": "mcp:read",
+        "mode": "read_only",
+        "exp": int(time.time()) + 300,
+        "jti": "jti_missing_file_test",
+    })
+    state_file.unlink()
+    with pytest.raises(OAuthStateError):
+        live_provider._verify_token(token, expected_resource="https://tunnel.trycloudflare.com/mcp")
+    assert not state_file.exists()
+
+
+def test_phase3_malformed_client_records_rejected_without_overwriting_valid_state(tmp_path):
+    """
+    Phase 3:
+    - Malformed persisted client records are rejected without discarding valid clients.
+    - Loading state with malformed client records does NOT silently rewrite the file.
+    """
+    from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+    state_file = tmp_path / "mixed_clients.json"
+    OAuthProvider(permission_mode="read_only", state_path=state_file)
+    raw = json.loads(state_file.read_text(encoding="utf-8"))
+    raw["clients"] = {
+        "valid_client_1": {
+            "client_id": "valid_client_1",
+            "client_name": "Valid App",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "created_at": 1700000000.0,
+        },
+        "bad_redirect_client": {
+            "client_id": "bad_redirect_client",
+            "client_name": "Bad Redirect",
+            "redirect_uris": ["http://evil.example.com/cb"],
+        },
+        "mismatched_id": {
+            "client_id": "other_id",
+            "client_name": "Mismatch",
+            "redirect_uris": ["https://app.example.com/cb"],
+        },
+        "bad_grant_type": {
+            "client_id": "bad_grant_type",
+            "client_name": "Bad Grant",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": ["implicit"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        },
+        "empty_grant_types": {
+            "client_id": "empty_grant_types",
+            "client_name": "Empty Grants",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": [],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        },
+        "bad_response_type": {
+            "client_id": "bad_response_type",
+            "client_name": "Bad Response Type",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": ["authorization_code"],
+            "response_types": ["token"],
+            "token_endpoint_auth_method": "none",
+        },
+        "bad_auth_method": {
+            "client_id": "bad_auth_method",
+            "client_name": "Bad Auth Method",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    }
+    write_secure_json_file(state_file, raw)
+    original_bytes = state_file.read_bytes()
+
+    reloaded = OAuthProvider(permission_mode="read_only", state_path=state_file)
+    assert "valid_client_1" in reloaded._clients
+    for bad_id in (
+        "bad_redirect_client",
+        "mismatched_id",
+        "bad_grant_type",
+        "empty_grant_types",
+        "bad_response_type",
+        "bad_auth_method",
+    ):
+        assert bad_id not in reloaded._clients
+    assert state_file.read_bytes() == original_bytes
+
+
+def test_phase3_revocation_retention_and_cross_process_visibility(tmp_path):
+    """
+    Phase 3:
+    - Revoked tokens survive shutdown and restart.
+    - Process B observes revocations persisted by Process A immediately.
+    - Unexpired revocations are NEVER evicted when max_revoked_tokens is reached;
+      new revocations fail safely with HTTP 503 while preserving existing revocations.
+    """
+    state_file = tmp_path / "shared_revocation.json"
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+
+    provider_a = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        max_revoked_tokens=2,
+    )
+    provider_b = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        max_revoked_tokens=2,
+    )
+
+    def _mint(jti: str, ttl: int = 300) -> str:
+        return provider_a._mint_token({
+            "sub": "mws-default-client",
+            "aud": canonical_resource,
+            "scope": "mcp:read",
+            "mode": "read_only",
+            "exp": int(time.time()) + ttl,
+            "jti": jti,
+        })
+
+    tok1 = _mint("jti_1")
+    tok2 = _mint("jti_2")
+    tok3 = _mint("jti_3")
+
+    # Both providers initially accept tok1
+    assert provider_b._verify_token(tok1, expected_resource=canonical_resource)[0] is True
+
+    app_a = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider_a, permission_mode="read_only")
+    with TestClient(app_a) as client_a:
+        assert client_a.post("/oauth/revoke", data={"token": tok1}).status_code == 200
+
+        # Cross-process visibility: provider_b immediately rejects tok1
+        ok_b, _, err_b = provider_b._verify_token(tok1, expected_resource=canonical_resource)
+        assert ok_b is False
+        assert "revoked" in (err_b or "").lower()
+
+        # Revoke tok2 (reaches max_revoked_tokens=2)
+        assert client_a.post("/oauth/revoke", data={"token": tok2}).status_code == 200
+
+        # Revoking tok3 must fail safely (503) rather than evicting unexpired tok1 or tok2
+        res3 = client_a.post("/oauth/revoke", data={"token": tok3})
+        assert res3.status_code == 503
+        assert res3.json()["error"] == "temporarily_unavailable"
+
+    # tok1 and tok2 remain revoked across shutdown + restart
+    import asyncio
+    asyncio.run(provider_a.shutdown())
+    provider_c = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    assert provider_c._verify_token(tok1, expected_resource=canonical_resource)[0] is False
+    assert provider_c._verify_token(tok2, expected_resource=canonical_resource)[0] is False
+    assert provider_c._verify_token(tok3, expected_resource=canonical_resource)[0] is True
+
+
+def test_phase3_permission_and_symlink_checks_fail_closed(tmp_path):
+    """
+    Phase 3:
+    - Insecure permissions or symlinked state files must fail closed with OAuthStateError.
+    """
+    from mcp_win_stdio.core.hub.security import WindowsSecurityError
+
+    state_file = tmp_path / "perm_state.json"
+    OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    with patch("mcp_win_stdio.core.tunnel_auth.oauth.verify_security_descriptor", side_effect=WindowsSecurityError("insecure ACL")):
+        with pytest.raises(OAuthStateError):
+            OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    with patch.object(type(state_file), "is_symlink", return_value=True):
+        with pytest.raises(OAuthStateError):
+            OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+
+def test_phase3_concurrent_init_registration_and_atomic_write_safety(tmp_path):
+    """
+    Phase 3:
+    - Concurrent initialization produces a single shared signing key.
+    - Concurrent dynamic client registrations do not lose any clients.
+    - Interrupted write_secure_json_file leaves previous valid state intact.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    state_file = tmp_path / "concurrent_state.json"
+
+    def _init_provider(_idx: int) -> bytes:
+        return OAuthProvider(permission_mode="read_only", state_path=state_file)._signing_key
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        keys = list(pool.map(_init_provider, range(6)))
+    assert len(set(keys)) == 1
+
+    # Concurrent registrations across separate provider instances sharing state_file
+    def _register_one(idx: int) -> str:
+        prov = OAuthProvider(permission_mode="read_only", state_path=state_file)
+        app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+        with TestClient(app) as client:
+            res = client.post("/oauth/register", json={
+                "client_name": f"Concurrent Client {idx}",
+                "redirect_uris": [f"https://app{idx}.example.com/callback"],
+            })
+            assert res.status_code == 201
+            return res.json()["client_id"]
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        created_ids = list(pool.map(_register_one, range(8)))
+
+    reloaded = OAuthProvider(permission_mode="read_only", state_path=state_file)
+    for cid in created_ids:
+        assert cid in reloaded._clients
+
+    # Simulated interrupted write must preserve previous valid state
+    before_bytes = state_file.read_bytes()
+    with patch("mcp_win_stdio.core.tunnel_auth.oauth.write_secure_json_file", side_effect=OSError("disk full")):
+        app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=reloaded, permission_mode="read_only")
+        with TestClient(app) as client:
+            with pytest.raises(OSError):
+                client.post("/oauth/register", json={
+                    "client_name": "Interrupted App",
+                    "redirect_uris": ["https://interrupted.example.com/cb"],
+                })
+    assert state_file.read_bytes() == before_bytes
+
+
+def test_phase3_lock_and_directory_junction_and_acl_checks_fail_closed(tmp_path):
+    """
+    Phase 3:
+    - Lock-file symlinks/junctions, state-directory junctions, and insecure directory ACLs
+      must fail closed with OAuthStateError.
+    """
+    import subprocess
+    import sys
+
+    state_file = tmp_path / "acl_state" / "oauth_state.json"
+    OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    # Lock file symlink check
+    lock_file = state_file.parent / f"{state_file.name}.lock"
+    original_is_symlink = type(state_file).is_symlink
+
+    def _lock_symlink_only(self_path):
+        if self_path == lock_file:
+            return True
+        return original_is_symlink(self_path)
+
+    with patch.object(type(state_file), "is_symlink", _lock_symlink_only):
+        with pytest.raises(OAuthStateError, match="symlink|junction"):
+            OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+    # Lock file / directory junction checks on Windows
+    if sys.platform == "win32":
+        real_dir = tmp_path / "real_state_dir"
+        real_dir.mkdir()
+        junc_dir = tmp_path / "junc_state_dir"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junc_dir), str(real_dir)], check=True, capture_output=True)
+        with pytest.raises(OAuthStateError, match="junction|symlink"):
+            OAuthProvider(permission_mode="read_only", state_path=junc_dir / "oauth_state.json")
+
+        # Lock file itself replaced by a junction
+        lock_target_dir = tmp_path / "lock_target_dir"
+        lock_target_dir.mkdir()
+        junc_lock_dir = tmp_path / "lock_parent"
+        junc_lock_dir.mkdir()
+        junc_lock_state = junc_lock_dir / "oauth_state.json"
+        junc_lock_file = junc_lock_dir / "oauth_state.json.lock"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junc_lock_file), str(lock_target_dir)],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(OAuthStateError, match="junction|symlink"):
+            OAuthProvider(permission_mode="read_only", state_path=junc_lock_state)
+
+        # Insecure state directory ACL (granting Everyone read access) must fail closed
+        subprocess.run(
+            ["icacls", str(state_file.parent), "/grant", "*S-1-1-0:(OI)(CI)R"],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(OAuthStateError, match="Insecure OAuth state directory"):
+            OAuthProvider(permission_mode="read_only", state_path=state_file)
+
+        # Intermediate ancestor junction must fail closed
+        ancestor_nested = junc_dir / "nested" / "oauth_state.json"
+        with pytest.raises(OAuthStateError, match="junction|symlink"):
+            OAuthProvider(permission_mode="read_only", state_path=ancestor_nested)
+
+        # Insecure ACL on the state file itself must fail closed via handle-level verification
+        file_acl_dir = tmp_path / "file_acl_dir"
+        file_acl_state = file_acl_dir / "oauth_state.json"
+        OAuthProvider(permission_mode="read_only", state_path=file_acl_state)
+        subprocess.run(
+            ["icacls", str(file_acl_state), "/grant", "*S-1-1-0:R"],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(OAuthStateError, match="Insecure OAuth state file"):
+            OAuthProvider(permission_mode="read_only", state_path=file_acl_state)
+
+
+def test_phase3_revocation_capacity_expired_vs_unexpired_and_concurrent_revokes(tmp_path):
+    """
+    Phase 3:
+    - Expired revocations are pruned to make room for new revocations.
+    - Concurrent revocation writes across separate provider instances persist all revocations.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+    state_file = tmp_path / "rev_capacity.json"
+    public_url = "https://tunnel.trycloudflare.com"
+    canonical_resource = f"{public_url}/mcp"
+
+    provider = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        max_revoked_tokens=2,
+    )
+
+    # Seed state with 1 expired revocation and 1 unexpired revocation (at capacity 2)
+    raw = json.loads(state_file.read_text(encoding="utf-8"))
+    raw["revoked_tokens"] = {
+        "expired_jti": time.time() - 60.0,
+        "unexpired_jti": time.time() + 600.0,
+    }
+    write_secure_json_file(state_file, raw)
+
+    new_tok = provider._mint_token({
+        "sub": "mws-default-client",
+        "aud": canonical_resource,
+        "scope": "mcp:read",
+        "mode": "read_only",
+        "exp": int(time.time()) + 300,
+        "jti": "fresh_jti",
+    })
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+    with TestClient(app) as client:
+        res = client.post("/oauth/revoke", data={"token": new_tok})
+        assert res.status_code == 200
+
+    persisted = json.loads(state_file.read_text(encoding="utf-8"))["revoked_tokens"]
+    assert "expired_jti" not in persisted
+    assert "unexpired_jti" in persisted
+    assert "fresh_jti" in persisted
+
+    # Concurrent revocations from separate provider instances must all persist
+    concurrent_state = tmp_path / "concurrent_revokes.json"
+    seed_provider = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=concurrent_state)
+    tokens = [
+        seed_provider._mint_token({
+            "sub": "mws-default-client",
+            "aud": canonical_resource,
+            "scope": "mcp:read",
+            "mode": "read_only",
+            "exp": int(time.time()) + 300,
+            "jti": f"conc_jti_{i}",
+        })
+        for i in range(6)
+    ]
+
+    def _revoke_one(tok: str) -> int:
+        prov = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=concurrent_state)
+        app_i = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+        with TestClient(app_i) as client_i:
+            return client_i.post("/oauth/revoke", data={"token": tok}).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(_revoke_one, tokens))
+    assert all(s == 200 for s in statuses)
+
+    reloaded = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=concurrent_state)
+    for i, tok in enumerate(tokens):
+        assert f"conc_jti_{i}" in reloaded._revoked_tokens
+        assert reloaded._verify_token(tok, expected_resource=canonical_resource)[0] is False
+
+
+def test_phase3_client_capacity_boundary_consistent(tmp_path):
+    """
+    Phase 3:
+    - max_registered_clients counts dynamic clients only (excluding mws-default-client)
+      consistently across both registration and in-memory pruning.
+    """
+    state_file = tmp_path / "client_cap.json"
+    provider = OAuthProvider(
+        permission_mode="read_only",
+        state_path=state_file,
+        max_registered_clients=2,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    registered_ids = []
+    with TestClient(app) as client:
+        for idx in range(3):
+            res = client.post("/oauth/register", json={
+                "client_name": f"Cap Client {idx}",
+                "redirect_uris": [f"https://cap{idx}.example.com/cb"],
+            })
+            assert res.status_code == 201
+            registered_ids.append(res.json()["client_id"])
+
+            if idx == 1:
+                # At exact capacity boundary (2 dynamic clients), both + default exist in memory and 2 on disk
+                assert "mws-default-client" in provider._clients
+                assert registered_ids[0] in provider._clients
+                assert registered_ids[1] in provider._clients
+                disk_clients = json.loads(state_file.read_text(encoding="utf-8"))["clients"]
+                assert set(disk_clients.keys()) == {registered_ids[0], registered_ids[1]}
+
+    # After 3rd registration, oldest dynamic client evicted; 2 dynamic + default remain
+    assert "mws-default-client" in provider._clients
+    assert registered_ids[0] not in provider._clients
+    assert registered_ids[1] in provider._clients
+    assert registered_ids[2] in provider._clients
+    disk_clients_after = json.loads(state_file.read_text(encoding="utf-8"))["clients"]
+    assert set(disk_clients_after.keys()) == {registered_ids[1], registered_ids[2]}
