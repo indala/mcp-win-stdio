@@ -8,7 +8,7 @@ from typing import Optional
 from .base import AuthProvider
 from .bearer import BearerAuthProvider
 from .none import NoneAuthProvider
-from .oauth import OAuthProvider
+from .oauth import OAuthProvider, validate_oauth_issuer_url
 
 
 def create_auth_provider(auth_mode: str = "bearer", token: Optional[str] = None, **kwargs) -> AuthProvider:
@@ -33,4 +33,5 @@ __all__ = [
     "NoneAuthProvider",
     "OAuthProvider",
     "create_auth_provider",
+    "validate_oauth_issuer_url",
 ]

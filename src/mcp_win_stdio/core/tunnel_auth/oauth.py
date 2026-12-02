@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import math
@@ -175,6 +176,97 @@ def normalize_resource_uri(uri: str) -> Optional[str]:
         return None
 
 
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def validate_oauth_issuer_url(issuer: str) -> str:
+    """
+    Validate and normalize a custom OAuth issuer URL.
+
+    Requirements:
+    - Must be a non-empty string with no whitespace or control characters.
+    - Must use `https://` and have an explicit host (origin-only).
+    - Host must be a valid DNS hostname or IPv4/IPv6 literal (no percent-encoding,
+      malformed DNS labels, underscores, or invalid authority characters).
+    - Must NOT contain userinfo, path (including trailing `/`), query, or fragment.
+    - Normalizes scheme and hostname to lowercase while preserving an explicit port.
+
+    Raises ValueError on any invalid input.
+    """
+    if not isinstance(issuer, str) or not issuer:
+        raise ValueError("oauth_issuer must be a non-empty https:// origin URL.")
+    if any(c.isspace() or ord(c) < 32 for c in issuer):
+        raise ValueError("oauth_issuer must not contain whitespace or control characters.")
+    if "?" in issuer or "#" in issuer:
+        raise ValueError("oauth_issuer must not contain query parameters or fragments.")
+    try:
+        parsed = urllib.parse.urlsplit(issuer)
+    except Exception as exc:
+        raise ValueError(f"Invalid oauth_issuer URL: {exc}") from exc
+    if parsed.scheme.lower() != "https":
+        raise ValueError("oauth_issuer must use the https:// scheme.")
+    if not parsed.netloc:
+        raise ValueError("oauth_issuer must include a host.")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("oauth_issuer must not contain userinfo.")
+    if "%" in parsed.netloc:
+        raise ValueError("oauth_issuer host must not contain percent-encoding.")
+    if parsed.path:
+        raise ValueError("oauth_issuer must be an origin-only URL without a path or trailing slash.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("oauth_issuer must not contain query parameters or fragments.")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError("oauth_issuer must include a valid hostname.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"oauth_issuer has an invalid port: {exc}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("oauth_issuer port must be between 1 and 65535.")
+    host_port_tail = parsed.netloc.rsplit("]", 1)[-1]
+    if ":" in host_port_tail and port is None:
+        raise ValueError("oauth_issuer has a malformed port.")
+
+    if parsed.netloc.startswith("["):
+        if "]" not in parsed.netloc:
+            raise ValueError("oauth_issuer has a malformed IPv6 literal.")
+        bracket_host, after_bracket = parsed.netloc[1:].split("]", 1)
+        if after_bracket and not after_bracket.startswith(":"):
+            raise ValueError("oauth_issuer has invalid authority characters.")
+        try:
+            ip_obj = ipaddress.ip_address(bracket_host)
+        except ValueError as exc:
+            raise ValueError(f"oauth_issuer has an invalid IPv6 address: {exc}") from exc
+        if not isinstance(ip_obj, ipaddress.IPv6Address):
+            raise ValueError("oauth_issuer bracketed host must be an IPv6 address.")
+        authority = f"[{ip_obj.compressed}]"
+    else:
+        if "]" in parsed.netloc:
+            raise ValueError("oauth_issuer has invalid authority characters.")
+        raw_host = parsed.netloc.split(":", 1)[0].lower()
+        if raw_host != hostname:
+            raise ValueError("oauth_issuer has invalid host characters.")
+        try:
+            ip_obj = ipaddress.ip_address(hostname)
+            if not isinstance(ip_obj, ipaddress.IPv4Address):
+                raise ValueError("oauth_issuer IPv6 literal must be bracketed.")
+            authority = str(ip_obj)
+        except ValueError:
+            if len(hostname) > 253 or hostname.endswith("."):
+                raise ValueError("oauth_issuer hostname is invalid.") from None
+            labels = hostname.split(".")
+            if any(not _DNS_LABEL_RE.match(label) for label in labels):
+                raise ValueError("oauth_issuer hostname contains invalid DNS labels.")
+            if len(labels) > 1 and labels[-1].isdigit():
+                raise ValueError("oauth_issuer hostname has an invalid top-level label.")
+            authority = hostname
+
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return f"https://{authority}"
+
+
 def verify_pkce(code_verifier: str, code_challenge: str) -> bool:
     """
     Verify RFC 7636 S256 PKCE code_verifier against code_challenge using constant-time comparison.
@@ -224,11 +316,15 @@ class OAuthProvider(AuthProvider):
         max_refresh_tokens: int = 500,
         max_client_assertion_jtis: int = 1000,
         cimd_resolver: Optional[CIMDResolver] = None,
+        oauth_issuer: Optional[str] = None,
         **kwargs: Any,
     ):
         super().__init__(auth_mode="oauth")
         self.permission_mode = (permission_mode or "read_only").lower().strip()
         self._public_url = (public_url or "").rstrip("/") if public_url else None
+        self._oauth_issuer: Optional[str] = (
+            validate_oauth_issuer_url(oauth_issuer) if oauth_issuer is not None else None
+        )
         self.token_ttl_seconds = token_ttl_seconds
         self.auth_code_ttl_seconds = auth_code_ttl_seconds
         self.refresh_token_ttl_seconds = max(1, int(refresh_token_ttl_seconds))
@@ -434,6 +530,7 @@ class OAuthProvider(AuthProvider):
 
         client_id = record.get("client_id")
         aud = record.get("aud")
+        iss = record.get("iss")
         scope = record.get("scope")
         mode = record.get("mode")
         policy = record.get("policy")
@@ -445,6 +542,8 @@ class OAuthProvider(AuthProvider):
             raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid client_id.")
         if not isinstance(aud, str) or not normalize_resource_uri(aud):
             raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid aud.")
+        if iss is not None and (not isinstance(iss, str) or not iss):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid iss.")
         if scope not in (SCOPE_READ, SCOPE_WRITE):
             raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid scope.")
         if mode not in ("read_only", "read_write"):
@@ -475,6 +574,7 @@ class OAuthProvider(AuthProvider):
             "token_hash": token_hash,
             "client_id": client_id,
             "aud": aud,
+            "iss": iss,
             "scope": scope,
             "mode": mode,
             "policy": policy,
@@ -694,26 +794,86 @@ class OAuthProvider(AuthProvider):
         """Check if incoming request path belongs to OAuth protocol endpoints."""
         return path in self.OAUTH_PATHS
 
-    def _get_base_url(self, request: Request) -> str:
+    def _has_unresolved_resource_with_custom_issuer(self) -> bool:
+        """Return True when custom oauth_issuer is configured but canonical public_url is still unresolved."""
+        return self._oauth_issuer is not None and not self._public_url
+
+    @staticmethod
+    def _resource_unavailable_response() -> JSONResponse:
+        """Fail-closed 503 response when custom oauth_issuer is active without a resolved public_url."""
+        return JSONResponse(
+            {
+                "error": "temporarily_unavailable",
+                "error_description": "OAuth server is waiting for canonical MCP resource URL configuration.",
+            },
+            status_code=503,
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
+    def _get_resource_base_url(self, request: Request) -> str:
         """
-        Resolve external base URL for issuer and canonical resource construction.
+        Resolve the canonical external base URL for the MCP resource server.
 
         Trust model:
-        - When `public_url` is configured (standard tunnel deployment), it is used
-          directly and incoming `Host` / `X-Forwarded-Proto` headers are ignored.
-        - When `public_url` is unset, `Host` and `X-Forwarded-Proto` are used as a
-          fallback; deployments without `public_url` must run behind a trusted
-          reverse proxy or tunnel that validates and overwrites those headers.
+        - When `public_url` is configured (or discovered), it is used directly and
+          incoming `Host` / `X-Forwarded-Proto` headers are ignored.
+        - When `oauth_issuer` is configured and `public_url` is unset, fail closed
+          instead of inferring resource identity from request headers.
+        - When `oauth_issuer` and `public_url` are both unset (single-domain fallback),
+          `Host` and `X-Forwarded-Proto` are used; such deployments must run behind a
+          trusted reverse proxy or tunnel that validates and overwrites those headers.
         """
         if self._public_url:
             return self._public_url
+        if self._oauth_issuer is not None:
+            raise RuntimeError("Canonical MCP resource URL is not configured while custom oauth_issuer is active.")
         host = request.headers.get("host") or "127.0.0.1"
         scheme = "https" if request.headers.get("x-forwarded-proto") == "https" else "http"
         return f"{scheme}://{host}"
 
+    def _get_base_url(self, request: Request) -> str:
+        """Backward-compatible alias for _get_resource_base_url."""
+        return self._get_resource_base_url(request)
+
+    def _get_issuer(self, request: Request) -> str:
+        """
+        Return the canonical OAuth Authorization Server issuer URL.
+        Never reads request headers when `oauth_issuer` is configured.
+        """
+        if self._oauth_issuer is not None:
+            return self._oauth_issuer
+        return self._get_resource_base_url(request)
+
     def _get_canonical_resource(self, request: Request) -> str:
         """Return the canonical RFC 8707 / RFC 9728 MCP resource URI for this server."""
-        return f"{self._get_base_url(request)}/mcp"
+        return f"{self._get_resource_base_url(request)}/mcp"
+
+    def _is_issuer_match(self, token_iss: Any, expected_issuer: str) -> bool:
+        """
+        Validate a token's `iss` claim against `expected_issuer`.
+        Legacy tokens without `iss` are accepted only in default single-domain mode.
+        """
+        if self._oauth_issuer is not None:
+            return isinstance(token_iss, str) and token_iss == expected_issuer
+        if token_iss is None:
+            return True
+        return isinstance(token_iss, str) and token_iss == expected_issuer
+
+    def _is_refresh_issuer_match(self, jwt_iss: Any, rec_iss: Any, expected_issuer: str) -> bool:
+        """
+        Validate both the refresh JWT `iss` claim and persisted `refresh_tokens[jti].iss`
+        against `expected_issuer`.
+        """
+        if self._oauth_issuer is not None:
+            return (
+                isinstance(jwt_iss, str)
+                and isinstance(rec_iss, str)
+                and jwt_iss == expected_issuer
+                and rec_iss == expected_issuer
+            )
+        if rec_iss is not None:
+            return isinstance(rec_iss, str) and rec_iss == expected_issuer and jwt_iss == rec_iss
+        return jwt_iss is None
 
     def _mint_token(self, payload: Dict[str, Any]) -> str:
         """Mint a cryptographically signed HMAC-SHA256 Bearer access token."""
@@ -726,6 +886,7 @@ class OAuthProvider(AuthProvider):
         self,
         token: str,
         expected_resource: Optional[str] = None,
+        expected_issuer: Optional[str] = None,
     ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         """
         Verify signed HMAC-SHA256 Bearer access token, including RFC 8707 audience binding.
@@ -775,6 +936,9 @@ class OAuthProvider(AuthProvider):
             if not norm_aud or not norm_expected or norm_aud != norm_expected:
                 return False, None, "Token audience does not match this resource"
 
+        if expected_issuer is not None and not self._is_issuer_match(payload.get("iss"), expected_issuer):
+            return False, None, "Token issuer does not match this authorization server"
+
         # Cross-process revocation visibility: reload persisted revocation state under
         # the interprocess lock after fast-fail checks so revocations from other processes
         # are observed immediately without a stale in-memory cache.
@@ -791,6 +955,7 @@ class OAuthProvider(AuthProvider):
     def _verify_refresh_token_crypto(
         self,
         token: str,
+        expected_issuer: Optional[str] = None,
     ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         """
         Cryptographically verify a refresh token's signature, structure, type, and core claims.
@@ -828,6 +993,9 @@ class OAuthProvider(AuthProvider):
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 return False, None, f"Refresh token missing {num_key}"
 
+        if expected_issuer is not None and not self._is_issuer_match(payload.get("iss"), expected_issuer):
+            return False, None, "Refresh token issuer does not match this authorization server"
+
         return True, payload, None
 
     # ---------------------------------------------------------------------------
@@ -845,6 +1013,9 @@ class OAuthProvider(AuthProvider):
                     "Access-Control-Allow-Headers": "Content-Type, Authorization",
                 },
             )
+
+        if self._has_unresolved_resource_with_custom_issuer():
+            return self._resource_unavailable_response()
 
         path = request.url.path
         if path == "/.well-known/oauth-authorization-server":
@@ -868,13 +1039,13 @@ class OAuthProvider(AuthProvider):
 
     def _handle_discovery_server(self, request: Request) -> JSONResponse:
         """RFC 8414 Authorization Server Metadata endpoint."""
-        base_url = self._get_base_url(request)
+        issuer = self._get_issuer(request)
         metadata = {
-            "issuer": base_url,
-            "authorization_endpoint": f"{base_url}/oauth/authorize",
-            "token_endpoint": f"{base_url}/oauth/token",
-            "registration_endpoint": f"{base_url}/oauth/register",
-            "revocation_endpoint": f"{base_url}/oauth/revoke",
+            "issuer": issuer,
+            "authorization_endpoint": f"{issuer}/oauth/authorize",
+            "token_endpoint": f"{issuer}/oauth/token",
+            "registration_endpoint": f"{issuer}/oauth/register",
+            "revocation_endpoint": f"{issuer}/oauth/revoke",
             "response_types_supported": ["code"],
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -889,10 +1060,11 @@ class OAuthProvider(AuthProvider):
 
     def _handle_discovery_resource(self, request: Request) -> JSONResponse:
         """RFC 9728 Protected Resource Metadata endpoint."""
-        base_url = self._get_base_url(request)
+        resource_url = self._get_canonical_resource(request)
+        issuer = self._get_issuer(request)
         metadata = {
-            "resource": f"{base_url}/mcp",
-            "authorization_servers": [base_url],
+            "resource": resource_url,
+            "authorization_servers": [issuer],
             "scopes_supported": [SCOPE_READ, SCOPE_WRITE],
             "bearer_methods_supported": ["header"],
         }
@@ -1118,7 +1290,7 @@ class OAuthProvider(AuthProvider):
         else:
             return self._token_error("invalid_client", "Client lacks JWKS configuration for private_key_jwt.", status_code=401)
 
-        token_endpoint_url = f"{self._get_base_url(request)}/oauth/token"
+        token_endpoint_url = f"{self._get_issuer(request)}/oauth/token"
         try:
             replay_key, exp_ts = verify_client_assertion(
                 assertion,
@@ -1234,7 +1406,7 @@ class OAuthProvider(AuthProvider):
                 status_code=400,
             )
 
-        issuer = self._get_base_url(request)
+        issuer = self._get_issuer(request)
         canonical_resource = self._get_canonical_resource(request)
 
         # Enforce registered grant_types eligibility (RFC 6749 §4.1)
@@ -1475,12 +1647,20 @@ class OAuthProvider(AuthProvider):
             )
 
         # 4. Handle user denial
+        expected_issuer = self._get_issuer(request)
+        if tx.get("issuer") != expected_issuer:
+            self._pending_authorizations.pop(tx_id, None)
+            return HTMLResponse(
+                "<h2>400 Bad Request: Issuer Mismatch</h2><p>Authorization session issuer does not match.</p>",
+                status_code=400,
+            )
+
         if action == "deny":
             self._pending_authorizations.pop(tx_id, None)
             params = {
                 "error": "access_denied",
                 "error_description": "User denied authorization",
-                "iss": tx.get("issuer") or self._get_base_url(request),
+                "iss": tx.get("issuer") or expected_issuer,
             }
             if state:
                 params["state"] = state
@@ -1517,12 +1697,13 @@ class OAuthProvider(AuthProvider):
             "offline_access": bool(tx.get("offline_access", False)),
             "effective_mode": tx["effective_mode"],
             "resource": tx.get("resource") or self._get_canonical_resource(request),
+            "issuer": tx.get("issuer") or expected_issuer,
             "expires_at": time.time() + self.auth_code_ttl_seconds,
         }
 
         params = {
             "code": code,
-            "iss": tx.get("issuer") or self._get_base_url(request),
+            "iss": tx.get("issuer") or expected_issuer,
         }
         if state:
             params["state"] = state
@@ -1537,12 +1718,14 @@ class OAuthProvider(AuthProvider):
         bound_resource: str,
         scope: str,
         effective_mode: str,
+        issuer: str,
     ) -> str:
         """Mint and track a signed HMAC-SHA256 Bearer access token (resource scopes only)."""
         jti = secrets.token_hex(16)
         exp = int(time.time()) + self.token_ttl_seconds
         token_payload = {
             "typ": "access",
+            "iss": issuer,
             "sub": client_id,
             "aud": bound_resource,
             "scope": scope,
@@ -1665,6 +1848,9 @@ class OAuthProvider(AuthProvider):
             return self._token_error("invalid_grant", "PKCE verification failed.")
 
         canonical_resource = self._get_canonical_resource(request)
+        issuer = self._get_issuer(request)
+        if not self._is_issuer_match(auth_record.get("issuer"), issuer):
+            return self._token_error("invalid_grant", "Authorization code issuer mismatch.")
         bound_resource = auth_record.get("resource") or canonical_resource
         if "resource" in body:
             raw_resource = body.get("resource")
@@ -1736,6 +1922,7 @@ class OAuthProvider(AuthProvider):
                 max_expires_at = issued_at + self.refresh_token_max_lifetime_seconds
                 refresh_payload = {
                     "typ": "refresh",
+                    "iss": issuer,
                     "sub": client_id,
                     "aud": bound_resource,
                     "scope": scope,
@@ -1751,6 +1938,7 @@ class OAuthProvider(AuthProvider):
                     "token_hash": token_hash,
                     "client_id": client_id,
                     "aud": bound_resource,
+                    "iss": issuer,
                     "scope": scope,
                     "mode": effective_mode,
                     "policy": policy,
@@ -1770,7 +1958,7 @@ class OAuthProvider(AuthProvider):
                 self._revoked_tokens = pruned_revoked
                 self._refresh_tokens = pruned_refresh
 
-        access_token = self._issue_access_token(client_id, bound_resource, scope, effective_mode)
+        access_token = self._issue_access_token(client_id, bound_resource, scope, effective_mode, issuer=issuer)
         resp_data: Dict[str, Any] = {
             "access_token": access_token,
             "token_type": "Bearer",
@@ -1787,7 +1975,8 @@ class OAuthProvider(AuthProvider):
         if not raw_refresh_token or not isinstance(raw_refresh_token, str):
             return self._token_error("invalid_request", "refresh_token is required")
 
-        is_valid, payload, _ = self._verify_refresh_token_crypto(raw_refresh_token)
+        issuer = self._get_issuer(request)
+        is_valid, payload, _ = self._verify_refresh_token_crypto(raw_refresh_token, expected_issuer=issuer)
         if not is_valid or not payload:
             return self._token_error("invalid_grant", "Refresh token is invalid or malformed.")
 
@@ -1849,6 +2038,9 @@ class OAuthProvider(AuthProvider):
 
             if normalize_resource_uri(record["aud"]) != norm_canonical:
                 return self._token_error("invalid_target", "Refresh token audience does not match this resource.")
+
+            if not self._is_refresh_issuer_match(payload.get("iss"), record.get("iss"), issuer):
+                return self._token_error("invalid_grant", "Refresh token issuer does not match this authorization server.")
 
             now = time.time()
             # Replay detection: rotated token reuse revokes the entire active family
@@ -1929,6 +2121,7 @@ class OAuthProvider(AuthProvider):
                 new_expires_at = min(now + self.refresh_token_ttl_seconds, record["max_expires_at"])
                 new_refresh_payload = {
                     "typ": "refresh",
+                    "iss": issuer,
                     "sub": bound_client_id,
                     "aud": record["aud"],
                     "scope": granted_resource_scope,
@@ -1951,6 +2144,7 @@ class OAuthProvider(AuthProvider):
                     "token_hash": new_hash,
                     "client_id": bound_client_id,
                     "aud": record["aud"],
+                    "iss": issuer,
                     "scope": granted_resource_scope,
                     "mode": granted_mode,
                     "policy": "rotating",
@@ -1984,6 +2178,7 @@ class OAuthProvider(AuthProvider):
             record["aud"],
             granted_resource_scope,
             granted_mode,
+            issuer=issuer,
         )
         return self._token_success(
             {
@@ -2017,9 +2212,10 @@ class OAuthProvider(AuthProvider):
         if token and isinstance(token, str):
             canonical_resource = self._get_canonical_resource(request)
             norm_canonical = normalize_resource_uri(canonical_resource)
+            issuer = self._get_issuer(request)
 
             # Check if it's a refresh token first
-            is_refresh, r_payload, _ = self._verify_refresh_token_crypto(token)
+            is_refresh, r_payload, _ = self._verify_refresh_token_crypto(token, expected_issuer=issuer)
             if is_refresh and r_payload and normalize_resource_uri(r_payload["aud"]) == norm_canonical:
                 r_jti = r_payload["jti"]
                 with self._locked_state():
@@ -2030,7 +2226,11 @@ class OAuthProvider(AuthProvider):
                     pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
                     pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
                     record = pruned_refresh.get(r_jti)
-                    if record is not None:
+                    if record is not None and self._is_refresh_issuer_match(
+                        r_payload.get("iss"),
+                        record.get("iss"),
+                        issuer,
+                    ):
                         exp_ts = float(record["expires_at"])
                         if not self._revoke_refresh_family_unlocked(pruned_refresh, pruned_revoked, record["family_id"]):
                             logger.warning(
@@ -2072,6 +2272,7 @@ class OAuthProvider(AuthProvider):
             is_valid, payload, _ = self._verify_token(
                 token,
                 expected_resource=canonical_resource,
+                expected_issuer=issuer,
             )
             if is_valid and payload:
                 jti = payload.get("jti")
@@ -2118,6 +2319,9 @@ class OAuthProvider(AuthProvider):
         if self.is_oauth_path(path):
             return None
 
+        if self._has_unresolved_resource_with_custom_issuer():
+            return self._resource_unavailable_response()
+
         auth_header = ""
         if hasattr(request, "headers") and request.headers is not None:
             for k, v in request.headers.items():
@@ -2125,8 +2329,8 @@ class OAuthProvider(AuthProvider):
                     auth_header = v or ""
                     break
 
-        base_url = self._get_base_url(request)
-        resource_metadata_url = f"{base_url}/.well-known/oauth-protected-resource/mcp"
+        resource_base = self._get_resource_base_url(request)
+        resource_metadata_url = f"{resource_base}/.well-known/oauth-protected-resource/mcp"
 
         if not auth_header.startswith("Bearer "):
             headers = {
@@ -2147,6 +2351,7 @@ class OAuthProvider(AuthProvider):
         is_valid, payload, err_desc = self._verify_token(
             token,
             expected_resource=self._get_canonical_resource(request),
+            expected_issuer=self._get_issuer(request),
         )
 
         if not is_valid or not payload:

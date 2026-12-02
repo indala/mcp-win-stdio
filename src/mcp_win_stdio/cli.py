@@ -2737,6 +2737,7 @@ def _save_tunnel_settings(
     public_url: Optional[str],
     ssl_certfile: Optional[str],
     ssl_keyfile: Optional[str],
+    oauth_issuer: Optional[str] = None,
 ) -> Path:
     """Persist tunnel configuration to workspace or global ~/.mcp-win-stdio/config.json."""
     from mcp_win_stdio.core.config import load_config, load_workspace_config, save_config
@@ -2759,6 +2760,10 @@ def _save_tunnel_settings(
         tcfg["public_url"] = public_url
     else:
         tcfg.pop("public_url", None)
+    if oauth_issuer:
+        tcfg["oauth_issuer"] = oauth_issuer
+    else:
+        tcfg.pop("oauth_issuer", None)
     if ssl_certfile and ssl_keyfile:
         tcfg["ssl_certfile"] = ssl_certfile
         tcfg["ssl_keyfile"] = ssl_keyfile
@@ -2777,6 +2782,7 @@ def _run_direct_cert_setup_wizard(
     public_url: Optional[str],
     ssl_certfile: Optional[str],
     ssl_keyfile: Optional[str],
+    oauth_issuer: Optional[str] = None,
 ) -> tuple[int, str, Optional[str], Optional[str], Optional[str]]:
     """
     Interactive setup for Direct IP/Domain HTTPS certificates stored in ~/.mcp-win-stdio/certs/.
@@ -2816,7 +2822,19 @@ def _run_direct_cert_setup_wizard(
     cert_choice = input("Select option [1-3]: ").strip()
 
     if cert_choice == "1":
-        cert_p, key_p = generate_direct_self_signed_cert(target_host, certs_dir=CERTS_DIR, days=90)
+        import urllib.parse
+
+        extra_sans = []
+        if oauth_issuer:
+            issuer_host = urllib.parse.urlsplit(oauth_issuer).hostname
+            if issuer_host and issuer_host != target_host:
+                extra_sans.append(issuer_host)
+        cert_p, key_p = generate_direct_self_signed_cert(
+            target_host,
+            certs_dir=CERTS_DIR,
+            days=90,
+            extra_sans=extra_sans or None,
+        )
         ssl_certfile, ssl_keyfile = str(cert_p), str(key_p)
         public_url = f"https://{target_host}:{port}"
         print(f"✅ Generated 90-day HTTPS certificate in {CERTS_DIR}")
@@ -2871,6 +2889,28 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     host = explicit_host or (cfg_host if cfg_host and not (provider == "direct" and cfg_host == "127.0.0.1") else ("0.0.0.0" if provider == "direct" else "127.0.0.1"))
     domain = getattr(args, "domain", None) or tunnel_cfg.get("domain")
     public_url_arg = getattr(args, "public_url", None) or tunnel_cfg.get("public_url")
+    no_oauth_issuer = bool(getattr(args, "no_oauth_issuer", False))
+    cli_oauth_issuer = getattr(args, "oauth_issuer", None)
+    env_oauth_issuer = os.environ.get("MWS_OAUTH_ISSUER")
+    cfg_oauth_issuer = tunnel_cfg.get("oauth_issuer")
+    if no_oauth_issuer:
+        oauth_issuer: Optional[str] = None
+    elif cli_oauth_issuer is not None:
+        oauth_issuer = cli_oauth_issuer
+    elif env_oauth_issuer is not None and env_oauth_issuer.strip():
+        oauth_issuer = env_oauth_issuer.strip()
+    elif isinstance(cfg_oauth_issuer, str) and cfg_oauth_issuer.strip():
+        oauth_issuer = cfg_oauth_issuer.strip()
+    else:
+        oauth_issuer = None
+    if oauth_issuer is not None:
+        from mcp_win_stdio.core.tunnel_auth import validate_oauth_issuer_url
+
+        try:
+            oauth_issuer = validate_oauth_issuer_url(oauth_issuer)
+        except ValueError as issuer_err:
+            print(f"❌ Tunnel configuration error: {issuer_err}", file=sys.stderr)
+            sys.exit(1)
     ssl_certfile = getattr(args, "ssl_certfile", None) or tunnel_cfg.get("ssl_certfile")
     ssl_keyfile = getattr(args, "ssl_keyfile", None) or tunnel_cfg.get("ssl_keyfile")
 
@@ -2926,11 +2966,12 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                 ans = input("Would you like to run Direct HTTPS Setup now? [Y/n]: ").strip().lower()
                 if ans in ("", "y", "yes"):
                     port, host, public_url_arg, ssl_certfile, ssl_keyfile = _run_direct_cert_setup_wizard(
-                        port, public_url_arg, ssl_certfile, ssl_keyfile
+                        port, public_url_arg, ssl_certfile, ssl_keyfile, oauth_issuer=oauth_issuer
                     )
                     saved_to = _save_tunnel_settings(
                         scope_name, workspace_path, provider, mode, auth_mode,
                         port, host, token, domain, public_url_arg, ssl_certfile, ssl_keyfile,
+                        oauth_issuer=oauth_issuer,
                     )
                     print(f"✅ Saved settings to {saved_to}")
             except (EOFError, KeyboardInterrupt):
@@ -3006,7 +3047,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                             print(f"\nℹ️  No TLS certificates found in {CERTS_DIR}.")
                             if input("Run Direct HTTPS Setup now? [Y/n]: ").strip().lower() in ("", "y", "yes"):
                                 port, host, public_url_arg, ssl_certfile, ssl_keyfile = _run_direct_cert_setup_wizard(
-                                    port, public_url_arg, ssl_certfile, ssl_keyfile
+                                    port, public_url_arg, ssl_certfile, ssl_keyfile, oauth_issuer=oauth_issuer
                                 )
                     print(f"Tunnel Type set to: {provider.upper()}")
             elif choice == "3":
@@ -3035,7 +3076,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                 token = t_in if t_in else None
             elif choice == "7" and provider == "direct":
                 port, host, public_url_arg, ssl_certfile, ssl_keyfile = _run_direct_cert_setup_wizard(
-                    port, public_url_arg, ssl_certfile, ssl_keyfile
+                    port, public_url_arg, ssl_certfile, ssl_keyfile, oauth_issuer=oauth_issuer
                 )
             elif choice == "7" and provider == "ngrok":
                 d_in = input("Enter custom ngrok domain (leave empty for auto): ").strip()
@@ -3044,6 +3085,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                 saved_to = _save_tunnel_settings(
                     scope_name, workspace_path, provider, mode, auth_mode,
                     port, host, token, domain, public_url_arg, ssl_certfile, ssl_keyfile,
+                    oauth_issuer=oauth_issuer,
                 )
                 print(f"✅ Saved tunnel configuration to {saved_to}")
             elif choice in ("q", "quit", "exit"):
@@ -3067,6 +3109,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             provider=provider,
             domain=domain,
             public_url=public_url_arg,
+            oauth_issuer=oauth_issuer,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -3106,8 +3149,9 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     print(f" • MCP Endpoint:      {mcp_endpoint}")
     print(f" • Auth Mode:         {mgr.auth_mode.upper()}")
     if mgr.auth_mode == "oauth":
+        as_base = oauth_issuer or public_url
         print(" • Authorization:     OAuth 2.0 PKCE (Host-Owner PIN Protection Active)")
-        print(f" • Discovery URL:     {public_url}/.well-known/oauth-authorization-server")
+        print(f" • Discovery URL:     {as_base}/.well-known/oauth-authorization-server")
     elif mgr.token:
         print(f" • Bearer Auth Token: {mgr.token}")
     else:
@@ -3888,6 +3932,18 @@ def main() -> None:
         "--public-url",
         default=None,
         help="Explicit public URL (e.g. https://123.45.67.89:3000) for direct mode",
+    )
+    issuer_group = sub_tunnel.add_mutually_exclusive_group()
+    issuer_group.add_argument(
+        "--oauth-issuer",
+        default=None,
+        help="Custom canonical OAuth issuer URL (https:// origin only, e.g. https://auth.example.com)",
+    )
+    issuer_group.add_argument(
+        "--no-oauth-issuer",
+        action="store_true",
+        default=False,
+        help="Disable any configured/env oauth_issuer and use the default tunnel URL as issuer",
     )
     sub_tunnel.add_argument(
         "--ssl-certfile",

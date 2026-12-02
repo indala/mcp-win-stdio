@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -43,6 +43,7 @@ from mcp_win_stdio.core.tunnel_auth import (
     AuthProvider,
     BearerAuthProvider,
     create_auth_provider,
+    validate_oauth_issuer_url,
 )
 from mcp_win_stdio.server.catalog import get_server_catalog
 from mcp_win_stdio.server.discovery import discover_available_servers
@@ -83,6 +84,7 @@ def generate_direct_self_signed_cert(
     host_or_ip: str,
     certs_dir: Optional[Path] = None,
     days: int = 90,
+    extra_sans: Optional[Sequence[str]] = None,
 ) -> Tuple[Path, Path]:
     """
     Generate a 90-day self-signed TLS certificate + key in ~/.mcp-win-stdio/certs/
@@ -91,20 +93,30 @@ def generate_direct_self_signed_cert(
     import ipaddress
 
     target = (host_or_ip or "127.0.0.1").strip()
+    san_targets: List[str] = [target]
+    for extra in extra_sans or ():
+        if isinstance(extra, str) and extra.strip():
+            san_targets.append(extra.strip())
+    san_targets = list(dict.fromkeys(san_targets))
+
     base = certs_dir or CERTS_DIR
     base.mkdir(parents=True, exist_ok=True)
     cert_path = base / "direct_cert.pem"
     key_path = base / "direct_key.pem"
 
-    is_ip = False
-    try:
-        ip_obj = ipaddress.ip_address(target)
-        is_ip = True
-    except ValueError:
-        ip_obj = None
+    parsed_sans: List[Tuple[str, Any]] = []
+    for san_target in san_targets:
+        try:
+            ip_obj = ipaddress.ip_address(san_target)
+            parsed_sans.append(("ip", ip_obj))
+        except ValueError:
+            parsed_sans.append(("dns", san_target))
 
     if shutil.which("openssl"):
-        san = f"IP:{target}" if is_ip else f"DNS:{target}"
+        openssl_sans = [
+            f"IP:{val}" if kind == "ip" else f"DNS:{val}"
+            for kind, val in parsed_sans
+        ]
         cmd = [
             "openssl", "req", "-x509",
             "-newkey", "rsa:2048",
@@ -113,7 +125,7 @@ def generate_direct_self_signed_cert(
             "-days", str(days),
             "-nodes",
             "-subj", f"/CN={target}",
-            "-addext", f"subjectAltName={san}",
+            "-addext", f"subjectAltName={','.join(openssl_sans)}",
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
         if res.returncode == 0 and cert_path.is_file() and key_path.is_file():
@@ -129,7 +141,10 @@ def generate_direct_self_signed_cert(
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, target)])
-    san_entry = x509.IPAddress(ip_obj) if is_ip and ip_obj is not None else x509.DNSName(target)
+    san_entries = [
+        x509.IPAddress(val) if kind == "ip" else x509.DNSName(val)
+        for kind, val in parsed_sans
+    ]
     now = datetime.now(timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -139,7 +154,7 @@ def generate_direct_self_signed_cert(
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
         .not_valid_after(now + timedelta(days=days))
-        .add_extension(x509.SubjectAlternativeName([san_entry]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
         .sign(key, hashes.SHA256())
     )
     key_path.write_bytes(
@@ -309,6 +324,7 @@ class MwsTunnelManager:
         public_url: Optional[str] = None,
         ssl_certfile: Optional[str] = None,
         ssl_keyfile: Optional[str] = None,
+        oauth_issuer: Optional[str] = None,
     ):
         self.port = port
         self.mode = mode.lower().strip()
@@ -319,6 +335,9 @@ class MwsTunnelManager:
         self.provider = (provider or "cloudflare").lower().strip()
         self.domain = domain.strip() if isinstance(domain, str) and domain.strip() else None
         self.configured_public_url = public_url.rstrip("/") if isinstance(public_url, str) and public_url.strip() else None
+        self.oauth_issuer: Optional[str] = (
+            validate_oauth_issuer_url(oauth_issuer) if oauth_issuer is not None else None
+        )
         self.ssl_certfile = ssl_certfile.strip() if isinstance(ssl_certfile, str) and ssl_certfile.strip() else None
         self.ssl_keyfile = ssl_keyfile.strip() if isinstance(ssl_keyfile, str) and ssl_keyfile.strip() else None
         if bool(self.ssl_certfile) != bool(self.ssl_keyfile):
@@ -336,6 +355,8 @@ class MwsTunnelManager:
             token=token,
             permission_mode=self.mode,
             allow_sensitive_reads=self.allow_sensitive_reads,
+            public_url=self.configured_public_url,
+            oauth_issuer=self.oauth_issuer,
         )
 
         # Enforce read_only if auth provider requires it (e.g. unauthenticated 'none' mode)
@@ -620,6 +641,12 @@ class MwsTunnelManager:
                     allowed_hosts.extend([parsed.hostname, f"{parsed.hostname}:*"])
                 if parsed.netloc and parsed.netloc not in allowed_hosts:
                     allowed_hosts.append(parsed.netloc)
+            if self.oauth_issuer:
+                issuer_parsed = urlsplit(self.oauth_issuer)
+                if issuer_parsed.hostname:
+                    allowed_hosts.extend([issuer_parsed.hostname, f"{issuer_parsed.hostname}:*"])
+                if issuer_parsed.netloc and issuer_parsed.netloc not in allowed_hosts:
+                    allowed_hosts.append(issuer_parsed.netloc)
             if self.host and self.host not in ("0.0.0.0", "::", ""):
                 allowed_hosts.extend([self.host, f"{self.host}:*"])
             else:

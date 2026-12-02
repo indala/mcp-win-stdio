@@ -1409,3 +1409,133 @@ def test_security_reject_multiple_auth_methods_for_private_key_jwt(tmp_path):
     )
     assert r_dcr_ok.status_code == 200
     assert "access_token" in r_dcr_ok.json()
+
+
+def test_phase6_cimd_private_key_jwt_aud_uses_custom_issuer(tmp_path):
+    """Phase 6: private_key_jwt aud must match oauth_issuer/oauth/token, not public_url/oauth/token."""
+    import base64 as _b64
+    import hashlib
+    import json as _json
+    import time as _time
+    import urllib.parse
+
+    import jwt as _jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth.oauth import OAuthProvider
+    from mcp_win_stdio.server.server import mcp
+
+    ec_priv = ec.generate_private_key(ec.SECP256R1())
+    ec_pub_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_pub_jwk.update({"kid": "k-p6", "use": "sig", "alg": "ES256", "key_ops": ["verify"]})
+
+    cid = "https://chatgpt.com/oauth/p6-jwt-client.json"
+    cb = "https://chatgpt.com/connector_platform_oauth_redirect"
+
+    class _JWTCIMDTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                json={
+                    "client_id": cid,
+                    "client_name": "ChatGPT P6 JWT",
+                    "redirect_uris": [cb],
+                    "token_endpoint_auth_method": "private_key_jwt",
+                    "jwks": {"keys": [ec_pub_jwk]},
+                },
+            )
+
+    public_url = "https://mcp.example.com"
+    oauth_issuer = "https://auth.example.com"
+    prov = OAuthProvider(
+        permission_mode="read_write",
+        public_url=public_url,
+        oauth_issuer=oauth_issuer,
+        state_path=tmp_path / "oauth_p6_cimd.json",
+        cimd_resolver=CIMDResolver(
+            redirect_uri_validator=is_valid_redirect_uri,
+            transport=_JWTCIMDTransport(),
+        ),
+    )
+    app = mcp.streamable_http_app()
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=prov, permission_mode="read_write")
+    client = TestClient(app)
+
+    verifier = "v_" + ("p" * 48)
+    challenge = _b64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+    def _get_code() -> str:
+        assert (
+            client.get(
+                "/oauth/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": cid,
+                    "redirect_uri": cb,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": f"{public_url}/mcp",
+                },
+            ).status_code
+            == 200
+        )
+        tx = prov._pending_authorizations[next(iter(prov._pending_authorizations))]
+        resp = client.post(
+            "/oauth/approve",
+            data={"tx_id": tx["tx_id"], "csrf_token": tx["csrf_token"], "operator_pin": tx["pin"], "action": "approve"},
+            follow_redirects=False,
+        )
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(resp.headers["location"]).query)["code"][0]
+
+    def _assertion(aud_url: str, jti: str) -> str:
+        now = _time.time()
+        return _jwt.encode(
+            {"iss": cid, "sub": cid, "aud": aud_url, "iat": now, "exp": now + 60, "jti": jti},
+            ec_priv,
+            algorithm="ES256",
+            headers={"kid": "k-p6"},
+        )
+
+    # Wrong aud (resource URL instead of issuer URL) must be rejected
+    c1 = _get_code()
+    r_bad = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": c1,
+            "redirect_uri": cb,
+            "client_id": cid,
+            "code_verifier": verifier,
+            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            "client_assertion": _assertion(f"{public_url}/oauth/token", "p6_bad_aud"),
+        },
+    )
+    assert r_bad.status_code == 401
+    assert r_bad.json()["error"] == "invalid_client"
+
+    # Correct aud (oauth_issuer/oauth/token) succeeds
+    c2 = _get_code()
+    r_ok = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": c2,
+            "redirect_uri": cb,
+            "client_id": cid,
+            "code_verifier": verifier,
+            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            "client_assertion": _assertion(f"{oauth_issuer}/oauth/token", "p6_ok_aud"),
+        },
+    )
+    assert r_ok.status_code == 200
+    ok_acc, claims, _ = prov._verify_token(
+        r_ok.json()["access_token"],
+        expected_resource=f"{public_url}/mcp",
+        expected_issuer=oauth_issuer,
+    )
+    assert ok_acc is True
+    assert claims["iss"] == oauth_issuer
+    assert claims["aud"] == f"{public_url}/mcp"

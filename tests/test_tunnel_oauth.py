@@ -2729,3 +2729,380 @@ def test_phase4_rejects_offline_access_without_resource_scope(tmp_path):
         )
         assert ok_resp.status_code == 200
         assert len(prov._pending_authorizations) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 6 Stage 1: Custom OAuth Issuer Domain Support
+# ---------------------------------------------------------------------------
+
+
+def test_phase6_validate_oauth_issuer_url():
+    """Phase 6: validate_oauth_issuer_url enforces https origin-only URLs and strict host syntax."""
+    from mcp_win_stdio.core.tunnel_auth import validate_oauth_issuer_url
+
+    assert validate_oauth_issuer_url("https://auth.example.com") == "https://auth.example.com"
+    assert validate_oauth_issuer_url("HTTPS://Auth.Example.COM:8443") == "https://auth.example.com:8443"
+    assert validate_oauth_issuer_url("https://a-b.xn--example-90a.com") == "https://a-b.xn--example-90a.com"
+    assert validate_oauth_issuer_url("https://127.0.0.1:8443") == "https://127.0.0.1:8443"
+    assert validate_oauth_issuer_url("https://192.0.2.10") == "https://192.0.2.10"
+    assert validate_oauth_issuer_url("https://[::1]:8443") == "https://[::1]:8443"
+    assert validate_oauth_issuer_url("https://[2001:DB8::1]") == "https://[2001:db8::1]"
+
+    invalid_inputs = [
+        "",
+        "http://auth.example.com",
+        "https://auth.example.com/",
+        "https://auth.example.com/oauth",
+        "https://auth.example.com?foo=bar",
+        "https://auth.example.com#frag",
+        "https://user:pass@auth.example.com",
+        "https://auth.example.com ",
+        " https://auth.example.com",
+        "https://auth.example.com\n",
+        "https://auth.example.com:",
+        "https://auth.example.com:99999",
+        "https://bad_host",
+        "https://a..b",
+        "https://-bad.example.com",
+        "https://bad-.example.com",
+        "https://.example.com",
+        "https://example.com.",
+        "https://auth%2eexample.com",
+        "https://%61uth.example.com",
+        "https://[::1%25eth0]",
+        "https://999.999.999.999",
+        "https://1.2.3",
+        "https://[::1",
+        "https://auth!.example.com",
+        f"https://{'a' * 64}.example.com",
+    ]
+    for bad in invalid_inputs:
+        with pytest.raises(ValueError):
+            validate_oauth_issuer_url(bad)
+
+
+def test_phase6_custom_issuer_discovery_and_www_authenticate(tmp_path):
+    """
+    Phase 6:
+    - AS metadata uses oauth_issuer (ignoring Host / X-Forwarded-Proto).
+    - Protected resource metadata keeps public_url/mcp and points authorization_servers to oauth_issuer.
+    - Unauthenticated /mcp 401 WWW-Authenticate points resource_metadata to public_url.
+    """
+    state_file = tmp_path / "oauth_p6_disc.json"
+    prov = create_auth_provider(
+        "oauth",
+        permission_mode="read_only",
+        public_url="https://mcp.example.com",
+        oauth_issuer="https://AUTH.Example.com",
+        state_path=state_file,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        as_resp = client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "spoofed.evil.com", "X-Forwarded-Proto": "http"},
+        )
+        assert as_resp.status_code == 200
+        as_meta = as_resp.json()
+        assert as_meta["issuer"] == "https://auth.example.com"
+        assert as_meta["authorization_endpoint"] == "https://auth.example.com/oauth/authorize"
+        assert as_meta["token_endpoint"] == "https://auth.example.com/oauth/token"
+        assert as_meta["registration_endpoint"] == "https://auth.example.com/oauth/register"
+        assert as_meta["revocation_endpoint"] == "https://auth.example.com/oauth/revoke"
+
+        for prm_path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            prm_resp = client.get(prm_path, headers={"Host": "spoofed.evil.com"})
+            assert prm_resp.status_code == 200
+            prm = prm_resp.json()
+            assert prm["resource"] == "https://mcp.example.com/mcp"
+            assert prm["authorization_servers"] == ["https://auth.example.com"]
+
+        unauth = client.post(
+            "/mcp",
+            headers={"Host": "spoofed.evil.com"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert unauth.status_code == 401
+        assert 'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"' in unauth.headers["www-authenticate"]
+
+
+def test_phase6_custom_issuer_fail_closed_503_when_public_url_unresolved(tmp_path):
+    """
+    Phase 6 Amendment 4:
+    - When oauth_issuer is configured and public_url is unresolved, all OAuth endpoints
+      and /mcp (even unauthenticated) fail closed with 503 Service Unavailable.
+    - Never infers resource from Host / X-Forwarded-Proto.
+    - Once set_public_url() is called, normal 401/200 behavior resumes.
+    """
+    state_file = tmp_path / "oauth_p6_503.json"
+    prov = OAuthProvider(
+        permission_mode="read_only",
+        public_url=None,
+        oauth_issuer="https://auth.example.com",
+        state_path=state_file,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        for method, path in [
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("GET", "/.well-known/oauth-protected-resource"),
+            ("GET", "/.well-known/oauth-protected-resource/mcp"),
+            ("POST", "/oauth/register"),
+            ("GET", "/oauth/authorize"),
+            ("POST", "/oauth/approve"),
+            ("POST", "/oauth/token"),
+            ("POST", "/oauth/revoke"),
+        ]:
+            resp = client.request(method, path, headers={"Host": "attacker.example.com"})
+            assert resp.status_code == 503, f"Expected 503 for {method} {path}, got {resp.status_code}"
+            assert resp.json()["error"] == "temporarily_unavailable"
+
+        mcp_unauth = client.post(
+            "/mcp",
+            headers={"Host": "attacker.example.com"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_unauth.status_code == 503
+        assert "www-authenticate" not in {k.lower() for k in mcp_unauth.headers}
+
+        prov.set_public_url("https://mcp.example.com")
+        mcp_after = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_after.status_code == 401
+        assert 'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"' in mcp_after.headers["www-authenticate"]
+        assert client.get("/.well-known/oauth-authorization-server").status_code == 200
+
+
+def test_phase6_custom_issuer_full_flow_refresh_and_cross_issuer_isolation(tmp_path):
+    """
+    Phase 6:
+    - Full PKCE + refresh flow binds iss=oauth_issuer and aud=public_url/mcp.
+    - Cross-issuer access, refresh, and revoke requests fail closed without mutating
+      revocation state or triggering refresh-family revocation.
+    - /oauth/revoke always returns 200 {"status": "revoked"} (RFC 7009).
+    - Persisted refresh_tokens[jti].iss mismatch prevents refresh and revoke.
+    """
+    state_file = tmp_path / "oauth_p6_iso.json"
+    resource_url = "https://mcp.example.com"
+    issuer_a = "https://auth.example.com"
+    issuer_b = "https://other-auth.example.com"
+
+    prov_a = OAuthProvider(
+        permission_mode="read_write",
+        public_url=resource_url,
+        oauth_issuer=issuer_a,
+        state_path=state_file,
+    )
+    app_a = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_a, permission_mode="read_write")
+
+    with TestClient(app_a) as client_a:
+        cid = client_a.post(
+            "/oauth/register",
+            json={
+                "client_name": "P6 Client",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+
+        tok_resp = _phase4_complete_auth_code_flow(
+            client_a,
+            prov_a,
+            cid,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_READ} offline_access",
+            resource=f"{resource_url}/mcp",
+        )
+        assert tok_resp.status_code == 200
+        tokens = tok_resp.json()
+        acc1 = tokens["access_token"]
+        rt1 = tokens["refresh_token"]
+
+        ok_a, acc_claims, _ = prov_a._verify_token(
+            acc1,
+            expected_resource=f"{resource_url}/mcp",
+            expected_issuer=issuer_a,
+        )
+        assert ok_a is True
+        assert acc_claims["iss"] == issuer_a
+        assert acc_claims["aud"] == f"{resource_url}/mcp"
+
+        r_jti_1 = prov_a._verify_refresh_token_crypto(rt1, expected_issuer=issuer_a)[1]["jti"]
+        assert prov_a._refresh_tokens[r_jti_1]["iss"] == issuer_a
+
+        # Second provider sharing the same signing key/state file but configured with issuer_b
+        prov_b = OAuthProvider(
+            permission_mode="read_write",
+            public_url=resource_url,
+            oauth_issuer=issuer_b,
+            state_path=state_file,
+        )
+        app_b = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_b, permission_mode="read_write")
+
+        with TestClient(app_b) as client_b:
+            # 1. Cross-issuer access token rejected on /mcp
+            mcp_b = client_b.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {acc1}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+            assert mcp_b.status_code == 401
+
+            # 2. Cross-issuer revoke returns 200 {"status": "revoked"} WITHOUT revoking anything
+            rev_b_acc = client_b.post("/oauth/revoke", data={"token": acc1})
+            assert rev_b_acc.status_code == 200
+            assert rev_b_acc.json() == {"status": "revoked"}
+
+            rev_b_rt = client_b.post("/oauth/revoke", data={"token": rt1})
+            assert rev_b_rt.status_code == 200
+            assert rev_b_rt.json() == {"status": "revoked"}
+
+            # 3. Cross-issuer refresh rejected without revoking family
+            ref_b = client_b.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid},
+            )
+            assert ref_b.status_code == 400
+            assert ref_b.json()["error"] == "invalid_grant"
+
+            # Original tokens still work on issuer_a
+            assert prov_a._verify_token(acc1, expected_resource=f"{resource_url}/mcp", expected_issuer=issuer_a)[0] is True
+            ref_a = client_a.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid},
+            )
+            assert ref_a.status_code == 200
+            rt2 = ref_a.json()["refresh_token"]
+            acc2 = ref_a.json()["access_token"]
+            assert rt2 != rt1
+
+            # Cross-issuer replay of rotated rt1 on issuer_b must NOT revoke active rt2 family on issuer_a
+            replay_b = client_b.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid},
+            )
+            assert replay_b.status_code == 400
+            assert replay_b.json()["error"] == "invalid_grant"
+
+        # rt2 is still active and refreshes cleanly on issuer_a
+        ref_a2 = client_a.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": cid},
+        )
+        assert ref_a2.status_code == 200
+        rt3 = ref_a2.json()["refresh_token"]
+
+        # Persisted refresh_tokens[jti].iss mismatch prevents both refresh and revoke
+        from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+        r_jti_3 = prov_a._verify_refresh_token_crypto(rt3, expected_issuer=issuer_a)[1]["jti"]
+        with prov_a._locked_state():
+            k, c, rev, rf = prov_a._read_and_validate_state_unlocked()
+            rf[r_jti_3]["iss"] = issuer_b
+            write_secure_json_file(state_file, prov_a._build_state_payload(k, c, rev, rf))
+
+        assert client_a.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt3, "client_id": cid},
+        ).json()["error"] == "invalid_grant"
+        rev_mismatch = client_a.post("/oauth/revoke", data={"token": rt3})
+        assert rev_mismatch.status_code == 200
+        assert rev_mismatch.json() == {"status": "revoked"}
+        assert r_jti_3 not in json.loads(state_file.read_text(encoding="utf-8"))["revoked_tokens"]
+
+        # Valid same-issuer revocation returns {"status": "revoked"} and revokes acc2
+        rev_ok = client_a.post("/oauth/revoke", data={"token": acc2})
+        assert rev_ok.status_code == 200
+        assert rev_ok.json() == {"status": "revoked"}
+        assert prov_a._verify_token(acc2, expected_resource=f"{resource_url}/mcp", expected_issuer=issuer_a)[0] is False
+
+
+def test_phase6_legacy_tokens_without_iss_backward_compatibility(tmp_path):
+    """
+    Phase 6 Acceptance Criterion 4:
+    - Tokens/records missing `iss` remain valid in default single-domain mode (oauth_issuer=None).
+    - Tokens/records missing `iss` are rejected when custom oauth_issuer is configured.
+    """
+    from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+    state_file = tmp_path / "oauth_p6_legacy.json"
+    public_url = "https://mcp.example.com"
+    prov_single = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app_single = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_single, permission_mode="read_only")
+
+    legacy_acc = prov_single._mint_token({
+        "typ": "access",
+        "sub": "mws-default-client",
+        "aud": f"{public_url}/mcp",
+        "scope": SCOPE_READ,
+        "mode": "read_only",
+        "exp": int(time.time()) + 300,
+        "jti": "legacy_acc_jti",
+    })
+    legacy_rt_jti = "legacy_rt_jti"
+    legacy_rt = prov_single._mint_token({
+        "typ": "refresh",
+        "sub": "mws-default-client",
+        "aud": f"{public_url}/mcp",
+        "scope": SCOPE_READ,
+        "mode": "read_only",
+        "family_id": "legacy_fam",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 3600,
+        "jti": legacy_rt_jti,
+    })
+    with prov_single._locked_state():
+        k, c, rev, rf = prov_single._read_and_validate_state_unlocked()
+        rf[legacy_rt_jti] = {
+            "token_hash": hashlib.sha256(legacy_rt.encode("utf-8")).hexdigest(),
+            "client_id": "mws-default-client",
+            "aud": f"{public_url}/mcp",
+            "scope": SCOPE_READ,
+            "mode": "read_only",
+            "policy": "rotating",
+            "family_id": "legacy_fam",
+            "issued_at": time.time(),
+            "expires_at": time.time() + 3600,
+            "max_expires_at": time.time() + 7200,
+            "last_used_at": None,
+            "status": "active",
+            "replaced_by": None,
+        }
+        write_secure_json_file(state_file, prov_single._build_state_payload(k, c, rev, rf))
+
+    # Rejected under custom oauth_issuer
+    prov_custom = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        oauth_issuer="https://auth.example.com",
+        state_path=state_file,
+    )
+    app_custom = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_custom, permission_mode="read_only")
+    with TestClient(app_custom) as c_custom:
+        assert c_custom.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {legacy_acc}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        ).status_code == 401
+        assert c_custom.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": legacy_rt, "client_id": "mws-default-client"},
+        ).json()["error"] == "invalid_grant"
+
+    # Accepted in default single-domain mode
+    with TestClient(app_single) as c_single:
+        assert c_single.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {legacy_acc}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        ).status_code != 401
+        ref = c_single.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": legacy_rt, "client_id": "mws-default-client"},
+        )
+        assert ref.status_code == 200
+        assert "access_token" in ref.json()

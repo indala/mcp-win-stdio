@@ -50,6 +50,7 @@ DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
         "host": "127.0.0.1",
         "domain": None,                # optional custom domain for ngrok (--domain)
         "public_url": None,            # optional explicit public URL for direct mode
+        "oauth_issuer": None,          # optional custom OAuth issuer URL (e.g. https://auth.example.com)
         "ssl_certfile": None,          # optional TLS cert file for direct HTTPS mode
         "ssl_keyfile": None,           # optional TLS key file for direct HTTPS mode
     },
