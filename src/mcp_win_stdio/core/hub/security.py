@@ -487,20 +487,35 @@ def secure_file(path: Union[str, Path]) -> None:
         verify_security_descriptor(path_obj, is_directory=False)
 
 
+def _is_windows_junction(path_obj: Path) -> bool:
+    """Return True if path_obj is a Windows NTFS junction (supports Python 3.10+ and 3.12+)."""
+    if hasattr(path_obj, "is_junction"):
+        return path_obj.is_junction()
+    if sys.platform != "win32":
+        return False
+    try:
+        st = os.lstat(path_obj)
+    except (OSError, ValueError):
+        return False
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    mount_point_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    if reparse_tag == mount_point_tag:
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool((file_attrs & reparse_attr) and not stat.S_ISLNK(st.st_mode))
+
+
 def _is_symlink_or_junction(path_obj: Path) -> bool:
     """Return True if path_obj is a symlink or (on Windows) an NTFS junction."""
-    if path_obj.is_symlink():
-        return True
-    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
-        return True
-    return False
+    return bool(path_obj.is_symlink() or _is_windows_junction(path_obj))
 
 
 def _reject_symlink_or_junction(path_obj: Path, label: str) -> None:
     """Raise WindowsSecurityError if path_obj is a symlink or NTFS junction."""
     if path_obj.is_symlink():
         raise WindowsSecurityError(f"{label} '{path_obj}' is a symlink; rejected")
-    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
+    if _is_windows_junction(path_obj):
         raise WindowsSecurityError(f"{label} '{path_obj}' is a junction; rejected")
 
 

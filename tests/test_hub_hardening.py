@@ -948,6 +948,28 @@ def test_write_secure_json_file_and_lock_reject_junctions(temp_sec_dir):
             pass
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions are Windows-specific")
+def test_junction_detection_without_path_is_junction(temp_sec_dir, monkeypatch):
+    """Regression: NTFS junctions are detected on Python <3.12 where Path.is_junction is absent."""
+    import subprocess
+
+    from mcp_win_stdio.core.hub.security import _is_symlink_or_junction
+
+    real_target = temp_sec_dir / "real_target_py310"
+    real_target.mkdir()
+    junction_dir = temp_sec_dir / "junction_dir_py310"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(junction_dir), str(real_target)], check=True, capture_output=True)
+
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    assert not hasattr(junction_dir, "is_junction")
+    assert _is_symlink_or_junction(junction_dir) is True
+    assert _is_symlink_or_junction(real_target) is False
+
+    with pytest.raises(WindowsSecurityError, match="junction"):
+        write_secure_json_file(junction_dir / "meta.json", {"pid": 123})
+    assert not (real_target / "meta.json").exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native CreateFileW lock behavior")
 def test_windows_lock_file_native_open_prevents_delete_and_rejects_non_regular(temp_sec_dir):
     """

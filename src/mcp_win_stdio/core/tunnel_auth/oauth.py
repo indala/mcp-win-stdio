@@ -26,6 +26,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from mcp_win_stdio.core.config import TUNNEL_OAUTH_STATE_FILE
 from mcp_win_stdio.core.hub.security import (
     WindowsSecurityError,
+    _is_symlink_or_junction,
     interprocess_file_lock,
     read_secure_text_file,
     secure_directory,
@@ -51,15 +52,6 @@ SUPPORTED_RESPONSE_TYPES = {"code"}
 SUPPORTED_TOKEN_AUTH_METHODS = {"none"}
 SUPPORTED_REFRESH_POLICIES = {"rotating", "sliding"}
 REFRESH_TOKEN_STATUSES = {"active", "rotated", "revoked"}
-
-
-def _is_symlink_or_junction(path_obj: Path) -> bool:
-    """Return True if path_obj is a symlink or (on Windows) an NTFS junction."""
-    if path_obj.is_symlink():
-        return True
-    if hasattr(path_obj, "is_junction") and path_obj.is_junction():
-        return True
-    return False
 
 
 def _has_symlink_or_junction_ancestor(path_obj: Path) -> bool:
