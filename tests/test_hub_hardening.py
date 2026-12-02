@@ -960,7 +960,9 @@ def test_junction_detection_without_path_is_junction(temp_sec_dir, monkeypatch):
     junction_dir = temp_sec_dir / "junction_dir_py310"
     subprocess.run(["cmd", "/c", "mklink", "/J", str(junction_dir), str(real_target)], check=True, capture_output=True)
 
-    monkeypatch.delattr(Path, "is_junction", raising=False)
+    for cls in type(junction_dir).__mro__:
+        if "is_junction" in cls.__dict__:
+            monkeypatch.delattr(cls, "is_junction", raising=False)
     assert not hasattr(junction_dir, "is_junction")
     assert _is_symlink_or_junction(junction_dir) is True
     assert _is_symlink_or_junction(real_target) is False
