@@ -36,6 +36,17 @@ from mcp_win_stdio.core.hub.security import (
 )
 
 from .base import AuthProvider
+from .cimd import (
+    ALLOWED_ASSERTION_ALGS,
+    CLIENT_ASSERTION_TYPE_JWT_BEARER,
+    CIMDError,
+    CIMDResolver,
+    is_cimd_client_id,
+    resolve_client_auth_methods,
+    validate_https_url,
+    validate_jwks_payload,
+    verify_client_assertion,
+)
 
 logger = logging.getLogger("mcp_win_stdio.tunnel.oauth")
 
@@ -49,7 +60,7 @@ VALID_SCOPES = RESOURCE_SCOPES | {SCOPE_OFFLINE_ACCESS}
 OAUTH_STATE_SCHEMA_VERSION = 1
 SUPPORTED_GRANT_TYPES = {"authorization_code", "refresh_token"}
 SUPPORTED_RESPONSE_TYPES = {"code"}
-SUPPORTED_TOKEN_AUTH_METHODS = {"none"}
+SUPPORTED_TOKEN_AUTH_METHODS = {"none", "private_key_jwt"}
 SUPPORTED_REFRESH_POLICIES = {"rotating", "sliding"}
 REFRESH_TOKEN_STATUSES = {"active", "rotated", "revoked"}
 
@@ -211,6 +222,8 @@ class OAuthProvider(AuthProvider):
         max_registered_clients: int = 200,
         max_revoked_tokens: int = 1000,
         max_refresh_tokens: int = 500,
+        max_client_assertion_jtis: int = 1000,
+        cimd_resolver: Optional[CIMDResolver] = None,
         **kwargs: Any,
     ):
         super().__init__(auth_mode="oauth")
@@ -242,6 +255,11 @@ class OAuthProvider(AuthProvider):
         self.max_registered_clients = max(1, int(max_registered_clients))
         self.max_revoked_tokens = max(1, int(max_revoked_tokens))
         self.max_refresh_tokens = max(1, int(max_refresh_tokens))
+        self.max_client_assertion_jtis = max(1, int(max_client_assertion_jtis))
+        self._cimd_resolver = cimd_resolver or CIMDResolver(
+            redirect_uri_validator=is_valid_redirect_uri,
+            jwks_validator=validate_jwks_payload,
+        )
 
         self._state_path = self._resolve_state_path(state_path)
         self._lock_path = self._state_path.parent / f"{self._state_path.name}.lock"
@@ -252,11 +270,12 @@ class OAuthProvider(AuthProvider):
         self._auth_codes: Dict[str, Dict[str, Any]] = {}
         self._active_tokens: Dict[str, Dict[str, Any]] = {}
 
-        # Persistent state (signing key, dynamic clients, unexpired revocations, refresh tokens)
+        # Persistent state (signing key, dynamic clients, unexpired revocations, refresh tokens, assertion jtis)
         self._signing_key: bytes = b""
         self._clients: Dict[str, Dict[str, Any]] = {}
         self._revoked_tokens: Dict[str, float] = {}
         self._refresh_tokens: Dict[str, Dict[str, Any]] = {}
+        self._used_assertion_jtis: Dict[str, float] = {}
         self._init_or_load_state()
 
     @staticmethod
@@ -337,7 +356,6 @@ class OAuthProvider(AuthProvider):
 
         grant_types = record.get("grant_types", ["authorization_code"])
         response_types = record.get("response_types", ["code"])
-        auth_method = record.get("token_endpoint_auth_method", "none")
         created_at = record.get("created_at", 0.0)
 
         if (
@@ -352,20 +370,51 @@ class OAuthProvider(AuthProvider):
             or not all(isinstance(r, str) and r in SUPPORTED_RESPONSE_TYPES for r in response_types)
         ):
             return None
-        if not isinstance(auth_method, str) or auth_method not in SUPPORTED_TOKEN_AUTH_METHODS:
+        try:
+            effective_auth, auth_methods = resolve_client_auth_methods(record)
+        except CIMDError:
             return None
+
+        has_jwks = "jwks" in record and record["jwks"] is not None
+        has_jwks_uri = "jwks_uri" in record and record["jwks_uri"] is not None
+        if has_jwks and has_jwks_uri:
+            return None
+        validated_jwks_uri: Optional[str] = None
+        validated_jwks: Optional[Dict[str, Any]] = None
+        if has_jwks_uri:
+            if not isinstance(record["jwks_uri"], str):
+                return None
+            try:
+                validate_https_url(record["jwks_uri"], require_non_root_path=False, allow_query=False)
+                validated_jwks_uri = record["jwks_uri"]
+            except CIMDError:
+                return None
+        if has_jwks:
+            try:
+                validated_jwks = validate_jwks_payload(record["jwks"])
+            except CIMDError:
+                return None
+        if effective_auth == "private_key_jwt" and not (validated_jwks_uri or validated_jwks):
+            return None
+
         if isinstance(created_at, bool) or not isinstance(created_at, (int, float)) or not math.isfinite(created_at):
             return None
 
-        return {
+        validated_rec: Dict[str, Any] = {
             "client_id": cid,
             "client_name": client_name.strip(),
             "redirect_uris": validated_uris,
             "grant_types": list(grant_types),
             "response_types": list(response_types),
-            "token_endpoint_auth_method": auth_method,
+            "token_endpoint_auth_method": effective_auth,
+            "token_endpoint_auth_methods_supported": auth_methods,
             "created_at": float(created_at),
         }
+        if validated_jwks_uri is not None:
+            validated_rec["jwks_uri"] = validated_jwks_uri
+        if validated_jwks is not None:
+            validated_rec["jwks"] = validated_jwks
+        return validated_rec
 
     @staticmethod
     def _validate_refresh_token_record(jti: Any, record: Any) -> Dict[str, Any]:
@@ -506,6 +555,22 @@ class OAuthProvider(AuthProvider):
         for r_jti, r_record in raw_refresh.items():
             refresh_tokens[r_jti] = self._validate_refresh_token_record(r_jti, r_record)
 
+        raw_jtis = data.get("used_client_assertion_jtis", {})
+        if not isinstance(raw_jtis, dict):
+            raise OAuthStateError("Persisted used_client_assertion_jtis must be a JSON object.")
+        used_jtis: Dict[str, float] = {}
+        for rk, exp_val in raw_jtis.items():
+            if (
+                not isinstance(rk, str)
+                or not rk
+                or isinstance(exp_val, bool)
+                or not isinstance(exp_val, (int, float))
+                or not math.isfinite(exp_val)
+            ):
+                raise OAuthStateError("Persisted used_client_assertion_jtis contains malformed entries.")
+            used_jtis[rk] = float(exp_val)
+        self._used_assertion_jtis = used_jtis
+
         return signing_key, valid_clients, revoked_tokens, refresh_tokens
 
     def _build_state_payload(
@@ -514,18 +579,23 @@ class OAuthProvider(AuthProvider):
         clients: Dict[str, Dict[str, Any]],
         revoked_tokens: Dict[str, float],
         refresh_tokens: Optional[Dict[str, Dict[str, Any]]] = None,
+        used_assertion_jtis: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Build serializable schema_version=1 OAuth state payload."""
         key_b64 = base64.urlsafe_b64encode(signing_key).decode("ascii").rstrip("=")
         persisted_clients = {
             cid: rec for cid, rec in clients.items() if cid != "mws-default-client"
         }
+        now = time.time()
+        raw_jtis = used_assertion_jtis if used_assertion_jtis is not None else self._used_assertion_jtis
+        pruned_jtis = {k: exp_ts for k, exp_ts in raw_jtis.items() if now <= exp_ts}
         return {
             "schema_version": OAUTH_STATE_SCHEMA_VERSION,
             "signing_key_b64": key_b64,
             "clients": persisted_clients,
             "revoked_tokens": revoked_tokens,
             "refresh_tokens": refresh_tokens if refresh_tokens is not None else {},
+            "used_client_assertion_jtis": pruned_jtis,
         }
 
     @staticmethod
@@ -787,7 +857,7 @@ class OAuthProvider(AuthProvider):
         elif path == "/oauth/register":
             return await self._handle_register(request)
         elif path == "/oauth/authorize":
-            return self._handle_authorize(request)
+            return await self._handle_authorize(request)
         elif path == "/oauth/approve":
             return await self._handle_approve(request)
         elif path == "/oauth/token":
@@ -809,7 +879,9 @@ class OAuthProvider(AuthProvider):
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": ["none"],
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "token_endpoint_auth_signing_alg_values_supported": list(ALLOWED_ASSERTION_ALGS),
+            "client_id_metadata_document_supported": True,
             "scopes_supported": [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE_ACCESS],
             "authorization_response_iss_parameter_supported": True,
         }
@@ -861,7 +933,6 @@ class OAuthProvider(AuthProvider):
         client_name = str(body.get("client_name") or "Registered MCP Client").strip()
         grant_types = body.get("grant_types", ["authorization_code"])
         response_types = body.get("response_types", ["code"])
-        auth_method = body.get("token_endpoint_auth_method", "none")
 
         if (
             not isinstance(grant_types, list)
@@ -885,26 +956,71 @@ class OAuthProvider(AuthProvider):
                 {"error": "invalid_client_metadata", "error_description": "Unsupported or invalid response_types."},
                 status_code=400,
             )
-        if not isinstance(auth_method, str) or auth_method not in SUPPORTED_TOKEN_AUTH_METHODS:
+
+        try:
+            effective_auth, auth_methods = resolve_client_auth_methods(body)
+        except CIMDError as exc:
+            return JSONResponse(
+                {"error": "invalid_client_metadata", "error_description": str(exc)},
+                status_code=400,
+            )
+
+        has_jwks = "jwks" in body and body["jwks"] is not None
+        has_jwks_uri = "jwks_uri" in body and body["jwks_uri"] is not None
+        if has_jwks and has_jwks_uri:
+            return JSONResponse(
+                {"error": "invalid_client_metadata", "error_description": "Cannot supply both 'jwks' and 'jwks_uri'."},
+                status_code=400,
+            )
+        validated_jwks_uri: Optional[str] = None
+        validated_jwks: Optional[Dict[str, Any]] = None
+        if has_jwks_uri:
+            if not isinstance(body["jwks_uri"], str):
+                return JSONResponse(
+                    {"error": "invalid_client_metadata", "error_description": "'jwks_uri' must be a string."},
+                    status_code=400,
+                )
+            try:
+                validate_https_url(body["jwks_uri"], require_non_root_path=False, allow_query=False)
+                validated_jwks_uri = body["jwks_uri"]
+            except CIMDError as exc:
+                return JSONResponse(
+                    {"error": "invalid_client_metadata", "error_description": str(exc)},
+                    status_code=400,
+                )
+        if has_jwks:
+            try:
+                validated_jwks = validate_jwks_payload(body["jwks"])
+            except CIMDError as exc:
+                return JSONResponse(
+                    {"error": "invalid_client_metadata", "error_description": str(exc)},
+                    status_code=400,
+                )
+        if effective_auth == "private_key_jwt" and not (validated_jwks_uri or validated_jwks):
             return JSONResponse(
                 {
                     "error": "invalid_client_metadata",
-                    "error_description": "Unsupported token_endpoint_auth_method; only 'none' is supported.",
+                    "error_description": "private_key_jwt requires 'jwks_uri' or 'jwks'.",
                 },
                 status_code=400,
             )
 
         client_id = f"mws_client_{secrets.token_hex(8)}"
 
-        client_record = {
+        client_record: Dict[str, Any] = {
             "client_id": client_id,
             "client_name": client_name,
             "redirect_uris": validated_uris,
             "grant_types": list(grant_types),
             "response_types": list(response_types),
-            "token_endpoint_auth_method": auth_method,
+            "token_endpoint_auth_method": effective_auth,
+            "token_endpoint_auth_methods_supported": auth_methods,
             "created_at": time.time(),
         }
+        if validated_jwks_uri is not None:
+            client_record["jwks_uri"] = validated_jwks_uri
+        if validated_jwks is not None:
+            client_record["jwks"] = validated_jwks
 
         with self._locked_state():
             disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
@@ -931,9 +1047,124 @@ class OAuthProvider(AuthProvider):
 
         return JSONResponse(client_record, status_code=201, headers={"Access-Control-Allow-Origin": "*"})
 
-    def _handle_authorize(self, request: Request) -> Response:
+    async def _resolve_client(self, client_id: Any, *, force_cimd_refresh: bool = False) -> Optional[Dict[str, Any]]:
+        """
+        Resolve a client record from either CIMD (HTTPS metadata document, never persisted to DCR)
+        or the local/persisted DCR + default client registry.
+        """
+        if not client_id or not isinstance(client_id, str):
+            return None
+        if is_cimd_client_id(client_id):
+            return await self._cimd_resolver.resolve_client(client_id, force_refresh=force_cimd_refresh)
+        client = self._clients.get(client_id)
+        if client is None:
+            with self._locked_state():
+                _, disk_clients, _, _ = self._read_and_validate_state_unlocked()
+                self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
+                client = self._clients.get(client_id)
+        return client
+
+    async def _authenticate_token_client(
+        self,
+        request: Request,
+        body: Any,
+        client_record: Dict[str, Any],
+    ) -> Optional[JSONResponse]:
+        """
+        Authenticate the client at /oauth/token according to its resolved auth method.
+        Enforces RFC 7523 private_key_jwt with atomic cross-process jti replay prevention
+        and never silently downgrades a private_key_jwt client to 'none'.
+        """
+        auth_method = client_record.get("token_endpoint_auth_method", "none")
+        if auth_method == "none":
+            if (
+                "client_assertion" in body
+                or "client_assertion_type" in body
+                or "client_secret" in body
+                or request.headers.get("authorization") is not None
+            ):
+                return self._token_error(
+                    "invalid_client",
+                    "Client registered with 'none' authentication must not submit client credentials.",
+                    status_code=401,
+                )
+            return None
+        if auth_method != "private_key_jwt":
+            return self._token_error("invalid_client", "Unsupported client authentication method.", status_code=401)
+
+        if request.headers.get("authorization") is not None or "client_secret" in body:
+            return self._token_error(
+                "invalid_client",
+                "Multiple client authentication methods are not permitted; use private_key_jwt only.",
+                status_code=401,
+            )
+
+        assertion_type = body.get("client_assertion_type")
+        assertion = body.get("client_assertion")
+        if assertion_type != CLIENT_ASSERTION_TYPE_JWT_BEARER or not isinstance(assertion, str) or not assertion:
+            return self._token_error(
+                "invalid_client",
+                "private_key_jwt client_assertion is required.",
+                status_code=401,
+            )
+
+        if "jwks" in client_record and isinstance(client_record["jwks"], dict):
+            jwks = client_record["jwks"]
+        elif "jwks_uri" in client_record and isinstance(client_record["jwks_uri"], str):
+            try:
+                jwks = await self._cimd_resolver.resolve_jwks(client_record["jwks_uri"])
+            except CIMDError as exc:
+                return self._token_error("invalid_client", f"Failed to retrieve client JWKS: {exc}", status_code=401)
+        else:
+            return self._token_error("invalid_client", "Client lacks JWKS configuration for private_key_jwt.", status_code=401)
+
+        token_endpoint_url = f"{self._get_base_url(request)}/oauth/token"
+        try:
+            replay_key, exp_ts = verify_client_assertion(
+                assertion,
+                client_id=client_record["client_id"],
+                token_endpoint_url=token_endpoint_url,
+                jwks=jwks,
+            )
+        except CIMDError as exc:
+            return self._token_error("invalid_client", str(exc), status_code=401)
+
+        with self._locked_state():
+            disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
+            if not secrets.compare_digest(disk_key, self._signing_key):
+                raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+            now = time.time()
+            pruned_jtis = {k: ts for k, ts in self._used_assertion_jtis.items() if now <= ts}
+            if replay_key in pruned_jtis:
+                return self._token_error("invalid_client", "client_assertion jti has already been used.", status_code=401)
+            if len(pruned_jtis) >= self.max_client_assertion_jtis:
+                return self._token_error(
+                    "temporarily_unavailable",
+                    "Client assertion replay store is at capacity.",
+                    status_code=503,
+                )
+            pruned_jtis[replay_key] = exp_ts
+            pruned_revoked = {k: ts for k, ts in disk_revoked.items() if now <= ts}
+            pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
+            payload = self._build_state_payload(
+                disk_key,
+                disk_clients,
+                pruned_revoked,
+                pruned_refresh,
+                used_assertion_jtis=pruned_jtis,
+            )
+            try:
+                write_secure_json_file(self._state_path, payload)
+            except WindowsSecurityError as exc:
+                raise OAuthStateError(f"Failed to persist client assertion jti: {exc}") from exc
+            self._used_assertion_jtis = pruned_jtis
+
+        return None
+
+    async def _handle_authorize(self, request: Request) -> Response:
         """
         RFC 7636 Authorization Endpoint with mandatory S256 PKCE.
+        Supports DCR clients and HTTPS CIMD URLs.
         Renders HTML consent page and prints Operator Approval PIN to terminal.
         """
         qp = request.query_params
@@ -945,22 +1176,27 @@ class OAuthProvider(AuthProvider):
         scope = qp.get("scope", SCOPE_READ)
         state = qp.get("state")
 
-        # Reload clients from disk if unknown locally so clients registered in another process work
-        if client_id and isinstance(client_id, str) and client_id not in self._clients:
-            with self._locked_state():
-                _, disk_clients, _, _ = self._read_and_validate_state_unlocked()
-                self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
+        # RFC 9700 Security BCP: If client_id resolution fails or client_id is unknown, NEVER redirect
+        try:
+            client = await self._resolve_client(client_id)
+        except CIMDError as exc:
+            safe_client_id = html.escape(str(client_id or ""))
+            safe_err = html.escape(str(exc))
+            return HTMLResponse(
+                f"<h2>400 Bad Request: Invalid CIMD client_id</h2><p>Client '{safe_client_id}' failed metadata verification: {safe_err}</p>",
+                status_code=400,
+            )
 
-        # RFC 9700 Security BCP: If client_id or redirect_uri is invalid, NEVER redirect
-        if not client_id or client_id not in self._clients:
+        if not client_id or client is None:
             safe_client_id = html.escape(str(client_id or ""))
             return HTMLResponse(
                 f"<h2>400 Bad Request: Invalid client_id</h2><p>Client '{safe_client_id}' is not registered.</p>",
                 status_code=400,
             )
 
-        client = self._clients[client_id]
         client_name = client.get("client_name", client_id)
+        client_source = client.get("client_source", "dcr")
+        client_domain = client.get("client_domain", "")
 
         if not redirect_uri or not is_valid_redirect_uri(redirect_uri):
             return HTMLResponse(
@@ -968,13 +1204,15 @@ class OAuthProvider(AuthProvider):
                 status_code=400,
             )
 
-        # Exact matching against registered redirect URIs (or prefix match if loopback port dynamic)
+        # Exact matching against registered redirect URIs (loopback port expansion only for non-CIMD)
         is_registered_uri = False
         parsed_req_uri = urllib.parse.urlsplit(redirect_uri)
 
         # RFC 8252 §7.3 loopback port allowance for native desktop clients on mws-default-client
         if client_id == "mws-default-client" and is_loopback_uri(redirect_uri):
             is_registered_uri = True
+        elif client_source == "cimd":
+            is_registered_uri = redirect_uri in client.get("redirect_uris", [])
         else:
             for reg_uri in client.get("redirect_uris", []):
                 if reg_uri == redirect_uri:
@@ -1108,7 +1346,10 @@ class OAuthProvider(AuthProvider):
         print("\n" + "=" * 64)
         print(" 🔐  MWS REMOTE TUNNEL: OAUTH AUTHORIZATION REQUEST")
         print("=" * 64)
-        print(f" • Client:        {client_name} ({client_id})")
+        if client_source == "cimd" and client_domain:
+            print(f" • Client Domain: {client_domain} (Metadata URL — unverified display name: {client_name})")
+        print(f" • Client ID:     {client_id}")
+        print(f" • Client Name:   {client_name}")
         print(f" • Target Host:   {dest_host}")
         print(f" • Requested:     {display_scope} (Effective Mode: {effective_mode.upper()})")
         print(f" • Redirect URI:  {redirect_uri}")
@@ -1119,6 +1360,12 @@ class OAuthProvider(AuthProvider):
         # Render HTML Consent Page
         safe_client_name = html.escape(client_name)
         safe_client_id = html.escape(client_id)
+        safe_client_domain = html.escape(client_domain)
+        safe_domain_row = (
+            f"<div><strong>Metadata Domain (ASCII):</strong> <span class=\"target-host\">{safe_client_domain}</span></div>\n            "
+            if client_source == "cimd" and safe_client_domain
+            else ""
+        )
         safe_dest_host = html.escape(dest_host)
         safe_requested_scope = html.escape(display_scope)
         safe_effective_mode = html.escape(effective_mode)
@@ -1161,7 +1408,8 @@ class OAuthProvider(AuthProvider):
         <p><strong>{safe_client_name}</strong> is requesting access to execute tools through your MWS remote tunnel.</p>
         
         <div class="info">
-            <div><strong>Client ID:</strong> <code>{safe_client_id}</code></div>
+            {safe_domain_row}<div><strong>Client ID:</strong> <code>{safe_client_id}</code></div>
+            <div><strong>Declared Name (untrusted):</strong> <span>{safe_client_name}</span></div>
             <div><strong>Target Host:</strong> <span class="target-host">{safe_dest_host}</span></div>
             <div><strong>Requested Scope:</strong> <code>{safe_requested_scope}</code></div>
             <div><strong>Effective Mode:</strong> <code>{safe_effective_mode}</code></div>
@@ -1435,18 +1683,26 @@ class OAuthProvider(AuthProvider):
         effective_mode = auth_record["effective_mode"]
         offline_access = bool(auth_record.get("offline_access", False))
 
-        client_record = self._clients.get(client_id)
-        if client_record is None:
-            with self._locked_state():
-                _, disk_clients, _, _ = self._read_and_validate_state_unlocked()
-                self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
-                client_record = self._clients.get(client_id)
+        try:
+            client_record = await self._resolve_client(client_id)
+        except CIMDError as exc:
+            return self._token_error("invalid_client", f"Client metadata validation failed: {exc}", status_code=401)
 
         if not client_record or "authorization_code" not in client_record.get("grant_types", []):
             return self._token_error(
                 "unauthorized_client",
                 "Client is not authorized to use grant_type=authorization_code.",
             )
+
+        if is_cimd_client_id(client_id) and redirect_uri not in client_record.get("redirect_uris", []):
+            return self._token_error(
+                "invalid_grant",
+                "redirect_uri is no longer authorized by client metadata.",
+            )
+
+        auth_err = await self._authenticate_token_client(request, body, client_record)
+        if auth_err is not None:
+            return auth_err
 
         client_allows_refresh = bool(
             "refresh_token" in client_record.get("grant_types", [])
@@ -1558,6 +1814,18 @@ class OAuthProvider(AuthProvider):
         r_jti = payload["jti"]
         req_scope_raw = body.get("scope")
 
+        try:
+            pre_client_record = await self._resolve_client(req_client_id)
+        except CIMDError as exc:
+            return self._token_error("invalid_client", f"Client metadata validation failed: {exc}", status_code=401)
+
+        if not pre_client_record or "refresh_token" not in pre_client_record.get("grant_types", []):
+            return self._token_error("unauthorized_client", "Client is not eligible for refresh_token grant.")
+
+        auth_err = await self._authenticate_token_client(request, body, pre_client_record)
+        if auth_err is not None:
+            return auth_err
+
         with self._locked_state():
             disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
             if not secrets.compare_digest(disk_key, self._signing_key):
@@ -1573,7 +1841,9 @@ class OAuthProvider(AuthProvider):
             if req_client_id != bound_client_id:
                 return self._token_error("invalid_grant", "client_id mismatch.")
 
-            client_record = all_clients.get(bound_client_id)
+            client_record = (
+                pre_client_record if is_cimd_client_id(bound_client_id) else all_clients.get(bound_client_id)
+            )
             if not client_record or "refresh_token" not in client_record.get("grant_types", []):
                 return self._token_error("unauthorized_client", "Client is not eligible for refresh_token grant.")
 

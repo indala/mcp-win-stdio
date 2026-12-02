@@ -196,13 +196,21 @@ sequenceDiagram
 
 The tunnel server automatically serves all standard discovery and token endpoints:
 
-* `GET /.well-known/oauth-authorization-server`: RFC 8414 metadata announcing PKCE `S256` support, `authorization_code` and `refresh_token` grant types, `offline_access` scope, and registration/authorization/token/revocation URIs.
+* `GET /.well-known/oauth-authorization-server`: RFC 8414 metadata announcing PKCE `S256` support, `authorization_code` and `refresh_token` grant types, `offline_access` scope, `token_endpoint_auth_methods_supported` (`["none", "private_key_jwt"]`), `client_id_metadata_document_supported: true`, and registration/authorization/token/revocation URIs.
 * `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`): RFC 9728 resource metadata linking to the authorization server and resource scopes (`mcp:read`, `mcp:write`).
-* `POST /oauth/register`: Dynamic Client Registration (RFC 7591) with loopback redirect URI validation (RFC 8252) and grant/auth-method validation.
-* `GET /oauth/authorize`: Interactive consent page with reflected XSS escaping (`html.escape`), CSRF tokens, and PIN challenge.
+* `POST /oauth/register`: Dynamic Client Registration (RFC 7591) with loopback redirect URI validation (RFC 8252), grant/auth-method validation (`none` or `private_key_jwt` with `jwks` / `jwks_uri`).
+* `GET /oauth/authorize`: Interactive consent page with reflected XSS escaping (`html.escape`), CSRF tokens, PIN challenge, and HTTPS Client ID Metadata Document (CIMD) resolution displaying the metadata ASCII domain separately from the declared `client_name`.
 * `POST /oauth/approve`: Validates host-owner proof PIN and issues short-lived single-use authorization codes.
-* `POST /oauth/token`: PKCE `code_verifier` validation, single-use code burning, `refresh_token` issuance (when `offline_access` is granted to an eligible client), and `grant_type=refresh_token` exchange.
+* `POST /oauth/token`: PKCE `code_verifier` validation, RFC 7523 `private_key_jwt` assertion verification (with persistent `jti` replay protection), single-use code burning, `refresh_token` issuance (when `offline_access` is granted to an eligible client), and `grant_type=refresh_token` exchange.
 * `POST /oauth/revoke`: Token revocation endpoint (RFC 7009) supporting both access tokens and refresh tokens (including family revocation).
+
+### Client ID Metadata Documents (CIMD) & `private_key_jwt`
+
+MWS supports **Client ID Metadata Documents (`draft-ietf-oauth-client-id-metadata-document`)** for clients such as ChatGPT (`https://chatgpt.com/oauth/client.json` or callback-specific URLs) and customer-owned HTTPS domains, while preserving RFC 7591 Dynamic Client Registration (DCR):
+
+* **HTTPS-only & SSRF-safe retrieval:** CIMD `client_id` values must use `https://` with a non-root path and no userinfo, fragments, dot segments, or query strings. Outbound metadata and `jwks_uri` fetches use a DNS-pinned `httpx.AsyncBaseTransport` + `httpcore.AsyncConnectionPool` backend that validates every resolved A/AAAA IP against an explicit IANA special-purpose IP deny list (blocking loopback, RFC 1918 private, CGNAT, link-local / cloud metadata `169.254.169.254`, ULA, multicast, and IPv4-mapped IPv6), connects directly to the validated IP while preserving the original hostname for TLS SNI/certificate checks, disables HTTP redirects (`max_redirects=0`) and ambient proxy environment variables, and enforces streaming byte limits (`5 KB` for metadata, `64 KB` for JWKS).
+* **Caching & isolation:** Validated CIMD documents are cached in memory (respecting `Cache-Control` `max-age`, `Age`, `no-cache`, `no-store`, and `max-age=0`) with single-flight request deduplication and are **never** written into the persisted DCR `clients` registry.
+* **Client authentication (`none` and `private_key_jwt`):** Clients advertising `private_key_jwt` (including alongside `none` in `token_endpoint_auth_methods_supported`) must authenticate at `/oauth/token` using an asymmetric RFC 7523 `client_assertion` (`RS256`/`RS384`/`RS512`/`ES256`/`ES384`/`ES512`/`EdDSA`) verified against their `jwks_uri` or inline `jwks`, with `iss == sub == client_id`, exact token-endpoint `aud`, bounded lifetime, and cross-process `jti` replay persistence (`used_client_assertion_jtis` in `tunnel_oauth_state.json`).
 
 ### Refresh-Token Lifecycle & Provider Policies
 
