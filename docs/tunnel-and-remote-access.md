@@ -122,6 +122,8 @@ mws tunnel --type direct
 | **Local Host** | `--host <HOST>` | Local bind host (`127.0.0.1` for tunnels, `0.0.0.0` for `direct`). | `127.0.0.1` / `0.0.0.0` |
 | **ngrok Domain** | `--domain <DOMAIN>` | Optional custom static domain for `ngrok`. | `None` |
 | **Public URL** | `--public-url <URL>` | Explicit public URL (e.g. `https://123.45.67.89:3000`) for `direct` mode. | Auto-detected |
+| **OAuth Issuer** | `--oauth-issuer <URL>` | Custom OAuth Authorization Server issuer origin (e.g. `https://auth.example.com`), separate from the MCP resource URL. | `None` (uses resource origin) |
+| **Disable OAuth Issuer** | `--no-oauth-issuer` | Explicitly disables any configured `MWS_OAUTH_ISSUER` or `tunnel.oauth_issuer` for this invocation. | `False` |
 | **SSL Cert** | `--ssl-certfile <PATH>` | Path to TLS certificate (`.pem`/`.crt`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_cert.pem` |
 | **SSL Key** | `--ssl-keyfile <PATH>` | Path to TLS private key (`.pem`/`.key`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_key.pem` |
 | **Auth Mode** | `--auth, -a {oauth,bearer,none}` | Authentication mechanism required by the tunnel bridge. | `oauth` |
@@ -241,6 +243,63 @@ To keep registered clients, token verification, and token revocations intact acr
   * Concurrent reads/writes across processes are serialized via `interprocess_file_lock` (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) and atomic temp-file replacement (`write_secure_json_file`).
   * `_verify_token()` reloads revocation state from disk under the lock after fast-fail signature, expiry, and audience checks so revocations made by one tunnel process are immediately enforced by all other processes sharing the same state file. This adds one locked JSON read per valid, unexpired token check (bounded to <=200 clients and <=1000 revocations).
   * Expired revocations are pruned on writes, while unexpired revocations are **never** evicted; if 1000 unexpired revocations are active, `/oauth/revoke` fails closed with HTTP `503` (`temporarily_unavailable`) rather than dropping existing revocations.
+
+### Custom OAuth Issuer Domain (`--oauth-issuer`)
+
+By default, `mws tunnel` uses a single origin for both the MCP protected resource and the OAuth 2.0 authorization server. For custom-domain deployments, you can separate the OAuth issuer from the MCP resource URL.
+
+#### Configuration & Precedence
+
+* **CLI flags:** `--oauth-issuer https://auth.example.com` and `--no-oauth-issuer` (mutually exclusive).
+* **Environment variable:** `MWS_OAUTH_ISSUER`
+* **Configuration file:** `tunnel.oauth_issuer` in `~/.mcp-win-stdio/config.json` (or workspace config, defaulting to `null` / unset).
+
+Resolution order:
+
+1. **Explicit CLI option** (`--oauth-issuer` or `--no-oauth-issuer`)
+2. **Environment variable** (`MWS_OAUTH_ISSUER`)
+3. **Configuration file** (`tunnel.oauth_issuer`)
+
+Passing `--no-oauth-issuer` explicitly disables the custom issuer for that invocation, overriding both `MWS_OAUTH_ISSUER` and `tunnel.oauth_issuer`. Omitting the issuer preserves the default single-domain behavior. Interactive `[8] Save current tunnel settings to config` persists or clears `tunnel.oauth_issuer` accordingly.
+
+#### OAuth Issuer vs. MCP Resource
+
+The OAuth issuer and MCP resource do not need to share the same domain:
+
+* **OAuth issuer** (e.g., `https://auth.example.com`): Owns authorization-server discovery (`/.well-known/oauth-authorization-server`) and the OAuth endpoints (`/oauth/register`, `/oauth/authorize`, `/oauth/approve`, `/oauth/token`, `/oauth/revoke`).
+* **MCP resource** (e.g., `https://mcp.example.com/mcp`): Identifies the protected MCP server (`/mcp`).
+
+Discovery and token validation remain bound to their respective identities:
+
+* **RFC 8414** (`GET /.well-known/oauth-authorization-server`) sets `issuer` and its endpoint URLs from the OAuth issuer.
+* **RFC 9728** (`GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`) identifies `resource` (`https://mcp.example.com/mcp`) and links `authorization_servers` to the OAuth issuer (`["https://auth.example.com"]`). Unauthenticated `401` `WWW-Authenticate` challenges on `/mcp` point `resource_metadata` to the MCP resource base.
+* Issued access and refresh tokens bind both `iss` (the OAuth issuer) and `aud` (the canonical MCP resource URI), and `private_key_jwt` `client_assertion` `aud` validation expects the issuer's `/oauth/token` URL.
+
+#### TLS Deployment Options
+
+1. **Reverse-Proxy TLS Termination (Recommended):**
+   * Terminate HTTPS for both `auth.example.com` and `mcp.example.com` at a reverse proxy (e.g., Caddy, nginx, or Cloudflare) and forward requests to the MWS tunnel bridge.
+   * Configure `--public-url https://mcp.example.com` and `--oauth-issuer https://auth.example.com` so MWS preserves the intended public URLs for discovery, token claims, and redirect validation.
+2. **Direct MWS TLS (`--type direct`):**
+   * Direct mode automatically adds both the `public_url` and `oauth_issuer` hostnames to `TransportSecuritySettings.allowed_hosts`.
+   * When generating a self-signed certificate via the Direct HTTPS Setup wizard, MWS embeds both the resource and issuer DNS/IP Subject Alternative Names (SANs) into `direct_cert.pem`. Self-signed certificates are **not** automatically trusted by external clients (such as ChatGPT or Claude Web).
+   * If you supply your own CA-signed certificate (`--ssl-certfile` / `--ssl-keyfile` or wizard import), ensure the certificate covers **both** hostnames.
+
+#### Issuer Changes & Reauthorization
+
+* Authorization codes, access tokens, and refresh tokens are bound to the `iss` value active when they were issued.
+* Changing `oauth_issuer` requires clients to reauthorize; refresh tokens issued for a different issuer are rejected (`invalid_grant`).
+* Cross-issuer refresh or revocation attempts never revoke or mutate the other issuer's refresh-token family, and `/oauth/revoke` preserves RFC 7009 `200 {"status": "revoked"}` responses without exposing whether a token belongs to another issuer.
+* Existing persisted state in `tunnel_oauth_state.json` (`schema_version: 1`) does not undergo an automatic schema migration when the issuer changes. Legacy tokens without an `iss` claim remain accepted only in default single-domain mode when `oauth_issuer` is unset.
+
+#### Readiness & Fail-Closed Behavior
+
+When a custom `oauth_issuer` is configured but the canonical MCP resource URL (`public_url`) is not yet resolved, MWS **fails closed** with HTTP `503 Service Unavailable` (`{"error": "temporarily_unavailable"}`) instead of inferring the resource identity from arbitrary `Host` or `X-Forwarded-Proto` headers:
+
+* Normal (`GET`/`POST`) OAuth endpoint requests (`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/oauth/register`, `/oauth/authorize`, `/oauth/approve`, `/oauth/token`, `/oauth/revoke`) return `503` (CORS `OPTIONS` preflight requests retain their existing `204` behavior).
+* Protected MCP requests return `503` in `authenticate()` before emitting a `401` `WWW-Authenticate` challenge.
+
+Configuring `--public-url` (or `tunnel.public_url`) or completing tunnel public URL discovery restores normal operation.
 
 ---
 
