@@ -2065,3 +2065,63 @@ def test_mcp_process_windows_resume_failure_terminates_and_raises(monkeypatch):
     assert len(killed_pids) == 3
 
 
+def test_otel_traceparent_redos_regression():
+    """Verify OpenTelemetry TraceContextTextMapPropagator handles crafted traceparent headers in bounded time without ReDoS."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from mcp.server._otel import OpenTelemetryMiddleware
+    from mcp.shared._otel import extract_trace_context
+    from opentelemetry.trace import get_current_span
+
+    expected_trace_id = 0x4BF92F3577B34DA6A3CE929D0E0E4736
+    expected_span_id = 0x00F067AA0BA902B7
+    valid_prefix = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+    # Payloads modeled after CVE-2026-126360: valid prefix + long whitespace + embedded newline.
+    # <= 512 chars with trailing non-whitespace ('\nx') or > 512 chars must be rejected (None);
+    # <= 512 chars with only trailing whitespace/newline strips cleanly in O(n) and extracts the valid span context.
+    malformed_headers = [
+        (valid_prefix + (" " * 400) + "\nx", True),
+        (valid_prefix + (" " * 400) + "\n", False),
+        (valid_prefix + (" " * 5000) + "\n", True),
+    ]
+
+    max_elapsed_seconds = 2.0
+
+    for payload, expect_none in malformed_headers:
+        t0 = time.monotonic()
+        res = extract_trace_context({"traceparent": payload})
+        elapsed = time.monotonic() - t0
+        assert elapsed < max_elapsed_seconds
+        if expect_none:
+            assert res is None
+        else:
+            assert res is not None
+            span_ctx = get_current_span(res).get_span_context()
+            assert span_ctx.is_valid is True
+            assert span_ctx.trace_id == expected_trace_id
+            assert span_ctx.span_id == expected_span_id
+
+    middleware = OpenTelemetryMiddleware()
+
+    async def _run():
+        for payload, _ in malformed_headers:
+            ctx = SimpleNamespace(
+                params={"name": "list_tools"},
+                method="tools/call",
+                protocol_version="2025-11-25",
+                request_id="req-otel-1",
+                meta={"traceparent": payload},
+            )
+
+            async def _call_next(_ctx):
+                return {"ok": True}
+
+            res = await asyncio.wait_for(middleware(ctx, _call_next), timeout=max_elapsed_seconds)
+            assert res == {"ok": True}
+
+    asyncio.run(_run())
+
+
