@@ -196,13 +196,21 @@ sequenceDiagram
 
 The tunnel server automatically serves all standard discovery and token endpoints:
 
-* `GET /.well-known/oauth-authorization-server`: RFC 8414 metadata announcing PKCE `S256` support, code response types, and registration/authorization/token/revocation URIs.
-* `GET /.well-known/oauth-protected-resource`: RFC 9728 resource metadata linking to the authorization server.
-* `POST /oauth/register`: Dynamic Client Registration (RFC 7591) with loopback redirect URI validation (RFC 8252).
+* `GET /.well-known/oauth-authorization-server`: RFC 8414 metadata announcing PKCE `S256` support, `authorization_code` and `refresh_token` grant types, `offline_access` scope, and registration/authorization/token/revocation URIs.
+* `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`): RFC 9728 resource metadata linking to the authorization server and resource scopes (`mcp:read`, `mcp:write`).
+* `POST /oauth/register`: Dynamic Client Registration (RFC 7591) with loopback redirect URI validation (RFC 8252) and grant/auth-method validation.
 * `GET /oauth/authorize`: Interactive consent page with reflected XSS escaping (`html.escape`), CSRF tokens, and PIN challenge.
 * `POST /oauth/approve`: Validates host-owner proof PIN and issues short-lived single-use authorization codes.
-* `POST /oauth/token`: PKCE `code_verifier` validation, single-use code burning, and minting signed access tokens.
-* `POST /oauth/revoke`: Token revocation endpoint (RFC 7009) with HMAC validation to protect against denial-of-service cache eviction.
+* `POST /oauth/token`: PKCE `code_verifier` validation, single-use code burning, `refresh_token` issuance (when `offline_access` is granted to an eligible client), and `grant_type=refresh_token` exchange.
+* `POST /oauth/revoke`: Token revocation endpoint (RFC 7009) supporting both access tokens and refresh tokens (including family revocation).
+
+### Refresh-Token Lifecycle & Provider Policies
+
+* **Eligibility, `client_id`, & Scope Separation:** Refresh tokens are issued only when the registered client permits `refresh_token` in `grant_types` and `offline_access` is requested during authorization. Access tokens carry only resource scopes (`mcp:read` / `mcp:write`) and cannot be used as refresh tokens; refresh tokens carry `typ="refresh"` and are rejected if presented as Bearer access tokens on `/mcp`. Public clients must include their `client_id` on `grant_type=refresh_token` requests.
+* **No Scope Escalation & Persistent Downscoping:** `grant_type=refresh_token` rejects requests that attempt to escalate scopes (e.g., requesting `mcp:write` on an `mcp:read` grant) or specify `offline_access` without a resource permission with `invalid_scope`. Downscoping (`mcp:write` to `mcp:read`) is permitted and permanently narrows both the returned access token and any rotated replacement refresh token.
+* **Lifecycle Policies (Explicit Server-Side Configuration):**
+  * **`rotating` (Default for Public Clients, RFC 9700):** Each `grant_type=refresh_token` request atomically issues a new refresh token, marks the previous token `rotated`, and persists the replacement before responding. Reusing a rotated token fails with `invalid_grant` and revokes all active tokens in the token family. Note: if a network response is lost after successful persistence, the client will need a new authorization grant.
+  * **`sliding` (Gemini Connected Apps Persistent Linking):** Configured explicitly server-side—either scoped per client via `OAuthProvider(client_refresh_policies={"<client_id>": "sliding"})` (keeping all other public clients on `rotating`) or server-wide for a dedicated instance via `OAuthProvider(refresh_policy="sliding")`. Returns the same refresh token on refresh and extends its backend `expires_at` up to `refresh_token_max_lifetime_seconds` (90 days by default). **Security note:** Because MWS public clients use `token_endpoint_auth_method: "none"` without sender-constraining, `sliding` trades RFC 9700 replay detection for Google's documented Persistent Linking compatibility. Policy selection is never inferred from redirect URI domains or untrusted DCR metadata.
 
 ### Persistent OAuth State & Operations
 
@@ -211,7 +219,7 @@ To keep registered clients, token verification, and token revocations intact acr
 * **Directory & files:**
   * State file: `~/.mcp-win-stdio/tunnel_oauth_state.json` (overrideable via `MWS_OAUTH_STATE_FILE` or `OAuthProvider(state_path=...)`).
   * Cross-process lock file: `~/.mcp-win-stdio/tunnel_oauth_state.json.lock`.
-  * Persisted fields (`schema_version: 1`): 32-byte HMAC signing key (`signing_key_b64`), RFC 7591 dynamically registered `clients` (capped at 200), and `revoked_tokens` (`jti` -> expiration timestamp, capped at 1000). Short-lived consent PINs, authorization codes, and plaintext access tokens are **never** written to disk.
+  * Persisted fields (`schema_version: 1`): 32-byte HMAC signing key (`signing_key_b64`), RFC 7591 dynamically registered `clients` (capped at 200), `revoked_tokens` (`jti` -> expiration timestamp, capped at 1000), and `refresh_tokens` (`jti` -> SHA-256 `token_hash` + lifecycle metadata, capped at 500). Short-lived consent PINs, authorization codes, and plaintext access or refresh tokens are **never** written to disk.
 * **Secret protection & filesystem permissions:**
   * State is stored **unencrypted** on disk and protected by OS-level permissions rather than encryption at rest.
   * On Windows, the parent directory and state/lock files use protected explicit DACLs (inheritance disabled, granting access only to the current user, `SYSTEM`, and `Administrators`). On POSIX systems, permissions are enforced as `0o700` on the directory and `0o600` on the files. Symlinks and junctions on the parent directory, state file, or lock file are rejected.

@@ -41,12 +41,16 @@ logger = logging.getLogger("mcp_win_stdio.tunnel.oauth")
 # Standard MCP and OAuth Scopes
 SCOPE_READ = "mcp:read"
 SCOPE_WRITE = "mcp:write"
-VALID_SCOPES = {SCOPE_READ, SCOPE_WRITE, "read", "write", "read_only", "read_write"}
+SCOPE_OFFLINE_ACCESS = "offline_access"
+RESOURCE_SCOPES = {SCOPE_READ, SCOPE_WRITE, "read", "write", "read_only", "read_write"}
+VALID_SCOPES = RESOURCE_SCOPES | {SCOPE_OFFLINE_ACCESS}
 
 OAUTH_STATE_SCHEMA_VERSION = 1
-SUPPORTED_GRANT_TYPES = {"authorization_code"}
+SUPPORTED_GRANT_TYPES = {"authorization_code", "refresh_token"}
 SUPPORTED_RESPONSE_TYPES = {"code"}
 SUPPORTED_TOKEN_AUTH_METHODS = {"none"}
+SUPPORTED_REFRESH_POLICIES = {"rotating", "sliding"}
+REFRESH_TOKEN_STATUSES = {"active", "rotated", "revoked"}
 
 
 def _is_symlink_or_junction(path_obj: Path) -> bool:
@@ -207,9 +211,14 @@ class OAuthProvider(AuthProvider):
         public_url: Optional[str] = None,
         token_ttl_seconds: int = 3600,
         auth_code_ttl_seconds: int = 300,
+        refresh_token_ttl_seconds: int = 30 * 86400,
+        refresh_token_max_lifetime_seconds: int = 90 * 86400,
+        refresh_policy: str = "rotating",
+        client_refresh_policies: Optional[Dict[str, str]] = None,
         state_path: Optional[Union[str, Path]] = None,
         max_registered_clients: int = 200,
         max_revoked_tokens: int = 1000,
+        max_refresh_tokens: int = 500,
         **kwargs: Any,
     ):
         super().__init__(auth_mode="oauth")
@@ -217,8 +226,30 @@ class OAuthProvider(AuthProvider):
         self._public_url = (public_url or "").rstrip("/") if public_url else None
         self.token_ttl_seconds = token_ttl_seconds
         self.auth_code_ttl_seconds = auth_code_ttl_seconds
+        self.refresh_token_ttl_seconds = max(1, int(refresh_token_ttl_seconds))
+        self.refresh_token_max_lifetime_seconds = max(
+            self.refresh_token_ttl_seconds,
+            int(refresh_token_max_lifetime_seconds),
+        )
+        normalized_policy = (refresh_policy or "rotating").lower().strip()
+        if normalized_policy not in SUPPORTED_REFRESH_POLICIES:
+            raise ValueError(f"Unsupported refresh_policy: {refresh_policy!r}")
+        self.refresh_policy = normalized_policy
+        validated_client_policies: Dict[str, str] = {}
+        if client_refresh_policies is not None:
+            if not isinstance(client_refresh_policies, dict):
+                raise ValueError("client_refresh_policies must be a mapping of client_id to policy.")
+            for cid, pol in client_refresh_policies.items():
+                if not isinstance(cid, str) or not cid.strip():
+                    raise ValueError(f"Invalid client_id in client_refresh_policies: {cid!r}")
+                norm_pol = (pol or "").lower().strip() if isinstance(pol, str) else ""
+                if norm_pol not in SUPPORTED_REFRESH_POLICIES:
+                    raise ValueError(f"Unsupported refresh policy {pol!r} for client {cid!r}")
+                validated_client_policies[cid.strip()] = norm_pol
+        self.client_refresh_policies = validated_client_policies
         self.max_registered_clients = max(1, int(max_registered_clients))
         self.max_revoked_tokens = max(1, int(max_revoked_tokens))
+        self.max_refresh_tokens = max(1, int(max_refresh_tokens))
 
         self._state_path = self._resolve_state_path(state_path)
         self._lock_path = self._state_path.parent / f"{self._state_path.name}.lock"
@@ -229,10 +260,11 @@ class OAuthProvider(AuthProvider):
         self._auth_codes: Dict[str, Dict[str, Any]] = {}
         self._active_tokens: Dict[str, Dict[str, Any]] = {}
 
-        # Persistent state (signing key, dynamic clients, unexpired revocations)
+        # Persistent state (signing key, dynamic clients, unexpired revocations, refresh tokens)
         self._signing_key: bytes = b""
         self._clients: Dict[str, Dict[str, Any]] = {}
         self._revoked_tokens: Dict[str, float] = {}
+        self._refresh_tokens: Dict[str, Dict[str, Any]] = {}
         self._init_or_load_state()
 
     @staticmethod
@@ -254,7 +286,7 @@ class OAuthProvider(AuthProvider):
                 "http://localhost/callback",
                 "http://127.0.0.1/callback",
             ],
-            "grant_types": ["authorization_code"],
+            "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": "none",
         }
@@ -343,7 +375,80 @@ class OAuthProvider(AuthProvider):
             "created_at": float(created_at),
         }
 
-    def _read_and_validate_state_unlocked(self) -> Tuple[bytes, Dict[str, Dict[str, Any]], Dict[str, float]]:
+    @staticmethod
+    def _validate_refresh_token_record(jti: Any, record: Any) -> Dict[str, Any]:
+        """Strictly validate a persisted refresh-token metadata record; raise OAuthStateError on corruption."""
+        if not isinstance(jti, str) or not jti:
+            raise OAuthStateError("Persisted refresh_tokens contains an invalid token identifier.")
+        if not isinstance(record, dict):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} must be a JSON object.")
+
+        token_hash = record.get("token_hash")
+        if not isinstance(token_hash, str) or len(token_hash) != 64:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid token_hash.")
+        try:
+            int(token_hash, 16)
+        except ValueError as exc:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has non-hex token_hash.") from exc
+
+        client_id = record.get("client_id")
+        aud = record.get("aud")
+        scope = record.get("scope")
+        mode = record.get("mode")
+        policy = record.get("policy")
+        family_id = record.get("family_id")
+        status = record.get("status")
+        replaced_by = record.get("replaced_by")
+
+        if not isinstance(client_id, str) or not client_id:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid client_id.")
+        if not isinstance(aud, str) or not normalize_resource_uri(aud):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid aud.")
+        if scope not in (SCOPE_READ, SCOPE_WRITE):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid scope.")
+        if mode not in ("read_only", "read_write"):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid mode.")
+        if policy not in SUPPORTED_REFRESH_POLICIES:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid policy.")
+        if not isinstance(family_id, str) or not family_id:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid family_id.")
+        if status not in REFRESH_TOKEN_STATUSES:
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid status.")
+        if replaced_by is not None and (not isinstance(replaced_by, str) or not replaced_by):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid replaced_by.")
+
+        for ts_field in ("issued_at", "expires_at", "max_expires_at"):
+            val = record.get(ts_field)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid {ts_field}.")
+
+        last_used_at = record.get("last_used_at")
+        if last_used_at is not None and (
+            isinstance(last_used_at, bool)
+            or not isinstance(last_used_at, (int, float))
+            or not math.isfinite(last_used_at)
+        ):
+            raise OAuthStateError(f"Persisted refresh token {jti!r} has invalid last_used_at.")
+
+        return {
+            "token_hash": token_hash,
+            "client_id": client_id,
+            "aud": aud,
+            "scope": scope,
+            "mode": mode,
+            "policy": policy,
+            "family_id": family_id,
+            "issued_at": float(record["issued_at"]),
+            "expires_at": float(record["expires_at"]),
+            "max_expires_at": float(record["max_expires_at"]),
+            "last_used_at": float(last_used_at) if last_used_at is not None else None,
+            "status": status,
+            "replaced_by": replaced_by,
+        }
+
+    def _read_and_validate_state_unlocked(
+        self,
+    ) -> Tuple[bytes, Dict[str, Dict[str, Any]], Dict[str, float], Dict[str, Dict[str, Any]]]:
         """Read, permission-check, and validate persisted OAuth state via handle-safe open."""
         if _has_symlink_or_junction_ancestor(self._state_path):
             raise OAuthStateError("OAuth state file must not be a symlink or junction.")
@@ -402,13 +507,21 @@ class OAuthProvider(AuthProvider):
                 continue
             valid_clients[cid] = validated
 
-        return signing_key, valid_clients, revoked_tokens
+        raw_refresh = data.get("refresh_tokens", {})
+        if not isinstance(raw_refresh, dict):
+            raise OAuthStateError("Persisted refresh_tokens must be a JSON object.")
+        refresh_tokens: Dict[str, Dict[str, Any]] = {}
+        for r_jti, r_record in raw_refresh.items():
+            refresh_tokens[r_jti] = self._validate_refresh_token_record(r_jti, r_record)
+
+        return signing_key, valid_clients, revoked_tokens, refresh_tokens
 
     def _build_state_payload(
         self,
         signing_key: bytes,
         clients: Dict[str, Dict[str, Any]],
         revoked_tokens: Dict[str, float],
+        refresh_tokens: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Build serializable schema_version=1 OAuth state payload."""
         key_b64 = base64.urlsafe_b64encode(signing_key).decode("ascii").rstrip("=")
@@ -420,7 +533,35 @@ class OAuthProvider(AuthProvider):
             "signing_key_b64": key_b64,
             "clients": persisted_clients,
             "revoked_tokens": revoked_tokens,
+            "refresh_tokens": refresh_tokens if refresh_tokens is not None else {},
         }
+
+    @staticmethod
+    def _prune_refresh_tokens_unlocked(
+        refresh_tokens: Dict[str, Dict[str, Any]],
+        now: float,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Prune only expired refresh-token records; never evict active or unexpired rotated/revoked entries."""
+        pruned: Dict[str, Dict[str, Any]] = {}
+        for jti, rec in refresh_tokens.items():
+            if now > rec["expires_at"] or now > rec["max_expires_at"]:
+                continue
+            pruned[jti] = rec
+        return pruned
+
+    def _resolve_client_refresh_policy(self, client_record: Dict[str, Any]) -> str:
+        """
+        Resolve refresh-token lifecycle policy from explicit server-side configuration.
+        Precedence: per-client server config -> trusted client_record field -> provider default.
+        Never infers policy from redirect URI domains or untrusted DCR metadata.
+        """
+        cid = client_record.get("client_id")
+        if isinstance(cid, str) and cid in self.client_refresh_policies:
+            return self.client_refresh_policies[cid]
+        explicit_policy = client_record.get("refresh_policy")
+        if isinstance(explicit_policy, str) and explicit_policy in SUPPORTED_REFRESH_POLICIES:
+            return explicit_policy
+        return self.refresh_policy
 
     def _init_or_load_state(self) -> None:
         """Initialize state file on first run or load and validate existing state."""
@@ -428,13 +569,14 @@ class OAuthProvider(AuthProvider):
             if _has_symlink_or_junction_ancestor(self._state_path):
                 raise OAuthStateError("OAuth state file must not be a symlink or junction.")
             if self._state_path.exists():
-                signing_key, valid_clients, revoked_tokens = self._read_and_validate_state_unlocked()
+                signing_key, valid_clients, revoked_tokens, refresh_tokens = self._read_and_validate_state_unlocked()
                 self._signing_key = signing_key
                 self._clients = {"mws-default-client": self._default_client_record(), **valid_clients}
                 self._revoked_tokens = revoked_tokens
+                self._refresh_tokens = refresh_tokens
             else:
                 signing_key = secrets.token_bytes(32)
-                payload = self._build_state_payload(signing_key, {}, {})
+                payload = self._build_state_payload(signing_key, {}, {}, {})
                 try:
                     write_secure_json_file(self._state_path, payload)
                 except WindowsSecurityError as exc:
@@ -442,6 +584,7 @@ class OAuthProvider(AuthProvider):
                 self._signing_key = signing_key
                 self._clients = {"mws-default-client": self._default_client_record()}
                 self._revoked_tokens = {}
+                self._refresh_tokens = {}
 
     def _prune_state(self) -> None:
         """Evict expired ephemeral items and enforce capacity bounds on in-memory maps."""
@@ -524,6 +667,7 @@ class OAuthProvider(AuthProvider):
     ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         """
         Verify signed HMAC-SHA256 Bearer access token, including RFC 8707 audience binding.
+        Rejects refresh tokens so they cannot be used as Bearer access tokens.
         Returns (is_valid, payload, error_description).
         """
         if not token or "." not in token:
@@ -546,6 +690,12 @@ class OAuthProvider(AuthProvider):
         except Exception:
             return False, None, "Invalid token payload encoding"
 
+        if not isinstance(payload, dict):
+            return False, None, "Invalid token payload encoding"
+
+        if payload.get("typ") == "refresh":
+            return False, None, "Refresh token cannot be used as an access token"
+
         jti = payload.get("jti")
         if not jti or not isinstance(jti, str):
             return False, None, "Token has been revoked"
@@ -567,12 +717,54 @@ class OAuthProvider(AuthProvider):
         # the interprocess lock after fast-fail checks so revocations from other processes
         # are observed immediately without a stale in-memory cache.
         with self._locked_state():
-            disk_key, _, disk_revoked = self._read_and_validate_state_unlocked()
+            disk_key, _, disk_revoked, _ = self._read_and_validate_state_unlocked()
             if not secrets.compare_digest(disk_key, self._signing_key):
                 raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
             self._revoked_tokens = disk_revoked
             if jti in disk_revoked:
                 return False, None, "Token has been revoked"
+
+        return True, payload, None
+
+    def _verify_refresh_token_crypto(
+        self,
+        token: str,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+        """
+        Cryptographically verify a refresh token's signature, structure, type, and core claims.
+        Does NOT consult the revocation registry so the refresh handler can inspect
+        rotated/family status under _locked_state().
+        """
+        if not token or not isinstance(token, str) or "." not in token:
+            return False, None, "Malformed refresh token"
+        parts = token.split(".")
+        if len(parts) != 2:
+            return False, None, "Malformed refresh token"
+        payload_part, sig_part = parts[0], parts[1]
+
+        expected_sig = hmac.new(self._signing_key, payload_part.encode("ascii"), hashlib.sha256).digest()
+        expected_sig_str = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+        if not secrets.compare_digest(sig_part, expected_sig_str):
+            return False, None, "Invalid refresh token signature"
+
+        try:
+            padded_payload = payload_part + "=" * (-len(payload_part) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(padded_payload).decode("utf-8"))
+        except Exception:
+            return False, None, "Invalid refresh token payload"
+
+        if not isinstance(payload, dict) or payload.get("typ") != "refresh":
+            return False, None, "Token is not a refresh token"
+
+        for key in ("jti", "sub", "aud", "family_id"):
+            val = payload.get(key)
+            if not isinstance(val, str) or not val:
+                return False, None, f"Refresh token missing {key}"
+
+        for num_key in ("iat", "exp"):
+            val = payload.get(num_key)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                return False, None, f"Refresh token missing {num_key}"
 
         return True, payload, None
 
@@ -623,10 +815,10 @@ class OAuthProvider(AuthProvider):
             "revocation_endpoint": f"{base_url}/oauth/revoke",
             "response_types_supported": ["code"],
             "response_modes_supported": ["query"],
-            "grant_types_supported": ["authorization_code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": [SCOPE_READ, SCOPE_WRITE],
+            "scopes_supported": [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE_ACCESS],
             "authorization_response_iss_parameter_supported": True,
         }
         return JSONResponse(metadata, headers={"Access-Control-Allow-Origin": "*"})
@@ -675,30 +867,66 @@ class OAuthProvider(AuthProvider):
             validated_uris.append(uri.strip())
 
         client_name = str(body.get("client_name") or "Registered MCP Client").strip()
+        grant_types = body.get("grant_types", ["authorization_code"])
+        response_types = body.get("response_types", ["code"])
+        auth_method = body.get("token_endpoint_auth_method", "none")
+
+        if (
+            not isinstance(grant_types, list)
+            or not grant_types
+            or not all(isinstance(g, str) and g in SUPPORTED_GRANT_TYPES for g in grant_types)
+            or "authorization_code" not in grant_types
+        ):
+            return JSONResponse(
+                {
+                    "error": "invalid_client_metadata",
+                    "error_description": "grant_types must include 'authorization_code' and only supported grant types.",
+                },
+                status_code=400,
+            )
+        if (
+            not isinstance(response_types, list)
+            or not response_types
+            or not all(isinstance(r, str) and r in SUPPORTED_RESPONSE_TYPES for r in response_types)
+        ):
+            return JSONResponse(
+                {"error": "invalid_client_metadata", "error_description": "Unsupported or invalid response_types."},
+                status_code=400,
+            )
+        if not isinstance(auth_method, str) or auth_method not in SUPPORTED_TOKEN_AUTH_METHODS:
+            return JSONResponse(
+                {
+                    "error": "invalid_client_metadata",
+                    "error_description": "Unsupported token_endpoint_auth_method; only 'none' is supported.",
+                },
+                status_code=400,
+            )
+
         client_id = f"mws_client_{secrets.token_hex(8)}"
 
         client_record = {
             "client_id": client_id,
             "client_name": client_name,
             "redirect_uris": validated_uris,
-            "grant_types": body.get("grant_types", ["authorization_code"]),
-            "response_types": body.get("response_types", ["code"]),
-            "token_endpoint_auth_method": body.get("token_endpoint_auth_method", "none"),
+            "grant_types": list(grant_types),
+            "response_types": list(response_types),
+            "token_endpoint_auth_method": auth_method,
             "created_at": time.time(),
         }
 
         with self._locked_state():
-            disk_key, disk_clients, disk_revoked = self._read_and_validate_state_unlocked()
+            disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
             if not secrets.compare_digest(disk_key, self._signing_key):
                 raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
             now = time.time()
             pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+            pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
             while len(disk_clients) >= self.max_registered_clients:
                 oldest_k = next(iter(disk_clients))
                 disk_clients.pop(oldest_k, None)
             disk_clients[client_id] = client_record
 
-            payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked)
+            payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
             try:
                 write_secure_json_file(self._state_path, payload)
             except WindowsSecurityError as exc:
@@ -706,6 +934,7 @@ class OAuthProvider(AuthProvider):
 
             self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
             self._revoked_tokens = pruned_revoked
+            self._refresh_tokens = pruned_refresh
             self._prune_state()
 
         return JSONResponse(client_record, status_code=201, headers={"Access-Control-Allow-Origin": "*"})
@@ -727,7 +956,7 @@ class OAuthProvider(AuthProvider):
         # Reload clients from disk if unknown locally so clients registered in another process work
         if client_id and isinstance(client_id, str) and client_id not in self._clients:
             with self._locked_state():
-                _, disk_clients, _ = self._read_and_validate_state_unlocked()
+                _, disk_clients, _, _ = self._read_and_validate_state_unlocked()
                 self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
 
         # RFC 9700 Security BCP: If client_id or redirect_uri is invalid, NEVER redirect
@@ -778,6 +1007,17 @@ class OAuthProvider(AuthProvider):
         issuer = self._get_base_url(request)
         canonical_resource = self._get_canonical_resource(request)
 
+        # Enforce registered grant_types eligibility (RFC 6749 §4.1)
+        if "authorization_code" not in client.get("grant_types", []):
+            params = {
+                "error": "unauthorized_client",
+                "error_description": "Client is not registered for authorization_code grant.",
+                "iss": issuer,
+            }
+            if state:
+                params["state"] = state
+            return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
+
         # Validate response_type
         if response_type != "code":
             params = {
@@ -817,9 +1057,34 @@ class OAuthProvider(AuthProvider):
                 return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
         bound_resource = canonical_resource
 
-        # Scope ceiling check: requested vs server ceiling
-        requested_scope = SCOPE_WRITE if "write" in scope.lower() else SCOPE_READ
+        # Scope ceiling check: validate requested scopes and separate resource scopes from offline_access
+        raw_scope = qp.get("scope")
+        if raw_scope is None:
+            scope_tokens = [SCOPE_READ]
+        else:
+            scope_tokens = [s for s in str(raw_scope).split() if s]
+            if (
+                not scope_tokens
+                or any(s not in VALID_SCOPES for s in scope_tokens)
+                or not any(s in RESOURCE_SCOPES for s in scope_tokens)
+            ):
+                params = {
+                    "error": "invalid_scope",
+                    "error_description": "Requested scope is invalid or missing a resource scope.",
+                    "iss": issuer,
+                }
+                if state:
+                    params["state"] = state
+                return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
+
+        requested_scope = (
+            SCOPE_WRITE
+            if any(s.lower() in (SCOPE_WRITE, "write", "read_write") for s in scope_tokens)
+            else SCOPE_READ
+        )
+        offline_access_requested = SCOPE_OFFLINE_ACCESS in scope_tokens
         effective_mode = "read_write" if (self.permission_mode == "read_write" and requested_scope == SCOPE_WRITE) else "read_only"
+        display_scope = f"{requested_scope} {SCOPE_OFFLINE_ACCESS}" if offline_access_requested else requested_scope
 
         # Generate high-entropy transaction ID, CSRF token, and Host-Owner Approval PIN
         tx_id = secrets.token_urlsafe(32)
@@ -837,6 +1102,7 @@ class OAuthProvider(AuthProvider):
             "redirect_uri": redirect_uri,
             "dest_host": dest_host,
             "scope": requested_scope,
+            "offline_access": offline_access_requested,
             "effective_mode": effective_mode,
             "resource": bound_resource,
             "issuer": issuer,
@@ -852,7 +1118,7 @@ class OAuthProvider(AuthProvider):
         print("=" * 64)
         print(f" • Client:        {client_name} ({client_id})")
         print(f" • Target Host:   {dest_host}")
-        print(f" • Requested:     {requested_scope} (Effective Mode: {effective_mode.upper()})")
+        print(f" • Requested:     {display_scope} (Effective Mode: {effective_mode.upper()})")
         print(f" • Redirect URI:  {redirect_uri}")
         print(f" 👉 Operator Approval PIN: [ {pin} ]")
         print("    (Enter this 6-digit PIN in your browser to approve connection)")
@@ -862,7 +1128,7 @@ class OAuthProvider(AuthProvider):
         safe_client_name = html.escape(client_name)
         safe_client_id = html.escape(client_id)
         safe_dest_host = html.escape(dest_host)
-        safe_requested_scope = html.escape(requested_scope)
+        safe_requested_scope = html.escape(display_scope)
         safe_effective_mode = html.escape(effective_mode)
         safe_redirect_uri = html.escape(redirect_uri)
         safe_tx_id = html.escape(tx_id)
@@ -1008,6 +1274,7 @@ class OAuthProvider(AuthProvider):
             "redirect_uri": redirect_uri,
             "code_challenge": tx["code_challenge"],
             "scope": tx["scope"],
+            "offline_access": bool(tx.get("offline_access", False)),
             "effective_mode": tx["effective_mode"],
             "resource": tx.get("resource") or self._get_canonical_resource(request),
             "expires_at": time.time() + self.auth_code_ttl_seconds,
@@ -1024,19 +1291,89 @@ class OAuthProvider(AuthProvider):
         print(f"✅ OAuth authorization approved for {tx['client_name']} (Mode: {tx['effective_mode']})", flush=True)
         return RedirectResponse(success_url, status_code=302)
 
+    def _issue_access_token(
+        self,
+        client_id: str,
+        bound_resource: str,
+        scope: str,
+        effective_mode: str,
+    ) -> str:
+        """Mint and track a signed HMAC-SHA256 Bearer access token (resource scopes only)."""
+        jti = secrets.token_hex(16)
+        exp = int(time.time()) + self.token_ttl_seconds
+        token_payload = {
+            "typ": "access",
+            "sub": client_id,
+            "aud": bound_resource,
+            "scope": scope,
+            "mode": effective_mode,
+            "exp": exp,
+            "jti": jti,
+        }
+        access_token = self._mint_token(token_payload)
+        self._prune_state()
+        self._active_tokens[jti] = token_payload
+        return access_token
+
+    @staticmethod
+    def _token_error(error: str, description: str, status_code: int = 400) -> JSONResponse:
+        return JSONResponse(
+            {"error": error, "error_description": description},
+            status_code=status_code,
+            headers={
+                "Cache-Control": "no-store",
+                "Pragma": "no-cache",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+
+    @staticmethod
+    def _token_success(data: Dict[str, Any]) -> JSONResponse:
+        return JSONResponse(
+            data,
+            headers={
+                "Cache-Control": "no-store",
+                "Pragma": "no-cache",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+
+    def _revoke_refresh_family_unlocked(
+        self,
+        refresh_tokens: Dict[str, Dict[str, Any]],
+        revoked_tokens: Dict[str, float],
+        family_id: str,
+    ) -> bool:
+        """
+        Revoke all active/rotated refresh tokens in family_id (caller holds _locked_state).
+        Returns False without mutating state if adding the family's unexpired revocations
+        would exceed max_revoked_tokens.
+        """
+        family_members = [
+            (f_jti, f_rec)
+            for f_jti, f_rec in refresh_tokens.items()
+            if f_rec.get("family_id") == family_id and f_rec.get("status") != "revoked"
+        ]
+        new_revocations = [
+            (f_jti, float(f_rec["expires_at"]))
+            for f_jti, f_rec in family_members
+            if f_jti not in revoked_tokens
+        ]
+        if len(revoked_tokens) + len(new_revocations) > self.max_revoked_tokens:
+            return False
+        for f_jti, f_rec in family_members:
+            f_rec["status"] = "revoked"
+        for f_jti, exp_ts in new_revocations:
+            revoked_tokens[f_jti] = exp_ts
+        return True
+
     async def _handle_token(self, request: Request) -> JSONResponse:
         """
-        RFC 7636 Token Endpoint with atomic single-use code consumption and S256 PKCE verification.
+        RFC 7636 / OAuth 2.1 Token Endpoint supporting authorization_code and refresh_token grants.
         """
-        cors_headers = {"Access-Control-Allow-Origin": "*"}
         if request.method != "POST":
-            return JSONResponse(
-                {"error": "invalid_request", "error_description": "POST required"},
-                status_code=405,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_request", "POST required", status_code=405)
 
-        # Parse form or JSON body
         content_type = request.headers.get("content-type", "")
         if "application/json" in content_type:
             try:
@@ -1047,70 +1384,46 @@ class OAuthProvider(AuthProvider):
             body = await request.form()
 
         grant_type = body.get("grant_type")
+        if grant_type == "authorization_code":
+            return await self._handle_authorization_code_grant(request, body)
+        if grant_type == "refresh_token":
+            return await self._handle_refresh_token_grant(request, body)
+        return self._token_error(
+            "unsupported_grant_type",
+            "grant_type must be 'authorization_code' or 'refresh_token'",
+        )
+
+    async def _handle_authorization_code_grant(self, request: Request, body: Any) -> JSONResponse:
+        """Handle grant_type=authorization_code with atomic single-use code consumption and S256 PKCE."""
         code = body.get("code")
         redirect_uri = body.get("redirect_uri")
         client_id = body.get("client_id")
         code_verifier = body.get("code_verifier")
 
-        if grant_type != "authorization_code":
-            return JSONResponse(
-                {"error": "unsupported_grant_type", "error_description": "grant_type must be 'authorization_code'"},
-                status_code=400,
-                headers=cors_headers,
-            )
-
         if not code:
-            return JSONResponse(
-                {"error": "invalid_request", "error_description": "code is required"},
-                status_code=400,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_request", "code is required")
 
         # ATOMIC SINGLE-USE CODE CONSUMPTION & REPLAY DETECTION
         # The authorization code is popped immediately; failure on any subsequent check leaves it burned.
         auth_record = self._auth_codes.pop(code, None)
         if not auth_record:
-            return JSONResponse(
-                {
-                    "error": "invalid_grant",
-                    "error_description": "Authorization code is invalid, expired, or has already been used.",
-                },
-                status_code=400,
-                headers=cors_headers,
+            return self._token_error(
+                "invalid_grant",
+                "Authorization code is invalid, expired, or has already been used.",
             )
 
         if time.time() > auth_record["expires_at"]:
-            return JSONResponse(
-                {"error": "invalid_grant", "error_description": "Authorization code has expired."},
-                status_code=400,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_grant", "Authorization code has expired.")
 
-        # Exact client_id verification (RFC 6749 §4.1.3: required for public clients)
         if not client_id or auth_record["client_id"] != client_id:
-            return JSONResponse(
-                {"error": "invalid_grant", "error_description": "client_id mismatch or missing."},
-                status_code=400,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_grant", "client_id mismatch or missing.")
 
-        # Exact redirect_uri verification
         if not redirect_uri or auth_record["redirect_uri"] != redirect_uri:
-            return JSONResponse(
-                {"error": "invalid_grant", "error_description": "redirect_uri mismatch."},
-                status_code=400,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_grant", "redirect_uri mismatch.")
 
-        # RFC 7636 S256 PKCE verification
         if not code_verifier or not verify_pkce(code_verifier, auth_record["code_challenge"]):
-            return JSONResponse(
-                {"error": "invalid_grant", "error_description": "PKCE verification failed."},
-                status_code=400,
-                headers=cors_headers,
-            )
+            return self._token_error("invalid_grant", "PKCE verification failed.")
 
-        # RFC 8707 resource parameter verification
         canonical_resource = self._get_canonical_resource(request)
         bound_resource = auth_record.get("resource") or canonical_resource
         if "resource" in body:
@@ -1121,50 +1434,307 @@ class OAuthProvider(AuthProvider):
                 or norm_req_res != normalize_resource_uri(bound_resource)
                 or norm_req_res != normalize_resource_uri(canonical_resource)
             ):
-                return JSONResponse(
-                    {
-                        "error": "invalid_target",
-                        "error_description": "The requested resource does not match the authorized MCP resource.",
-                    },
-                    status_code=400,
-                    headers=cors_headers,
+                return self._token_error(
+                    "invalid_target",
+                    "The requested resource does not match the authorized MCP resource.",
                 )
 
-        # Mint signed Bearer Access Token
-        jti = secrets.token_hex(16)
-        exp = int(time.time()) + self.token_ttl_seconds
         scope = auth_record["scope"]
         effective_mode = auth_record["effective_mode"]
+        offline_access = bool(auth_record.get("offline_access", False))
 
-        token_payload = {
-            "sub": auth_record["client_id"],
-            "aud": bound_resource,
-            "scope": scope,
-            "mode": effective_mode,
-            "exp": exp,
-            "jti": jti,
-        }
-        access_token = self._mint_token(token_payload)
-        self._prune_state()
-        self._active_tokens[jti] = token_payload
+        client_record = self._clients.get(client_id)
+        if client_record is None:
+            with self._locked_state():
+                _, disk_clients, _, _ = self._read_and_validate_state_unlocked()
+                self._clients = {"mws-default-client": self._default_client_record(), **disk_clients}
+                client_record = self._clients.get(client_id)
 
-        resp_data = {
+        if not client_record or "authorization_code" not in client_record.get("grant_types", []):
+            return self._token_error(
+                "unauthorized_client",
+                "Client is not authorized to use grant_type=authorization_code.",
+            )
+
+        client_allows_refresh = bool(
+            "refresh_token" in client_record.get("grant_types", [])
+        )
+
+        refresh_token: Optional[str] = None
+        if offline_access and client_allows_refresh:
+            policy = self._resolve_client_refresh_policy(client_record)
+            with self._locked_state():
+                disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
+                if not secrets.compare_digest(disk_key, self._signing_key):
+                    raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+                now = time.time()
+                pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+                pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
+                if len(pruned_refresh) >= self.max_refresh_tokens:
+                    logger.warning(
+                        "OAuth refresh-token store reached capacity (%d); rejecting issuance.",
+                        self.max_refresh_tokens,
+                    )
+                    return self._token_error(
+                        "temporarily_unavailable",
+                        "Refresh token store is at capacity.",
+                        status_code=503,
+                    )
+
+                r_jti = secrets.token_hex(16)
+                family_id = secrets.token_hex(16)
+                issued_at = now
+                expires_at = issued_at + self.refresh_token_ttl_seconds
+                max_expires_at = issued_at + self.refresh_token_max_lifetime_seconds
+                refresh_payload = {
+                    "typ": "refresh",
+                    "sub": client_id,
+                    "aud": bound_resource,
+                    "scope": scope,
+                    "mode": effective_mode,
+                    "family_id": family_id,
+                    "iat": int(issued_at),
+                    "exp": int(expires_at),
+                    "jti": r_jti,
+                }
+                refresh_token = self._mint_token(refresh_payload)
+                token_hash = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+                pruned_refresh[r_jti] = {
+                    "token_hash": token_hash,
+                    "client_id": client_id,
+                    "aud": bound_resource,
+                    "scope": scope,
+                    "mode": effective_mode,
+                    "policy": policy,
+                    "family_id": family_id,
+                    "issued_at": float(issued_at),
+                    "expires_at": float(expires_at),
+                    "max_expires_at": float(max_expires_at),
+                    "last_used_at": None,
+                    "status": "active",
+                    "replaced_by": None,
+                }
+                state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
+                try:
+                    write_secure_json_file(self._state_path, state_payload)
+                except WindowsSecurityError as exc:
+                    raise OAuthStateError(f"Failed to persist OAuth refresh token: {exc}") from exc
+                self._revoked_tokens = pruned_revoked
+                self._refresh_tokens = pruned_refresh
+
+        access_token = self._issue_access_token(client_id, bound_resource, scope, effective_mode)
+        resp_data: Dict[str, Any] = {
             "access_token": access_token,
             "token_type": "Bearer",
             "expires_in": self.token_ttl_seconds,
-            "scope": scope,
+            "scope": f"{scope} {SCOPE_OFFLINE_ACCESS}" if refresh_token else scope,
         }
-        return JSONResponse(
-            resp_data,
-            headers={
-                "Cache-Control": "no-store",
-                "Pragma": "no-cache",
-                "Access-Control-Allow-Origin": "*",
-            },
+        if refresh_token:
+            resp_data["refresh_token"] = refresh_token
+        return self._token_success(resp_data)
+
+    async def _handle_refresh_token_grant(self, request: Request, body: Any) -> JSONResponse:
+        """Handle grant_type=refresh_token with policy-aware rotation/sliding expiry and replay detection."""
+        raw_refresh_token = body.get("refresh_token")
+        if not raw_refresh_token or not isinstance(raw_refresh_token, str):
+            return self._token_error("invalid_request", "refresh_token is required")
+
+        is_valid, payload, _ = self._verify_refresh_token_crypto(raw_refresh_token)
+        if not is_valid or not payload:
+            return self._token_error("invalid_grant", "Refresh token is invalid or malformed.")
+
+        req_client_id = body.get("client_id")
+        if not isinstance(req_client_id, str) or not req_client_id.strip() or req_client_id != payload["sub"]:
+            return self._token_error("invalid_grant", "client_id is required and must match the token client.")
+
+        canonical_resource = self._get_canonical_resource(request)
+        norm_canonical = normalize_resource_uri(canonical_resource)
+        norm_aud = normalize_resource_uri(payload["aud"])
+        if not norm_aud or not norm_canonical or norm_aud != norm_canonical:
+            return self._token_error("invalid_target", "Refresh token audience does not match this resource.")
+
+        if "resource" in body:
+            raw_resource = body.get("resource")
+            norm_req_res = normalize_resource_uri(raw_resource) if isinstance(raw_resource, str) else None
+            if not norm_req_res or norm_req_res != norm_aud or norm_req_res != norm_canonical:
+                return self._token_error(
+                    "invalid_target",
+                    "The requested resource does not match the authorized MCP resource.",
+                )
+
+        token_hash = hashlib.sha256(raw_refresh_token.encode("utf-8")).hexdigest()
+        r_jti = payload["jti"]
+        req_scope_raw = body.get("scope")
+
+        with self._locked_state():
+            disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
+            if not secrets.compare_digest(disk_key, self._signing_key):
+                raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+            all_clients = {"mws-default-client": self._default_client_record(), **disk_clients}
+            self._clients = all_clients
+
+            record = disk_refresh.get(r_jti)
+            if not record or not secrets.compare_digest(token_hash, record["token_hash"]):
+                return self._token_error("invalid_grant", "Refresh token is invalid or unrecognized.")
+
+            bound_client_id = record["client_id"]
+            if req_client_id != bound_client_id:
+                return self._token_error("invalid_grant", "client_id mismatch.")
+
+            client_record = all_clients.get(bound_client_id)
+            if not client_record or "refresh_token" not in client_record.get("grant_types", []):
+                return self._token_error("unauthorized_client", "Client is not eligible for refresh_token grant.")
+
+            if normalize_resource_uri(record["aud"]) != norm_canonical:
+                return self._token_error("invalid_target", "Refresh token audience does not match this resource.")
+
+            now = time.time()
+            # Replay detection: rotated token reuse revokes the entire active family
+            if record["status"] == "rotated":
+                pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+                if not self._revoke_refresh_family_unlocked(disk_refresh, pruned_revoked, record["family_id"]):
+                    logger.warning(
+                        "OAuth revocation store reached capacity (%d); cannot persist family revocation.",
+                        self.max_revoked_tokens,
+                    )
+                    return self._token_error(
+                        "temporarily_unavailable",
+                        "Token revocation store is at capacity.",
+                        status_code=503,
+                    )
+                pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
+                state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
+                try:
+                    write_secure_json_file(self._state_path, state_payload)
+                except WindowsSecurityError as exc:
+                    raise OAuthStateError(f"Failed to persist refresh-token family revocation: {exc}") from exc
+                self._revoked_tokens = pruned_revoked
+                self._refresh_tokens = pruned_refresh
+                return self._token_error("invalid_grant", "Refresh token has already been rotated.")
+
+            if record["status"] == "revoked" or r_jti in disk_revoked:
+                return self._token_error("invalid_grant", "Refresh token has been revoked.")
+
+            if now > record["expires_at"] or now > record["max_expires_at"]:
+                return self._token_error("invalid_grant", "Refresh token has expired.")
+
+            # Scope subset enforcement (no escalation; require at least one resource scope)
+            granted_resource_scope = record["scope"]
+            if req_scope_raw is not None:
+                if not isinstance(req_scope_raw, str):
+                    return self._token_error("invalid_scope", "Invalid scope parameter.")
+                req_tokens = [s for s in req_scope_raw.split() if s]
+                allowed_resource_scopes = {SCOPE_READ, SCOPE_WRITE} if granted_resource_scope == SCOPE_WRITE else {SCOPE_READ}
+                allowed_all = allowed_resource_scopes | {SCOPE_OFFLINE_ACCESS}
+                if not req_tokens or any(s not in allowed_all for s in req_tokens):
+                    return self._token_error("invalid_scope", "Requested scope exceeds original grant.")
+                has_resource_scope = any(s in allowed_resource_scopes for s in req_tokens)
+                if not has_resource_scope:
+                    return self._token_error(
+                        "invalid_scope",
+                        "Requested scope must include a resource permission (mcp:read or mcp:write).",
+                    )
+                if SCOPE_WRITE in req_tokens:
+                    granted_resource_scope = SCOPE_WRITE
+                elif SCOPE_READ in req_tokens:
+                    granted_resource_scope = SCOPE_READ
+
+            granted_mode = (
+                "read_write"
+                if (self.permission_mode == "read_write" and granted_resource_scope == SCOPE_WRITE)
+                else "read_only"
+            )
+
+            pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+            pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
+            policy = record["policy"]
+
+            if policy == "rotating":
+                if len(pruned_refresh) >= self.max_refresh_tokens:
+                    return self._token_error(
+                        "temporarily_unavailable",
+                        "Refresh token store is at capacity.",
+                        status_code=503,
+                    )
+                if r_jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
+                    return self._token_error(
+                        "temporarily_unavailable",
+                        "Token revocation store is at capacity.",
+                        status_code=503,
+                    )
+
+                new_r_jti = secrets.token_hex(16)
+                new_expires_at = min(now + self.refresh_token_ttl_seconds, record["max_expires_at"])
+                new_refresh_payload = {
+                    "typ": "refresh",
+                    "sub": bound_client_id,
+                    "aud": record["aud"],
+                    "scope": granted_resource_scope,
+                    "mode": granted_mode,
+                    "family_id": record["family_id"],
+                    "iat": int(now),
+                    "exp": int(new_expires_at),
+                    "jti": new_r_jti,
+                }
+                returned_refresh_token = self._mint_token(new_refresh_payload)
+                new_hash = hashlib.sha256(returned_refresh_token.encode("utf-8")).hexdigest()
+
+                if r_jti in pruned_refresh:
+                    pruned_refresh[r_jti]["status"] = "rotated"
+                    pruned_refresh[r_jti]["replaced_by"] = new_r_jti
+                    pruned_refresh[r_jti]["last_used_at"] = float(now)
+                pruned_revoked[r_jti] = float(record["expires_at"])
+
+                pruned_refresh[new_r_jti] = {
+                    "token_hash": new_hash,
+                    "client_id": bound_client_id,
+                    "aud": record["aud"],
+                    "scope": granted_resource_scope,
+                    "mode": granted_mode,
+                    "policy": "rotating",
+                    "family_id": record["family_id"],
+                    "issued_at": float(now),
+                    "expires_at": float(new_expires_at),
+                    "max_expires_at": float(record["max_expires_at"]),
+                    "last_used_at": None,
+                    "status": "active",
+                    "replaced_by": None,
+                }
+            else:
+                # Sliding policy (e.g. Gemini Connected Apps Persistent Linking):
+                # Return the exact same refresh_token and extend backend expires_at up to max_expires_at.
+                new_expires_at = min(now + self.refresh_token_ttl_seconds, record["max_expires_at"])
+                if r_jti in pruned_refresh:
+                    pruned_refresh[r_jti]["expires_at"] = float(new_expires_at)
+                    pruned_refresh[r_jti]["last_used_at"] = float(now)
+                returned_refresh_token = raw_refresh_token
+
+            state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
+            try:
+                write_secure_json_file(self._state_path, state_payload)
+            except WindowsSecurityError as exc:
+                raise OAuthStateError(f"Failed to persist OAuth refresh-token update: {exc}") from exc
+            self._revoked_tokens = pruned_revoked
+            self._refresh_tokens = pruned_refresh
+
+        access_token = self._issue_access_token(
+            bound_client_id,
+            record["aud"],
+            granted_resource_scope,
+            granted_mode,
+        )
+        return self._token_success(
+            {
+                "access_token": access_token,
+                "token_type": "Bearer",
+                "expires_in": self.token_ttl_seconds,
+                "scope": granted_resource_scope,
+                "refresh_token": returned_refresh_token,
+            }
         )
 
     async def _handle_revoke(self, request: Request) -> JSONResponse:
-        """RFC 7009 Token Revocation endpoint with HMAC signature verification."""
+        """RFC 7009 Token Revocation endpoint supporting both access and refresh tokens."""
         if request.method != "POST":
             return JSONResponse(
                 {"error": "invalid_request"},
@@ -1183,19 +1753,74 @@ class OAuthProvider(AuthProvider):
 
         token = body.get("token")
         if token and isinstance(token, str):
+            canonical_resource = self._get_canonical_resource(request)
+            norm_canonical = normalize_resource_uri(canonical_resource)
+
+            # Check if it's a refresh token first
+            is_refresh, r_payload, _ = self._verify_refresh_token_crypto(token)
+            if is_refresh and r_payload and normalize_resource_uri(r_payload["aud"]) == norm_canonical:
+                r_jti = r_payload["jti"]
+                with self._locked_state():
+                    disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
+                    if not secrets.compare_digest(disk_key, self._signing_key):
+                        raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
+                    now = time.time()
+                    pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+                    pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
+                    record = pruned_refresh.get(r_jti)
+                    if record is not None:
+                        exp_ts = float(record["expires_at"])
+                        if not self._revoke_refresh_family_unlocked(pruned_refresh, pruned_revoked, record["family_id"]):
+                            logger.warning(
+                                "OAuth revocation store reached capacity (%d); rejecting new revocation.",
+                                self.max_revoked_tokens,
+                            )
+                            return JSONResponse(
+                                {
+                                    "error": "temporarily_unavailable",
+                                    "error_description": "Token revocation store is at capacity.",
+                                },
+                                status_code=503,
+                                headers={"Access-Control-Allow-Origin": "*"},
+                            )
+                        if r_jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
+                            logger.warning(
+                                "OAuth revocation store reached capacity (%d); rejecting new revocation.",
+                                self.max_revoked_tokens,
+                            )
+                            return JSONResponse(
+                                {
+                                    "error": "temporarily_unavailable",
+                                    "error_description": "Token revocation store is at capacity.",
+                                },
+                                status_code=503,
+                                headers={"Access-Control-Allow-Origin": "*"},
+                            )
+                        pruned_revoked[r_jti] = max(exp_ts, pruned_revoked.get(r_jti, 0.0))
+                        state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
+                        try:
+                            write_secure_json_file(self._state_path, state_payload)
+                        except WindowsSecurityError as exc:
+                            raise OAuthStateError(f"Failed to persist OAuth token revocation: {exc}") from exc
+                        self._revoked_tokens = pruned_revoked
+                        self._refresh_tokens = pruned_refresh
+                return JSONResponse({"status": "revoked"}, headers={"Access-Control-Allow-Origin": "*"})
+
+            # Otherwise check access token
             is_valid, payload, _ = self._verify_token(
                 token,
-                expected_resource=self._get_canonical_resource(request),
+                expected_resource=canonical_resource,
             )
             if is_valid and payload:
                 jti = payload.get("jti")
                 if jti:
                     with self._locked_state():
-                        disk_key, disk_clients, disk_revoked = self._read_and_validate_state_unlocked()
+                        disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
                         if not secrets.compare_digest(disk_key, self._signing_key):
                             raise OAuthStateError("Persisted OAuth signing key changed unexpectedly.")
                         now = time.time()
                         pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
+                        pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
                         if jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
                             logger.warning("OAuth revocation store reached capacity (%d); rejecting new revocation.", self.max_revoked_tokens)
                             return JSONResponse(
@@ -1208,12 +1833,13 @@ class OAuthProvider(AuthProvider):
                             )
                         exp_ts = float(payload.get("exp", now + self.token_ttl_seconds))
                         pruned_revoked[jti] = exp_ts
-                        state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked)
+                        state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
                         try:
                             write_secure_json_file(self._state_path, state_payload)
                         except WindowsSecurityError as exc:
                             raise OAuthStateError(f"Failed to persist OAuth token revocation: {exc}") from exc
                         self._revoked_tokens = pruned_revoked
+                        self._refresh_tokens = pruned_refresh
                         self._active_tokens.pop(jti, None)
         return JSONResponse({"status": "revoked"}, headers={"Access-Control-Allow-Origin": "*"})
 

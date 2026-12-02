@@ -1876,3 +1876,856 @@ def test_phase3_client_capacity_boundary_consistent(tmp_path):
     assert registered_ids[2] in provider._clients
     disk_clients_after = json.loads(state_file.read_text(encoding="utf-8"))["clients"]
     assert set(disk_clients_after.keys()) == {registered_ids[1], registered_ids[2]}
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Refresh-Token Lifecycle & Provider Policies
+# ---------------------------------------------------------------------------
+
+
+def _phase4_complete_auth_code_flow(
+    client: TestClient,
+    provider: OAuthProvider,
+    client_id: str,
+    redirect_uri: str,
+    *,
+    scope: str = f"{SCOPE_READ} offline_access",
+    resource: str = "https://tunnel.example.com/mcp",
+):
+    """Helper to run PKCE authorize -> approve -> token exchange in tests."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    res_auth = client.get(
+        "/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "scope": scope,
+            "state": "p4_state",
+            "resource": resource,
+        },
+        follow_redirects=False,
+    )
+    assert res_auth.status_code == 200
+    tx_id, tx = next(reversed(provider._pending_authorizations.items()))
+    res_approve = client.post(
+        "/oauth/approve",
+        data={
+            "tx_id": tx_id,
+            "csrf_token": tx["csrf_token"],
+            "operator_pin": tx["pin"],
+            "action": "approve",
+        },
+        follow_redirects=False,
+    )
+    assert res_approve.status_code == 302
+    loc = urllib.parse.urlsplit(res_approve.headers["location"])
+    code = urllib.parse.parse_qs(loc.query)["code"][0]
+    res_token = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": resource,
+        },
+    )
+    return res_token
+
+
+def test_phase4_discovery_and_scope_separation(tmp_path):
+    """
+    Phase 4:
+    - AS discovery advertises refresh_token and offline_access.
+    - Protected resource discovery keeps resource scopes (mcp:read, mcp:write).
+    - Access token internal scope claim excludes offline_access.
+    """
+    state_file = tmp_path / "oauth_p4_disc.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(permission_mode="read_write", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_write")
+
+    with TestClient(app) as client:
+        as_meta = client.get("/.well-known/oauth-authorization-server").json()
+        assert "refresh_token" in as_meta["grant_types_supported"]
+        assert "offline_access" in as_meta["scopes_supported"]
+
+        prm_meta = client.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert set(prm_meta["scopes_supported"]) == {SCOPE_READ, SCOPE_WRITE}
+
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "P4 Client",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        assert reg.status_code == 201
+        cid = reg.json()["client_id"]
+
+        tok_resp = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_WRITE} offline_access",
+            resource=f"{public_url}/mcp",
+        )
+        assert tok_resp.status_code == 200
+        body = tok_resp.json()
+        assert body["refresh_token"]
+        assert body["scope"] == f"{SCOPE_WRITE} offline_access"
+
+        # Access token payload contains only resource scope (not offline_access)
+        ok, access_claims, _ = provider._verify_token(body["access_token"], expected_resource=f"{public_url}/mcp")
+        assert ok is True
+        assert access_claims["typ"] == "access"
+        assert access_claims["scope"] == SCOPE_WRITE
+        assert access_claims["mode"] == "read_write"
+
+        # Refresh token cannot be used as Bearer access token on /mcp
+        mcp_resp = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {body['refresh_token']}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_resp.status_code == 401
+
+        # Access token cannot be submitted as refresh_token
+        bad_refresh = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": body["access_token"], "client_id": cid},
+        )
+        assert bad_refresh.status_code == 400
+        assert bad_refresh.json()["error"] == "invalid_grant"
+
+
+def test_phase4_ineligible_client_and_missing_offline_access(tmp_path):
+    """
+    Phase 4:
+    - Client without refresh_token in grant_types or without offline_access scope receives no refresh_token.
+    - Unsupported grant_types / auth methods are rejected at /oauth/register.
+    """
+    state_file = tmp_path / "oauth_p4_elig.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        # Reject unsupported grant_type at registration
+        bad_reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Bad Grant Client",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["client_credentials"],
+            },
+        )
+        assert bad_reg.status_code == 400
+
+        # Client with authorization_code only
+        reg_auth_only = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Auth Only",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code"],
+            },
+        )
+        assert reg_auth_only.status_code == 201
+        cid_auth_only = reg_auth_only.json()["client_id"]
+
+        resp1 = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid_auth_only,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_READ} offline_access",
+            resource=f"{public_url}/mcp",
+        )
+        assert resp1.status_code == 200
+        assert "refresh_token" not in resp1.json()
+
+        # Client with refresh_token grant_type, but offline_access omitted from authorize scope
+        reg_rt = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "RT Capable",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        assert reg_rt.status_code == 201
+        cid_rt = reg_rt.json()["client_id"]
+
+        resp2 = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid_rt,
+            "https://client.example.com/cb",
+            scope=SCOPE_READ,
+            resource=f"{public_url}/mcp",
+        )
+        assert resp2.status_code == 200
+        assert "refresh_token" not in resp2.json()
+
+
+def test_phase4_rotating_policy_and_replay_family_revocation(tmp_path):
+    """
+    Phase 4:
+    - Default public-client policy is 'rotating' (never inferred from redirect URI domains or DCR).
+    - Refresh rotates to a new refresh_token and marks the old token rotated.
+    - Reusing a rotated refresh_token fails with invalid_grant and revokes the active family.
+    """
+    state_file = tmp_path / "oauth_p4_rot.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(permission_mode="read_write", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_write")
+
+    with TestClient(app) as client:
+        # Even with a googleusercontent redirect URI and untrusted DCR refresh_policy='sliding',
+        # public clients default to 'rotating'.
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Public Rotating Client",
+                "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/abc"],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "refresh_policy": "sliding",
+            },
+        )
+        assert reg.status_code == 201
+        cid = reg.json()["client_id"]
+        assert "refresh_policy" not in reg.json()
+
+        tok1 = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid,
+            "https://oauth-redirect.googleusercontent.com/r/abc",
+            scope=f"{SCOPE_WRITE} offline_access",
+            resource=f"{public_url}/mcp",
+        ).json()
+        rt1 = tok1["refresh_token"]
+
+        # First refresh succeeds and rotates rt1 -> rt2
+        ref1 = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt1,
+                "client_id": cid,
+                "resource": f"{public_url}/mcp",
+            },
+        )
+        assert ref1.status_code == 200
+        ref1_body = ref1.json()
+        rt2 = ref1_body["refresh_token"]
+        assert rt2 != rt1
+        assert ref1_body["scope"] == SCOPE_WRITE
+
+        # Verify new access token works on /mcp
+        mcp_ok = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {ref1_body['access_token']}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_ok.status_code != 401
+
+        # Replay of rt1 fails and revokes active rt2 (family revocation)
+        replay = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": cid},
+        )
+        assert replay.status_code == 400
+        assert replay.json()["error"] == "invalid_grant"
+
+        rt2_after_replay = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": cid},
+        )
+        assert rt2_after_replay.status_code == 400
+        assert rt2_after_replay.json()["error"] == "invalid_grant"
+
+
+def test_phase4_sliding_policy_for_persistent_linking(tmp_path):
+    """
+    Phase 4:
+    - Explicit server-side refresh_policy='sliding' (Gemini Connected Apps Persistent Linking)
+      returns the exact same refresh_token and extends backend expires_at up to max_expires_at.
+    """
+    state_file = tmp_path / "oauth_p4_slide.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        refresh_policy="sliding",
+        refresh_token_ttl_seconds=60,
+        refresh_token_max_lifetime_seconds=120,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Gemini Persistent Client",
+                "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/test"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        cid = reg.json()["client_id"]
+        tok = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid,
+            "https://oauth-redirect.googleusercontent.com/r/test",
+            scope=f"{SCOPE_READ} offline_access",
+            resource=f"{public_url}/mcp",
+        ).json()
+        rt = tok["refresh_token"]
+        r_jti = provider._verify_refresh_token_crypto(rt)[1]["jti"]
+        initial_exp = provider._refresh_tokens[r_jti]["expires_at"]
+        max_exp = provider._refresh_tokens[r_jti]["max_expires_at"]
+
+        time.sleep(0.05)
+        ref = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt, "client_id": cid},
+        )
+        assert ref.status_code == 200
+        assert ref.json()["refresh_token"] == rt
+        assert provider._refresh_tokens[r_jti]["expires_at"] >= initial_exp
+        assert provider._refresh_tokens[r_jti]["expires_at"] <= max_exp
+
+
+def test_phase4_refresh_rejection_paths_and_revocation(tmp_path):
+    """
+    Phase 4:
+    - Rejects invalid token, wrong client_id, wrong resource, scope escalation,
+      unsupported grant_type, expired refresh token, and revoked refresh token.
+    - Allows downscoping (mcp:write -> mcp:read).
+    - RFC 7009 /oauth/revoke returns 200 for both valid and invalid tokens.
+    """
+    state_file = tmp_path / "oauth_p4_rej.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(permission_mode="read_write", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_write")
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Rej Client",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        cid = reg.json()["client_id"]
+
+        # Read-only grant for scope escalation test
+        rt_read = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_READ} offline_access",
+            resource=f"{public_url}/mcp",
+        ).json()["refresh_token"]
+
+        assert client.post("/oauth/token", data={"grant_type": "password"}).status_code == 400
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": "bad.tok", "client_id": cid}).json()["error"] == "invalid_grant"
+        # Missing / empty client_id rejected on public-client refresh
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read}).json()["error"] == "invalid_grant"
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": "   "}).json()["error"] == "invalid_grant"
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": "wrong"}).json()["error"] == "invalid_grant"
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": cid, "resource": "https://other.example.com/mcp"}).json()["error"] == "invalid_target"
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": cid, "scope": SCOPE_WRITE}).json()["error"] == "invalid_scope"
+        # offline_access-only scope on refresh rejected
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": cid, "scope": "offline_access"}).json()["error"] == "invalid_scope"
+
+        # Unsupported scope at /oauth/authorize rejected with invalid_scope redirect + iss
+        bad_auth = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(b"x" * 48).digest()).decode("ascii").rstrip("="),
+                "code_challenge_method": "S256",
+                "scope": "mcp:read unknown:admin",
+                "state": "s_bad",
+            },
+            follow_redirects=False,
+        )
+        assert bad_auth.status_code == 302
+        bad_q = urllib.parse.parse_qs(urllib.parse.urlsplit(bad_auth.headers["location"]).query)
+        assert bad_q["error"] == ["invalid_scope"]
+        assert bad_q["iss"] == [public_url]
+        assert bad_q["state"] == ["s_bad"]
+
+        # Write grant for downscoping + rotation preservation + revocation + expiry tests
+        rt_write = _phase4_complete_auth_code_flow(
+            client,
+            provider,
+            cid,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_WRITE} offline_access",
+            resource=f"{public_url}/mcp",
+        ).json()["refresh_token"]
+
+        down = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt_write, "client_id": cid, "scope": SCOPE_READ},
+        )
+        assert down.status_code == 200
+        assert down.json()["scope"] == SCOPE_READ
+        rt_next = down.json()["refresh_token"]
+
+        # Subsequent refresh on replacement token must stay read-only and reject mcp:write escalation
+        escalation = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt_next, "client_id": cid, "scope": SCOPE_WRITE},
+        )
+        assert escalation.status_code == 400
+        assert escalation.json()["error"] == "invalid_scope"
+
+        still_read = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": rt_next, "client_id": cid},
+        )
+        assert still_read.status_code == 200
+        assert still_read.json()["scope"] == SCOPE_READ
+        ok_acc, claims_acc, _ = provider._verify_token(still_read.json()["access_token"], expected_resource=f"{public_url}/mcp")
+        assert ok_acc is True
+        assert claims_acc["scope"] == SCOPE_READ
+        assert claims_acc["mode"] == "read_only"
+        rt_next = still_read.json()["refresh_token"]
+
+        # Revoke rt_next via /oauth/revoke
+        rev_ok = client.post("/oauth/revoke", data={"token": rt_next, "token_type_hint": "refresh_token"})
+        assert rev_ok.status_code == 200
+        # RFC 7009: invalid or already-revoked tokens also return 200 without leaking state
+        assert client.post("/oauth/revoke", data={"token": rt_next}).status_code == 200
+        assert client.post("/oauth/revoke", data={"token": "completely.invalid.token"}).status_code == 200
+
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_next, "client_id": cid}).json()["error"] == "invalid_grant"
+
+        # Expired refresh token rejected
+        from mcp_win_stdio.core.hub.security import write_secure_json_file
+
+        r_jti = provider._verify_refresh_token_crypto(rt_read)[1]["jti"]
+        with provider._locked_state():
+            k, c, rev, rf = provider._read_and_validate_state_unlocked()
+            rf[r_jti]["expires_at"] = time.time() - 5.0
+            write_secure_json_file(state_file, provider._build_state_payload(k, c, rev, rf))
+        assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_read, "client_id": cid}).json()["error"] == "invalid_grant"
+
+
+def test_phase4_concurrency_cross_process_persistence_and_capacity(tmp_path, monkeypatch):
+    """
+    Phase 4:
+    - Concurrent rotating refresh requests cannot both succeed.
+    - Cross-process refresh & revocation visibility across separate OAuthProvider instances.
+    - Restart reload preserves refresh tokens; malformed refresh_tokens or write failure fails closed.
+    - Backward compatibility with Phase 3 state files lacking 'refresh_tokens'.
+    - Capacity exhaustion returns 503 without evicting unexpired revocations.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mcp_win_stdio.core.hub.security import WindowsSecurityError, write_secure_json_file
+
+    state_file = tmp_path / "oauth_p4_conc.json"
+    public_url = "https://tunnel.example.com"
+    prov_a = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app_a = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_a, permission_mode="read_only")
+
+    with TestClient(app_a) as client_a:
+        cid = client_a.post(
+            "/oauth/register",
+            json={
+                "client_name": "Conc Client",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+        rt = _phase4_complete_auth_code_flow(
+            client_a,
+            prov_a,
+            cid,
+            "https://client.example.com/cb",
+            scope=f"{SCOPE_READ} offline_access",
+            resource=f"{public_url}/mcp",
+        ).json()["refresh_token"]
+
+    # Concurrent refresh race across two threads/clients sharing the same state_file
+    def _do_refresh(_: int) -> int:
+        p = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+        a = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=p, permission_mode="read_only")
+        with TestClient(a) as c:
+            return c.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt, "client_id": cid}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_do_refresh, [1, 2]))
+    assert sorted(results) == [200, 400]
+
+    # Cross-process visibility: fresh provider sees the rotated state and rejects rt
+    prov_b = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app_b = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_b, permission_mode="read_only")
+    with TestClient(app_b) as client_b:
+        assert client_b.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt, "client_id": cid}).status_code == 400
+
+    # Backward compatibility: Phase 3 file without 'refresh_tokens' loads cleanly
+    legacy_file = tmp_path / "legacy_p3.json"
+    legacy_payload = {
+        "schema_version": 1,
+        "signing_key_b64": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("="),
+        "clients": {},
+        "revoked_tokens": {},
+    }
+    write_secure_json_file(legacy_file, legacy_payload)
+    legacy_prov = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=legacy_file)
+    assert legacy_prov._refresh_tokens == {}
+
+    # Malformed refresh_tokens fails closed
+    bad_file = tmp_path / "bad_rt.json"
+    bad_payload = {**legacy_payload, "refresh_tokens": {"bad_jti": {"token_hash": "not-hex"}}}
+    write_secure_json_file(bad_file, bad_payload)
+    with pytest.raises(OAuthStateError):
+        OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=bad_file)
+
+    # Capacity exhaustion returns 503 without evicting unexpired revocations
+    cap_file = tmp_path / "cap_rt.json"
+    cap_prov = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=cap_file,
+        max_refresh_tokens=1,
+    )
+    cap_app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=cap_prov, permission_mode="read_only")
+    with TestClient(cap_app) as cap_client:
+        cap_cid = cap_client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Cap RT",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+        first = _phase4_complete_auth_code_flow(
+            cap_client, cap_prov, cap_cid, "https://client.example.com/cb", resource=f"{public_url}/mcp"
+        )
+        assert first.status_code == 200
+        second = _phase4_complete_auth_code_flow(
+            cap_client, cap_prov, cap_cid, "https://client.example.com/cb", resource=f"{public_url}/mcp"
+        )
+        assert second.status_code == 503
+        assert second.json()["error"] == "temporarily_unavailable"
+
+        # Atomic persistence failure fails closed with OAuthStateError
+        monkeypatch.setattr(
+            "mcp_win_stdio.core.tunnel_auth.oauth.write_secure_json_file",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(WindowsSecurityError("disk full")),
+        )
+        with pytest.raises(OAuthStateError):
+            cap_client.post("/oauth/revoke", data={"token": first.json()["refresh_token"]})
+
+
+def test_phase4_per_client_policy_isolation_and_persistence_failures(tmp_path, monkeypatch):
+    """
+    Phase 4:
+    - Per-client client_refresh_policies isolates sliding policy to explicit client_ids
+      without affecting unrelated public clients (which remain 'rotating').
+    - Default client mws-default-client is eligible for refresh_token when offline_access is granted.
+    - Persistence failures during issuance, rotation, sliding update, and family replay revocation
+      fail closed with OAuthStateError without mutating in-memory state.
+    - Family revocation fails closed with 503 when max_revoked_tokens is exhausted.
+    """
+    from mcp_win_stdio.core.hub.security import WindowsSecurityError, write_secure_json_file
+
+    state_file = tmp_path / "oauth_p4_iso.json"
+    public_url = "https://tunnel.example.com"
+    prov = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        refresh_token_ttl_seconds=60,
+        refresh_token_max_lifetime_seconds=120,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        c_gem = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Gemini Client",
+                "redirect_uris": ["https://client.example.com/gem"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+        c_pub = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Public Client",
+                "redirect_uris": ["https://client.example.com/pub"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+
+    # Reload provider with per-client policy: only c_gem is sliding, c_pub and mws-default-client stay rotating
+    prov2 = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        client_refresh_policies={c_gem: "sliding"},
+        refresh_token_ttl_seconds=60,
+        refresh_token_max_lifetime_seconds=120,
+    )
+    app2 = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov2, permission_mode="read_only")
+
+    with TestClient(app2) as client2:
+        rt_gem = _phase4_complete_auth_code_flow(
+            client2, prov2, c_gem, "https://client.example.com/gem", resource=f"{public_url}/mcp"
+        ).json()["refresh_token"]
+        rt_pub = _phase4_complete_auth_code_flow(
+            client2, prov2, c_pub, "https://client.example.com/pub", resource=f"{public_url}/mcp"
+        ).json()["refresh_token"]
+        # mws-default-client also eligible
+        rt_def = _phase4_complete_auth_code_flow(
+            client2, prov2, "mws-default-client", "http://127.0.0.1:9999/cb", resource=f"{public_url}/mcp"
+        ).json()["refresh_token"]
+        assert rt_def
+
+        # c_gem slides (same token), c_pub rotates (new token)
+        gem_ref = client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_gem, "client_id": c_gem})
+        assert gem_ref.status_code == 200
+        assert gem_ref.json()["refresh_token"] == rt_gem
+
+        pub_ref = client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_pub, "client_id": c_pub})
+        assert pub_ref.status_code == 200
+        rt_pub_2 = pub_ref.json()["refresh_token"]
+        assert rt_pub_2 != rt_pub
+
+        # Test persistence failures across all 4 mutation paths
+        orig_write = write_secure_json_file
+        monkeypatch.setattr(
+            "mcp_win_stdio.core.tunnel_auth.oauth.write_secure_json_file",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(WindowsSecurityError("disk full")),
+        )
+
+        # 1) Initial refresh-token issuance failure
+        pre_count = len(prov2._refresh_tokens)
+        with pytest.raises(OAuthStateError):
+            _phase4_complete_auth_code_flow(
+                client2, prov2, c_pub, "https://client.example.com/pub", resource=f"{public_url}/mcp"
+            )
+        assert len(prov2._refresh_tokens) == pre_count
+
+        # 2) Rotating exchange failure
+        pub2_jti = prov2._verify_refresh_token_crypto(rt_pub_2)[1]["jti"]
+        with pytest.raises(OAuthStateError):
+            client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_pub_2, "client_id": c_pub})
+        assert prov2._refresh_tokens[pub2_jti]["status"] == "active"
+
+        # 3) Sliding update failure
+        gem_jti = prov2._verify_refresh_token_crypto(rt_gem)[1]["jti"]
+        prev_gem_exp = prov2._refresh_tokens[gem_jti]["expires_at"]
+        with pytest.raises(OAuthStateError):
+            client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_gem, "client_id": c_gem})
+        assert prov2._refresh_tokens[gem_jti]["expires_at"] == prev_gem_exp
+
+        # 4) Family-wide replay revocation failure
+        with pytest.raises(OAuthStateError):
+            client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_pub, "client_id": c_pub})
+        assert prov2._refresh_tokens[pub2_jti]["status"] == "active"
+
+        monkeypatch.setattr("mcp_win_stdio.core.tunnel_auth.oauth.write_secure_json_file", orig_write)
+
+    # Family revocation fails closed with 503 when max_revoked_tokens is exhausted
+    cap_rev_file = tmp_path / "oauth_p4_revcap.json"
+    prov_cap = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=cap_rev_file,
+        max_revoked_tokens=1,
+    )
+    app_cap = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov_cap, permission_mode="read_only")
+    with TestClient(app_cap) as c_cap:
+        cid_cap = c_cap.post(
+            "/oauth/register",
+            json={
+                "client_name": "RevCap",
+                "redirect_uris": ["https://client.example.com/rc"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+        rt_c1 = _phase4_complete_auth_code_flow(
+            c_cap, prov_cap, cid_cap, "https://client.example.com/rc", resource=f"{public_url}/mcp"
+        ).json()["refresh_token"]
+        # Rotate once -> revokes rt_c1 (1/1 revocation slot used)
+        rt_c2 = c_cap.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_c1, "client_id": cid_cap}).json()["refresh_token"]
+        c2_jti = prov_cap._verify_refresh_token_crypto(rt_c2)[1]["jti"]
+        # Replay rt_c1 -> revoking active rt_c2 would exceed max_revoked_tokens=1 -> fails closed 503
+        replay_cap = c_cap.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_c1, "client_id": cid_cap})
+        assert replay_cap.status_code == 503
+        assert replay_cap.json()["error"] == "temporarily_unavailable"
+        assert prov_cap._refresh_tokens[c2_jti]["status"] == "active"
+
+
+def test_phase4_rejects_refresh_only_registration_and_missing_auth_code_grant(tmp_path):
+    """
+    Phase 4 regression:
+    - /oauth/register rejects grant_types omitting 'authorization_code' (e.g., ['refresh_token']).
+    - /oauth/authorize and /oauth/token both reject clients lacking 'authorization_code'
+      in grant_types with 'unauthorized_client' without issuing codes or tokens.
+    """
+    state_file = tmp_path / "oauth_p4_grant_boundary.json"
+    public_url = "https://tunnel.example.com"
+    prov = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        # 1) Registration omitting authorization_code is rejected
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "RefreshOnly",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["refresh_token"],
+            },
+        )
+        assert reg.status_code == 400
+        assert reg.json()["error"] == "invalid_client_metadata"
+        assert len(prov._clients) == 1  # only mws-default-client
+
+        # 2) Even if a client record in memory lacks authorization_code, authorize & token reject it
+        cid = "mws_client_refresh_only"
+        prov._clients[cid] = {
+            "client_id": cid,
+            "client_name": "LegacyRefreshOnly",
+            "redirect_uris": ["https://client.example.com/cb"],
+            "grant_types": ["refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "created_at": time.time(),
+        }
+        verifier, challenge = _generate_pkce_pair()
+        auth_resp = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "mcp:read offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": "st_grant",
+            },
+            follow_redirects=False,
+        )
+        assert auth_resp.status_code == 302
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_resp.headers["location"]).query)
+        assert qs["error"] == ["unauthorized_client"]
+        assert qs["iss"] == [public_url]
+        assert qs["state"] == ["st_grant"]
+        assert len(prov._pending_authorizations) == 0
+        assert len(prov._auth_codes) == 0
+
+        # 3) Token endpoint also enforces authorization_code grant eligibility
+        prov._auth_codes["code_no_grant"] = {
+            "client_id": cid,
+            "redirect_uri": "https://client.example.com/cb",
+            "code_challenge": challenge,
+            "scope": "mcp:read",
+            "effective_mode": "read_only",
+            "offline_access": False,
+            "resource": f"{public_url}/mcp",
+            "expires_at": time.time() + 60,
+        }
+        tok_resp = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": "code_no_grant",
+                "redirect_uri": "https://client.example.com/cb",
+                "client_id": cid,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok_resp.status_code == 400
+        tok_body = tok_resp.json()
+        assert tok_body["error"] == "unauthorized_client"
+        assert "access_token" not in tok_body
+        assert "refresh_token" not in tok_body
+
+
+def test_phase4_rejects_offline_access_without_resource_scope(tmp_path):
+    """
+    Phase 4 regression:
+    - /oauth/authorize rejects scope='offline_access' without a resource scope (mcp:read/mcp:write)
+      with invalid_scope and issues no pending authorization, code, or tokens.
+    """
+    state_file = tmp_path / "oauth_p4_offline_only.json"
+    public_url = "https://tunnel.example.com"
+    prov = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=prov, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        cid = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "ScopeCheck",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        ).json()["client_id"]
+        _, challenge = _generate_pkce_pair()
+        resp = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": "st_scope",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 302
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(resp.headers["location"]).query)
+        assert qs["error"] == ["invalid_scope"]
+        assert qs["iss"] == [public_url]
+        assert qs["state"] == ["st_scope"]
+        assert "code" not in qs
+        assert len(prov._pending_authorizations) == 0
+        assert len(prov._auth_codes) == 0
+        assert len(prov._refresh_tokens) == 0
+
+        # Valid combination with a resource scope succeeds
+        ok_resp = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "offline_access mcp:read",
+                "resource": f"{public_url}/mcp",
+                "state": "st_ok",
+            },
+            follow_redirects=False,
+        )
+        assert ok_resp.status_code == 200
+        assert len(prov._pending_authorizations) == 1
