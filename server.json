@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.indala/mcp-win-stdio",
+  "title": "MWS (mcp-win-stdio)",
+  "description": "On-demand MCP gateway and CLI with modular toolkits for Windows.",
+  "version": "0.5.7",
+  "repository": {
+    "url": "https://github.com/indala/mcp-win-stdio",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "mcp-win-stdio",
+      "version": "0.5.7",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
