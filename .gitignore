@@ -63,3 +63,5 @@ venv.bak/
 *.log
 .test_home/
 .smoke_venv/
+.mws/
+.task-summaries/
