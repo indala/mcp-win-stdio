@@ -6,7 +6,7 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
 ---
 
-## 🚀 Features (34 Tools)
+## 🚀 Features (37 Tools)
 
 - **Polyglot Database Engine**: Handles PostgreSQL (`psycopg2`) and MySQL (`pymysql`) transparently side-by-side.
 - **Dynamic Config Management**: Persistently stored in `~/.mcp-win-stdio/db_connections.json`, shared between `db` and `excel-db`. No required environment variables!
@@ -21,7 +21,7 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
 ---
 
-## 🛠️ Included Tools (34 Tools)
+## 🛠️ Included Tools (37 Tools)
 
 1. `list_connections`: Lists all active and configured database connections.
 2. `use_database`: Switches active connection or switches database on current server.
@@ -40,23 +40,26 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 15. `get_database_stats`: Table sizes, row estimates, index sizes, and total database size.
 16. `read_query`: Safe SELECT queries returning structured JSON with row counts.
 17. `execute_query`: Executes DML / DDL statements with transaction commit/rollback and `dry_run` support.
-18. `explain_query`: Generates EXPLAIN / EXPLAIN ANALYZE execution plan.
-19. `list_active_queries`: Lists running queries, connection duration, and process IDs.
-20. `analyze_table_indexes`: Table index analysis: PKs, missing FK indexes, unused indexes.
-21. `compare_schemas`: Schema diff between databases/schemas with generated migration SQL.
-22. `audit_database_health`: Unindexed FKs, unused indexes, bloated tables with SQL fixes.
-23. `generate_erd`: Entity-Relationship Diagram in GitHub/Mermaid markdown syntax from foreign keys.
-24. `diff_data`: Row-level data comparison with field-level diffs and key matching.
-25. `list_slow_queries`: Slow query analysis (`pg_stat_statements` / `performance_schema`).
-26. `get_locks`: Real-time blocking dependency trees and lock distributions.
-27. `export_table`: Streams table contents or SQL query results directly to CSV, JSON, or TSV on disk.
-28. `import_csv`: Batch imports CSV file into table with transaction safety and dry-run rollback.
-29. `create_database`: Creates a new database on the active server.
-30. `drop_database`: Safety-guarded DROP DATABASE (requires `confirmName` matching target name).
-31. `clone_database`: Fast database cloning using PostgreSQL TEMPLATE mechanism.
-32. `terminate_connections`: Terminates active connections to a specific database.
-33. `dump_database`: Dumps database to SQL file using native `pg_dump` or `mysqldump`.
-34. `restore_database`: Restores database from SQL dump file using native `psql` or `mysql`.
+18. `execute_sql_file`: Executes multi-statement `.sql` script files with transactional dry-run and confirmation guards.
+19. `undo_query`: Reverts a recent `execute_query` DML mutation using captured before-image snapshots.
+20. `get_audit_log`: Returns recent database mutation audit log entries.
+21. `explain_query`: Generates EXPLAIN / EXPLAIN ANALYZE execution plan.
+22. `list_active_queries`: Lists running queries, connection duration, and process IDs.
+23. `analyze_table_indexes`: Table index analysis: PKs, missing FK indexes, unused indexes.
+24. `compare_schemas`: Schema diff between databases/schemas with generated migration SQL.
+25. `audit_database_health`: Unindexed FKs, unused indexes, bloated tables with SQL fixes.
+26. `generate_erd`: Entity-Relationship Diagram in GitHub/Mermaid markdown syntax from foreign keys.
+27. `diff_data`: Row-level data comparison with field-level diffs and key matching.
+28. `list_slow_queries`: Slow query analysis (`pg_stat_statements` / `performance_schema`).
+29. `get_locks`: Real-time blocking dependency trees and lock distributions.
+30. `export_table`: Streams table contents or SQL query results directly to CSV, JSON, or TSV on disk.
+31. `import_csv`: Batch imports CSV file into table with transaction safety and dry-run rollback.
+32. `create_database`: Creates a new database on the active server.
+33. `drop_database`: Safety-guarded DROP DATABASE (requires `confirmName` matching target name).
+34. `clone_database`: Fast database cloning using PostgreSQL TEMPLATE mechanism.
+35. `terminate_connections`: Terminates active connections to a specific database.
+36. `dump_database`: Dumps database to SQL file using native `pg_dump` or `mysqldump`.
+37. `restore_database`: Restores database from SQL dump file using native `psql` or `mysql`.
 
 ---
 
@@ -90,8 +93,7 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
   }
 }
 ```
-*Note: Connections are stored and managed dynamically in `~/.mcp-win-stdio/db_connections.json` using `add_connection` and `edit_connection`. No environment variables required in client configuration!*
-```
+*Note: Connections are stored and managed dynamically in `~/.mcp-win-stdio/db_connections.json` using `add_connection` and `edit_connection`. No environment variables are required in client configuration! Optional fallback environment variables (`CONFIG_FILE`, `SERVERS`, `DATABASE_URL`) are also supported.*
 
 ---
 
@@ -100,7 +102,7 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
 ```powershell
 mws guide db       # Print client configuration snippets & tool reference
 mws db guide       # Complete tool reference & prompt recipes
-mws db doctor      # Verify PostgreSQL/MySQL adapters and native dump tools
+mws-db doctor      # Verify PostgreSQL/MySQL adapters and native dump tools
 mws config db      # Configure database connections interactively
 mws db run         # Launch server over stdio
 ```

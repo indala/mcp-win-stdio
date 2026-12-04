@@ -81,7 +81,7 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
 ```powershell
 mws guide word      # Print client configuration snippets
 mws word guide      # Complete tool reference & prompt recipes
-mws word doctor     # Verify python-docx and PyWin32 COM readiness
+mws-word doctor     # Verify python-docx and PyWin32 COM readiness
 mws word run        # Launch server over stdio
 ```
 

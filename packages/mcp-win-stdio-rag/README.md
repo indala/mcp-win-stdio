@@ -24,3 +24,16 @@ The server exposes 11 tools:
 Search combines SQLite FTS5 BM25 with TF-IDF ranking when scikit-learn is installed, and falls back to token overlap when it is not. Confidence uses normalized whole-term overlap rather than substring matches, ignores common question filler, and abstains when fewer than one quarter of meaningful query terms are covered by the top results. Indexes are stored locally under `%USERPROFILE%\\.mcp-win-stdio\\rag_stores` by default; set `MCP_RAG_DATA_DIR` to choose another location.
 
 `prune_rag_cache` removes expired temporary collections first. Unless `purge_temp_only` is enabled, it then removes oldest-modified collections until storage is within `max_total_mb`. `delete_rag_collection` permanently removes one selected collection.
+
+## Installation & CLI Usage
+
+```powershell
+pip install mcp-win-stdio-rag
+```
+
+```powershell
+mws guide rag                            # Print client configuration snippets
+mws run rag                              # Launch server over stdio via mws
+mws-rag                                  # Standalone stdio server
+mws-rag --transport sse --port 8080      # Standalone SSE HTTP server
+```

@@ -1,6 +1,6 @@
 # Complete MCP Servers & Tools Reference
 
-The 11 built-in child servers provide **239 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 18 meta-tools separately. In the current configured catalog, four foreign Hostinger proxies add 12 tools, for 251 child-server tools across 15 registered child servers (269 tools including the gateway); foreign-server counts vary by installation.
+The 11 built-in child servers provide **243 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 18 meta-tools separately, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside them.
 
 ---
 
@@ -19,7 +19,7 @@ The 11 built-in child servers provide **239 tools** across independently publish
 | **RAG** | `mcp-win-stdio-rag` | 11 | Web crawling, local & remote repository indexing, hybrid BM25 + TF-IDF search |
 | **Excel & DB** | `mcp-win-stdio-excel-db` | 11 | Zero-context streaming from DB to Excel, chunked upserts, cross-source joins |
 | **Arch** | `mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution tracing, ERD diagrams |
-| **Terminal** | `mcp-win-stdio-terminal` | 2 | Session-isolated local command execution across supported shells |
+| **Terminal** | `mcp-win-stdio-terminal` | 6 | Session-isolated local command execution & workspace aliases across supported shells |
 
 ---
 
@@ -80,7 +80,7 @@ Explorer file tools accept explicit host paths; the active workspace context is 
 ### 9. Excel & DB Power Engine MCP (`mcp-win-stdio-excel-db`) — 11 Tools
 * **Zero-Context Streaming**: `db_to_excel_stream` (streams millions of database rows directly to Excel without loading data into the LLM context window).
 * **Chunked Batch Upserting**: `excel_to_db_upsert` (bulk-inserts Excel data into PostgreSQL or MySQL with validation).
-* **Federated Cross-Joins**: `query_unified_sources` (in-memory DuckDB/SQLite join across an SQL database table and an Excel sheet).
+* **Federated Cross-Joins**: `query_unified_sources` (in-memory SQLite join across an SQL database table and an Excel sheet).
 * **Master Reconciliation**: `reconcile_db_vs_excel`, `compare_master_datasets`, `generate_master_migration_plan`, `sync_master_to_db`, `generate_multi_table_migration_plan`, `sync_multi_table_to_db`, `py_template_pipeline`, `db_to_excel_template`.
 
 ### 10. Architecture Knowledge Graph MCP (`mcp-win-stdio-arch`) — 5 Tools
@@ -88,5 +88,6 @@ Explorer file tools accept explicit host paths; the active workspace context is 
 * **Tracing & Blast-Radius**: `blueprint_trace` (traces entry points through service layers down to database entities), `blueprint_impact` (dependency impact analysis for proposed refactors).
 * **Diagramming & Auditing**: `blueprint_erd` (generates entity-relationship diagrams from schema models), `blueprint_audit` (audits workspace architecture health and cross-layer mismatches).
 
-### 11. Workspace Terminal MCP (`mcp-win-stdio-terminal`) — 2 Tools
-* **Session-Isolated Local Execution**: `terminal_configure` and `terminal_run` for bounded command execution across supported shells.
+### 11. Workspace Terminal MCP (`mcp-win-stdio-terminal`) — 6 Tools
+* **Session & Alias Management**: `terminal_configure`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.
+* **Execution**: `terminal_run` for bounded foreground command and multi-step execution across supported shells.

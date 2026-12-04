@@ -42,10 +42,12 @@ flowchart TD
 
 When operating remote tunnels (`mws tunnel`), authentication enforces zero-trust boundaries:
 
-### Host-Owner Proof (Approval PIN)
+### Host-Owner Proof (Approval PIN & Optional TOTP MFA)
 Because tunnel proxies (such as `cloudflared` or `ngrok`) forward incoming public traffic through a local loopback socket (`127.0.0.1`), naive checks for `client.host == "127.0.0.1"` would allow remote attackers to bypass authorization.
-* **The Solution**: When `/oauth/authorize` is accessed, `mws` generates a cryptographically random, 6-digit approval PIN and prints it **strictly to the host operator's local terminal stdout**.
-* The approval form (`POST /oauth/approve`) requires both this PIN and an origin-bound CSRF token to authorize the client.
+* **Approval PIN**: When `/oauth/authorize` is accessed under `pin_only`, `pin_or_totp`, or `pin_and_totp`, `mws` generates a cryptographically random, 6-digit approval PIN and prints it **strictly to the host operator's local terminal stdout**.
+* **TOTP MFA (`tunnel_mfa_state.json`)**: Under `pin_or_totp`, `totp_required` (no PIN generated), or `pin_and_totp`, operators can require an RFC 6238 TOTP code or single-use recovery code. On Windows, the TOTP shared secret is sealed with Windows DPAPI (`CryptProtectData`), recovery codes are stored as salted SHA-256 hashes, matched TOTP time steps are atomically recorded for replay protection, and failed attempts enforce bounded progressive cooldowns (`30s` / `60s` / `300s`).
+* **Strict Policy & Ordering**: Each pending transaction binds its `mfa_policy` at authorization time, rejects missing/malformed policies on `/oauth/approve`, and under `pin_and_totp` verifies the PIN **before** invoking the MFA manager.
+* The approval form (`POST /oauth/approve`) also enforces an origin-bound CSRF token and issuer binding before issuing an authorization code.
 
 ### Dynamic Client Registration (RFC 7591) & Loopback Security (RFC 8252)
 * Public clients (e.g. desktop AI agents, native CLIs) register via `POST /oauth/register`.
@@ -121,15 +123,23 @@ Even if a novel SQL syntax bypass slips past the parser, the query is executed i
 
 ## 4. Unauthenticated Tunnel Boundaries (`--auth none`)
 
-In testing scenarios where authentication is explicitly disabled (`mws tunnel --auth none`), `mcp-win-stdio` applies severe perimeter restrictions to prevent data exfiltration:
+In testing scenarios where authentication is explicitly disabled (`mws tunnel --auth none`), `mcp-win-stdio` forces `read_only` mode (overriding `--mode read_write`) and applies perimeter restrictions (`UNAUTHENTICATED_RESTRICTED_TOOLS` in `core/permissions.py`) to prevent data exfiltration:
 
-* **Blocked Content Tools**:
-  * `explorer.read_file`, `explorer.grep_search` (prevents sweeping regex scans for secrets/passwords).
-  * `excel.preview_sheet`, `excel.query_rows` (prevents dumping spreadsheets containing PII or financial exports).
-  * `rag.query_knowledge_base`, `rag.find_related_chunks`, `rag.get_chunk_context` (prevents leaking indexed document contents).
-  * `git.git_log`, `git.gh_pr_diff`.
-* **Permitted Metadata Tools**:
-  * Unauthenticated callers may only invoke structural discovery metadata (e.g., `explorer.list_dir`, `db.describe_table`, `git.repo_overview`, `rag.get_knowledge_tree`).
+* **Blocked Content & Execution Tools (by default):**
+  * **Explorer:** `read_file`, `read_head_tail`, `grep_search`.
+  * **DB:** `read_query`, `get_table_sample`, `diff_data`.
+  * **Excel:** `preview_sheet`, `read_range`, `query_rows`, `get_column_values`, `compare_column_values`, `summarize_column`, `search_text`, `query_excel_sql`, `diff_workbooks`.
+  * **Excel-DB:** `query_unified_sources`, `compare_master_datasets`, `reconcile_db_vs_excel`.
+  * **Word:** `read_word_document`, `search_word_document`, `get_document_tables`, `get_document_images`, `inspect_revisions_and_comments`.
+  * **Git:** `git_grep`, `git_diff`, `git_blame`, `git_log`, `gh_pr_diff`.
+  * **RAG:** `query_knowledge_base`, `find_related_chunks`, `get_chunk_context`.
+  * **SSH:** All `ssh` server tools are blocked on `--auth none`.
+  * **Terminal:** All `terminal` tools (`terminal_configure`, `terminal_run`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`) are blocked on `--auth none`.
+  * **Foreign MCPs:** Any non-built-in / foreign MCP server is blocked on `--auth none`.
+* **Resource & Prompt Capability Checks:** `resources/read` and `prompts/get` are also blocked on `--auth none` for sensitive servers (`ssh` or any server in `UNAUTHENTICATED_RESTRICTED_TOOLS`).
+* **`--allow-sensitive-reads` Override:** Passing `--allow-sensitive-reads` lifts the read/resource/prompt restriction for explicitly trusted test tunnels, while `read_only` mode still blocks mutating tools and foreign MCP execution.
+* **Permitted Metadata Tools:**
+  * Unauthenticated callers may invoke structural discovery metadata (e.g., `explorer.list_dir`, `db.describe_table`, `git.repo_overview`, `rag.get_knowledge_tree`, `tsc.get_tsc_errors`, `arch.blueprint_feature`).
 
 ---
 

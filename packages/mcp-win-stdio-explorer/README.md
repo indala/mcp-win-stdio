@@ -6,7 +6,7 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
 ---
 
-## 🚀 Features (14 Tools)
+## 🚀 Features (16 Tools)
 
 - **Token-Safe Directory Navigation**: Depth-controlled tree (`get_directory_tree`) that automatically collapses heavy build directories (`node_modules`, `.next`, `dist`, `.git`) to protect LLM context windows.
 - **Git-Wildmatch Pattern Engine**: Respects workspace `.gitignore` rules with high-performance `pathspec` matching.
@@ -16,7 +16,7 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
 ---
 
-## 🛠️ Included Tools (14 Tools)
+## 🛠️ Included Tools (16 Tools)
 
 1. `list_dir`: Detailed listing (PowerShell Get-ChildItem style) with file sizes, counts, and heavy folder indicators.
 2. `get_directory_tree`: Depth-controlled tree with automatic heavy folder collapsing.
@@ -32,6 +32,8 @@ Part of the **`mcp-win-stdio`** Windows-optimized suite.
 12. `find_symbol`: Search for function, class, or variable declarations across the entire workspace.
 13. `get_code_stats`: Codebase-wide line counts (code, blank, comments) by language.
 14. `find_duplicate_files`: Identifies duplicate files across directories using MD5/SHA256 hashes.
+15. `replace_in_file`: Exact contiguous text replacement in an existing file.
+16. `write_file`: Creates, overwrites, or appends a file at the supplied host path.
 
 ---
 
@@ -71,7 +73,7 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
 ```powershell
 mws guide explorer     # Print client configuration snippets
 mws explorer guide     # Complete tool reference & prompt recipes
-mws explorer doctor    # Verify pathspec and rapidfuzz dependencies
+mws-explorer doctor    # Verify pathspec and rapidfuzz dependencies
 mws explorer run       # Launch server over stdio
 ```
 

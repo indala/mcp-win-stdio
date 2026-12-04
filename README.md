@@ -1,268 +1,356 @@
 # mcp-win-stdio
 
-Windows-optimized **Model Context Protocol (MCP)** suite and non-invasive CLI hub (`mws`) for local `stdio` execution and secure remote tunneling across major AI IDEs, CLI agents, and desktop apps (Gemini, Antigravity, Claude, ChatGPT Desktop / Codex, Cursor, Kiro, OpenCode, Windsurf, and Copilot).
+**A unified, on-demand MCP gateway for managing and using multiple MCP servers across AI development environments.**
 
 [![PyPI Version](https://img.shields.io/pypi/v/mcp-win-stdio.svg)](https://pypi.org/project/mcp-win-stdio/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/indala/mcp-win-stdio/blob/main/LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-blue.svg)](https://www.microsoft.com/windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/indala/mcp-win-stdio/blob/main/LICENSE)
+
+`mcp-win-stdio` (`mws`) is a Windows-focused Model Context Protocol (MCP) gateway, server suite, and CLI package manager that brings built-in and third-party MCP servers together behind a single centralized interface.
+
+It is built for developers and teams who use AI coding assistants and desktop/web agents (such as Claude, ChatGPT, Gemini, Cursor, Windsurf, Kiro, OpenCode, and GitHub Copilot) and want one consistent way to discover, configure, isolate, and govern local MCP capabilities.
+
+### Why MWS?
+
+- **Reduce tool bloat:** Expose a compact gateway surface so agents discover and invoke only the tools they need, instead of loading every server's full tool catalog into context upfront.
+- **One configuration hub:** Manage server registries, database/SSH/project settings, and foreign MCP definitions in one place (`~/.mcp-win-stdio/` and `./.mws/`).
+- **Cross-client integration:** Use the same local MWS installation across multiple AI IDEs, CLI agents, and web clients via `mws guide` and `mws tunnel`.
+- **On-demand execution:** Spawn child MCP servers lazily when called, pool active processes, and stop idle or unneeded servers on demand.
+- **Built-in and foreign MCP support:** Run MWS-provided servers alongside compatible external stdio MCP servers (`npx`, `uvx`, `node`, `python`) and custom local plugins.
+- **Centralized management:** Install, update, inspect, diagnose, and uninstall packages through the `mws` CLI.
+- **Security controls:** Enforce `read_only` / `read_write` permission ceilings, server/tool scope filters, session-isolated context, secret redaction, and authenticated remote access with OAuth 2.0 PKCE + optional TOTP MFA.
 
 ---
 
-## 🌟 Highlights (239 Built-in Child-Server Tools Across 11 Servers)
+## What Problem Does MWS Solve?
 
-The built-in child servers expose 239 tools; the gateway exposes 18 meta-tools separately. Foreign MCP proxies are configured per installation. The current catalog snapshot has four Hostinger proxies with 12 tools, bringing the child-server total to 15 servers and 251 tools (269 including the gateway).
-
-* **Unified On-Demand Gateway & Workflow Engine (`mws server`)**: Configure just `mws server` (or `python -m mcp_win_stdio.server`) in Claude Desktop, Cursor, Gemini, or Antigravity. Dynamic discovery, routing, workflows, and lazy child-server startup avoid loading all child tool schemas into the agent context upfront.
-* **Secure Remote Tunneling & OAuth 2.0 PKCE (`mws tunnel`)**: Expose local Windows tools to remote and web-based agents (Claude Web, ChatGPT Custom GPTs, Cursor, MCP Inspector) over encrypted tunnels (`cloudflare`, `ngrok`) or Direct HTTPS (`direct`) with terminal-generated 6-digit Host-Owner Approval PINs, PKCE (`S256`), and strict permission ceilings.
-* **MCP Resources & Prompts Gateway**: Discover and read child-server resources, resource templates, and rendered prompts through `mws`, with cursor-based pagination and large-result artifact handling.
-* **Agent-Synthesized Workflows (`.mws/workflows/`)**: AI agents and developers can chain multiple MCP tools into named composite pipelines with argument templating and error halting.
-* **100% Dynamic & Zero-Env Architecture**: All configurations (databases, TypeScript projects, SSH hosts, Git repositories) are managed interactively and stored in `~/.mcp-win-stdio/`. No environment variables required in client configs!
-* **Universal Multi-Agent Guide (`mws guide`)**: Generates tailored copy-paste configuration snippets and exact configuration file paths for 10 major AI agents without mutating user files.
-* **Cascading Clean Uninstallation (`mws uninstall self`)**: Dynamically discovers and purges all installed `mcp-win-stdio-*` distributions in one atomic batch.
-* **Git & GitHub MCP (46 Tools)**: Unified local Git management (init, remotes, restore, bookmarks, branches, commits, diffs) and remote GitHub CLI (`gh`) operations (PR checks, releases, issues, Actions).
-* **Excel MCP (45 Tools)**: High-speed Pandas queries, multi-column reconciliation with RapidFuzz, native Excel Tables, row/col mutations, formulas, cell merging, workbook diffing, and Office COM automation.
-* **Polyglot Database MCP (37 Tools)**: PostgreSQL & MySQL manager with dynamic connection hub, lexical-validated safe read queries, transaction boundaries, schema diffing with migration SQL, Mermaid ERD, slow queries, and lock trees.
-* **Multi-SSH MCP (34 Tools)**: Multi-host connection pooling, auto-discovery of `~/.ssh/config`, interactive PTY terminal sessions, detached background jobs, systemd/docker services, SFTP file management, and port forwarding.
-* **Word MCP (20 Tools)**: Multi-unit geometry (in, cm, mm, pt), multi-column layout, typography, document authoring, template placeholder filling, and native Word COM PDF export.
-* **Workspace Explorer MCP (16 Tools)**: Token-safe directory exploration, collapsible heavy folders, `.gitignore` resolution, in-file regex grep, RapidFuzz fuzzy search, Python/TypeScript code outlines, and targeted file authoring (`replace_in_file`, `write_file`).
-* **TypeScript Diagnostic Watcher MCP (12 Tools)**: Persistent background `tsc` compiler watchers maintaining an in-memory cache for instantaneous (0ms latency) error inspection and actionable fixes.
-* **RAG MCP (11 Tools)**: Multi-collection web crawling, incremental local and remote repository indexing, hybrid BM25 + TF-IDF search, and knowledge trees.
-* **Excel & DB Power Engine MCP (11 Tools)**: Zero-context streaming from database to Excel, chunked upserting, in-memory cross-source SQL joins, automated reconciliation diffs, and migration planning.
-* **Architecture Knowledge Graph MCP (5 Tools)**: Full-stack vertical blueprint flowcharts, execution trace down to storage entities, ERD diagrams, and blast-radius impact analysis.
-* **Workspace Terminal MCP (2 Tools)**: Session-isolated local command execution across supported Windows and Unix-like shells.
-* **Extensible User Plugins**: Drop any standalone Python MCP script into `~/.mcp-win-stdio/plugins/` and it is immediately discovered and proxied.
+1. **MCP tool bloat:** Connecting many MCP servers directly to an AI client floods the model's context window with hundreds of tool schemas on every turn. MWS keeps the upfront surface small (`mws server`) and resolves schemas only when an agent searches for or describes a tool.
+2. **Repeated MCP configuration across AI clients:** Instead of duplicating server commands, paths, and credentials across Claude Desktop, Cursor, Gemini CLI, Windsurf, and Kiro, you configure MWS once and point each client to `mws server`.
+3. **Difficult server lifecycle management:** Separate stdio servers stay running or fail silently across clients. MWS pools child processes, tracks live PIDs/idle times, reaps idle servers, and supports explicit `stop_server` cleanup and Windows Job Object process-tree termination.
+4. **Managing credentials and environment variables:** MWS keeps connection profiles, SSH hosts, and foreign MCP environment maps inside `~/.mcp-win-stdio/` and `./.mws/` rather than scattering secrets across client JSON files.
+5. **Lack of centralized control over local MCP servers:** Local-first execution, permission ceilings (`read_only` default on remote tunnels), granular `ToolScopeFilter` rules, and audit logging sit in one enforcement layer before any child tool runs.
 
 ---
 
-## 📦 Modular Architecture & Installation
+## How MWS Works
 
-Each server is published as an independent, lightweight PyPI package. Installing any standalone package automatically installs the `mws` CLI orchestrator.
+MWS separates **gateway orchestration** from **child-server execution**. Your AI client connects only to `mws`—never independently to every child server.
 
-| Server | Standalone Package | Tools | Primary Capabilities |
-| :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `pip install mcp-win-stdio` | 18 | Unified On-Demand Gateway, Composite Workflow Engine, & Remote Tunnel Bridge |
-| **Git & GitHub** | `pip install mcp-win-stdio-git` | 46 | Local Git init/remotes/restore/bookmarks/branches, commits, diffs + GitHub PR checks, releases, issues, Actions |
-| **Excel** | `pip install mcp-win-stdio-excel` | 45 | Native Excel Tables, row/col mutations, formulas, Pandas queries, RapidFuzz reconciliation, Office COM automation |
-| **Database** | `pip install mcp-win-stdio-db` | 37 | PostgreSQL & MySQL dynamic pooling, lexical query defense, cross-schema resolution, index audits, schema diffs, Mermaid ERD |
-| **SSH** | `pip install mcp-win-stdio-ssh` | 34 | Multi-host pooling, ~/.ssh/config discovery, PTY shells, background jobs, systemd/docker, package management, SFTP, tunnels |
-| **Word** | `pip install mcp-win-stdio-word` | 20 | Margins (in, cm, mm, pt), multi-column layout, typography, document authoring, template filling, Office COM PDF export |
-| **Explorer** | `pip install mcp-win-stdio-explorer` | 16 | Token-safe collapsible tree, .gitignore resolution, in-file grep, AST outlines, fuzzy search, targeted edits (`replace_in_file`, `write_file`) |
-| **TypeScript** | `pip install mcp-win-stdio-tsc` | 12 | 0ms in-memory compilation error cache, dynamic multi-project config (add_project/use_project), multi-tsconfig watchers |
-| **RAG** | `pip install mcp-win-stdio-rag` | 11 | Web crawling, local/remote repo indexing, hybrid BM25 + TF-IDF search, context and collection lifecycle |
-| **Excel & DB** | `pip install mcp-win-stdio-excel-db` | 11 | Zero-context streaming, cross-joins, master reconciliation with tolerance, transactional migration plan, dry-run sync |
-| **Arch** | `pip install mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution trace down to storage entities, ERD, blast-radius analysis |
-| **Terminal** | `pip install mcp-win-stdio-terminal` | 2 | Session-isolated local workspace command & multi-step execution across PowerShell, pwsh, cmd, Git Bash, and WSL |
-
-### Install Individual Servers:
-```powershell
-pip install mcp-win-stdio-git
-pip install mcp-win-stdio-excel
-pip install mcp-win-stdio-db
-pip install mcp-win-stdio-ssh
-pip install mcp-win-stdio-word
-pip install mcp-win-stdio-explorer
-pip install mcp-win-stdio-tsc
-pip install mcp-win-stdio-rag
-pip install mcp-win-stdio-excel-db
-pip install mcp-win-stdio-arch
-pip install mcp-win-stdio-terminal
+```text
++-----------------------------------------------------------------------+
+|                              AI Clients                               |
+|     ChatGPT  ·  Claude  ·  Gemini  ·  Cursor  ·  Windsurf  ·  Kiro    |
++-----------------------------------+-----------------------------------+
+                                    |
+                    stdio (local) or StreamableHTTP (tunnel)
+                                    v
++-----------------------------------------------------------------------+
+|                         MWS Unified Gateway                           |
+|   • On-demand discovery (list_servers, search_tools, describe_tool)   |
+|   • Lazy child-process pooling & Windows Job Object cleanup           |
+|   • Session-isolated SessionContext & Workspace Aliases               |
+|   • Permission ceilings, ToolScopeFilter, & secret redaction          |
++-----------------+-----------------------------------+-----------------+
+                  |                                   |
+     stdio (lazy) v                                   v stdio (lazy)
++-----------------------------------+ +---------------------------------+
+|      Built-in MCP Servers         | |      Foreign MCP Servers        |
+|  terminal · git · db · explorer   | |  User-configured external MCPs  |
+|  excel · word · ssh · tsc · rag   | |  (~/.mcp-win-stdio/             |
+|  excel-db · arch                  | |   foreign_mcp.json & plugins/)  |
++-----------------------------------+ +---------------------------------+
 ```
 
-### Or Install the Complete Suite:
+- **Gateway architecture:** `mws server` exposes 18 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `call_tool`, `call_server`, `manage_context`, `stop_server`, `get_active_sessions`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, plus MCP resource and prompt proxies).
+- **On-demand discovery and execution:** Tool schemas are cached cleanly and queried with `search_tools` / `describe_tool`. Child servers are spawned only when `call_tool`, `call_server`, or capability proxies target them.
+- **Child servers remain separate:** Each built-in or foreign server runs in its own isolated stdio subprocess and can also be launched directly with `mws run <server>`.
+- **Session-isolated context:** `SessionContext` stores active database connections, SSH hosts, workbooks, Terminal shell/env settings, and Workspace Aliases per transport session—never in child-server globals.
+
+---
+
+## Installation
+
+### Prerequisites
+
+- **OS:** Windows 10 / 11 (primary target; selected servers such as Terminal also support POSIX shells)
+- **Python:** 3.10 or newer (tested through Python 3.14)
+- **Optional external tools depending on servers used:** Microsoft Excel / Word (for Office COM features), `git` / `gh` (for Git & GitHub), OpenSSH client (for SSH), Node.js / `tsc` (for TypeScript watcher), `cloudflared` or `ngrok` (for remote tunnels)
+
+### Install MWS
+
+Install the core gateway and CLI orchestrator:
+
+```powershell
+pip install mcp-win-stdio
+```
+
+Install individual built-in servers as needed (each standalone package also installs `mcp-win-stdio`):
+
+```powershell
+pip install mcp-win-stdio-terminal mcp-win-stdio-git mcp-win-stdio-explorer
+```
+
+Or install the full built-in suite:
+
 ```powershell
 pip install "mcp-win-stdio[all]"
 ```
 
-### For Local Development:
+For local development from source:
+
 ```powershell
 git clone https://github.com/indala/mcp-win-stdio.git
 cd mcp-win-stdio
 pip install -e .
 ```
 
----
+### Verify Installation & Initial Setup
 
-## 🚀 Quick Start
+Run diagnostics (and optionally fix Windows User `PATH` so `mws` is available everywhere):
 
-### 1. Launch the Interactive Dashboard
 ```powershell
-mws
-```
-Output:
-```text
-============================================================================
-   🚀     mcp-win-stdio — Windows Model Context Protocol Suite (v0.5.6)
-============================================================================
-
- Single-Source Hub:      C:\Users\admin\.mcp-win-stdio
- Claude Desktop Config:  C:\Users\admin\AppData\Roaming\Claude\claude_desktop_config.json
- Claude Code CLI Config: C:\Users\admin\.claude.json
-----------------------------------------------------------------------------
-SERVER       STATUS           TOOLS    DESCRIPTION
-----------------------------------------------------------------------------
-excel        [Installed]      45       45 tools: Pandas queries, RapidFuzz reconciliation...
-word         [Installed]      20       20 tools: Multi-unit margins, tables, typography...
-explorer     [Installed]      16       16 tools: Token-safe collapsible tree, grep, file edits...
-tsc          [Installed]      12       12 tools: Background tsc compiler watchers...
-db           [Installed]      37       37 tools: Polyglot multi-server pooling, lexical defense...
-git          [Installed]      46       46 tools: Local Git branching, commits, GitHub PRs...
-ssh          [Installed]      34       34 tools: Multi-host SSH pooling, PTY, SFTP...
-rag          [Installed]      11       11 tools: Web crawling, local & remote repo indexing...
-excel-db     [Installed]      11       11 tools: Zero-context streaming, cross-joins...
-arch         [Installed]      5        5 tools: Full-stack blueprints, execution tracing...
-terminal     [Installed]      2        2 tools: Session-isolated local command execution...
-server       [Installed]      18       18 meta-tools: Gateway discovery, routing, workflows...
-----------------------------------------------------------------------------
- 💡 Quick Commands:
-   mws guide             -> Universal setup instructions & config snippets
-   mws server            -> Run Unified On-Demand Gateway (anti-bloat)
-   mws tunnel            -> Expose tools securely to Claude/ChatGPT Web
-   mws doctor            -> Run diagnostic health checks (COM, Python, DB, Git)
-============================================================================
+mws doctor
+mws doctor --fix-path
 ```
 
-### 2. Configure Your AI Client
-Use `mws guide` to inspect tailored configuration snippets without modifying any files:
+Inspect readiness or open the interactive configuration hub:
+
 ```powershell
-# Global overview across all agents:
-mws guide
-
-# Tailored for a specific client:
-mws guide gemini
-mws guide claude
-mws guide cursor
-mws guide openai       # ChatGPT Desktop & Codex shared MCP configuration
+mws status
+mws config
 ```
-
-Simply copy and paste the snippet provided into your AI IDE or desktop agent configuration.
 
 ---
 
-## 🌐 Remote Access & Secure Tunnels (`mws tunnel`)
+## Update and Uninstall
 
-Expose local Windows tools safely to web-based AI platforms like **Claude Web**, **ChatGPT Custom GPTs**, **Cursor**, and **MCP Inspector** without opening router ports or exposing static IP addresses.
+### Updating (`mws update`)
 
-### 1. Launch with OAuth 2.0 PKCE (Default & Recommended)
 ```powershell
-mws tunnel
+mws update           # Check PyPI and upgrade core mcp-win-stdio
+mws update all       # Upgrade core + installed built-in server packages
+mws update terminal  # Upgrade a specific server package
 ```
-* **Host-Owner Proof**: When an authorized web client connects, `mws` displays a one-time 6-digit approval PIN in your terminal. Enter the PIN in the web browser consent window to approve access.
-* **Permission Clamping**: Defaults to `--mode read_only`. Mutating actions (file writes, database updates, Git commits) are blocked automatically.
 
-### 2. Launch with a Bearer Token
+- **What changes:** Installs newer versions of the selected `mcp-win-stdio*` Python packages from PyPI.
+- **What is preserved:** Your `~/.mcp-win-stdio/` configuration, `foreign_mcp.json`, saved OAuth/MFA state, custom plugins, and project-local `./.mws/` files are preserved.
+
+### Uninstalling (`mws uninstall`)
+
 ```powershell
-# Auto-generate a secure 32-byte cryptographic token:
-mws tunnel --auth bearer
-
-# Or pass a pre-shared secret:
-mws tunnel --auth bearer --token "my-secure-token"
+mws uninstall terminal  # Remove a single built-in server package
+mws uninstall all       # Remove all installed standalone server packages
+mws uninstall self      # Atomically uninstall all mcp-win-stdio* packages
 ```
 
-### 3. Allow Read-Write Access
+- **What changes:** Removes the selected Python package distributions from your Python environment.
+- **What is preserved:** User configuration and state directories (`~/.mcp-win-stdio/` and `./.mws/`) are not deleted automatically, so your configs and keys are not lost by accident.
+
+---
+
+## CLI Command Reference
+
+`mws` follows a non-invasive philosophy: it does not edit your AI client's configuration files behind your back.
+
+| Command | Description |
+| :--- | :--- |
+| `mws server` | Run the unified on-demand MCP gateway |
+| `mws guide` | Generate setup instructions and configuration snippets for AI clients |
+| `mws run` | Launch an individual MCP server over stdio |
+| `mws config` | Manage hierarchical configuration and the MWS hub (`cfg`, `configure`) |
+| `mws doctor` | Check system health, dependencies, COM readiness, and `PATH` |
+| `mws list` | Show built-in servers and custom plugins with install status |
+| `mws status` | Inspect environment readiness without modifying files |
+| `mws update` | Update MWS or individual server packages from PyPI (`upgrade`) |
+| `mws install` | Install standalone MCP server packages from PyPI |
+| `mws uninstall` | Uninstall MCP server packages (or `self` for full suite removal) |
+| `mws workflow` | Manage and execute composite workflows (`wf`) |
+| `mws hub` | Manage and operate the background MCP Hub orchestrator |
+| `mws tunnel` | Expose local MWS capabilities through `cloudflare`, `ngrok`, or `direct` |
+| `mws mcp` | Manage foreign MCP server configurations (`foreign`) |
+
+**Common options & subcommands:**
+- `mws server [list [-v|--verbose] [-r|--refresh] | doctor | guide | stop [server]]` with `--allow-servers`, `--disallow-servers`, `--allow-tools`, `--disallow-tools`
+- `mws run <server> [--env-file PATH]` · `mws doctor [--fix-path] [-y|--yes]` · `<server> <command>` shorthand (e.g. `mws git guide`)
+- `mws config [view | get <key> | set <key> <value> | enable <domain> | disable <domain>] [-w|--workspace | --global]` (domains include `gateway` and built-in servers)
+- `mws workflow [list | run <name> [--params JSON] | view <name> | delete <name>]`
+- `mws hub [start | status | stop | restart]` (configured via `hub.yaml` / `hub.json`, `MWS_HUB_CONFIG`, and `MWS_HTTP_AUTH_TOKEN`)
+- `mws mcp add [name] [--command BIN --args ... --env KEY=VALUE --cwd DIR --desc TEXT | --json JSON]`
+- `mws tunnel mfa [enroll [--account NAME --issuer NAME] | status [--json] | regenerate-codes | reset --reason REASON]`
+
+---
+
+## Built-in MCP Servers
+
+For full parameter schemas and examples, see [Complete MCP Servers & Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md).
+
+### Workspace Terminal (`mcp-win-stdio-terminal`)
+- **Purpose & problem solved:** Runs bounded foreground commands and multi-step pipelines locally without leaking state across agents or leaving orphan processes behind on Windows.
+- **Capabilities & tools:** `terminal_configure`, `terminal_run`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.
+- **Configuration & limitations:** Supports `powershell`, `pwsh`, `cmd`, `bash` (Git Bash), and `wsl` (`sh`/`zsh` on POSIX). Each `terminal_run` runs in a fresh subprocess (`cd` and shell variables do not persist between separate calls; use `steps` for sequential commands). Enforces `MWS_TERMINAL_ALLOWED_ROOTS`, `max_output_bytes` (default 64 KiB, max 1 MiB) with explicit truncation metadata, and `timeout_seconds` (default 120s, max 600s). Blocked in `read_only` mode (except `terminal_workspace_list`) and on `--auth none` tunnels.
+
+### Git & GitHub (`mcp-win-stdio-git`)
+- **Purpose & problem solved:** Combines local repository state management and GitHub CLI (`gh`) workflows under named repository aliases.
+- **Capabilities & tools:** 46 tools covering `add_repo`, `use_repo`, `list_repos`, `remove_repo`, `rename_alias`, `repo_overview`, `git_init`, `git_status`, `git_diff`, `git_commit`, `git_branch`, `git_stash`, `git_sync`, `git_worktree`, `git_conflict_resolve`, `issue_start_work`, `pr_quickstart`, and `gh_*` (PRs, issues, releases, gists, Actions runs, auth/account switching).
+- **Requirements:** `git` on `PATH`; `gh` CLI authenticated for `gh_*` tools.
+
+### Workspace Explorer (`mcp-win-stdio-explorer`)
+- **Purpose & problem solved:** Provides token-safe repository navigation, search, and targeted file edits without reading whole large trees or binaries into context.
+- **Capabilities & tools:** 16 tools: `workspace_summary`, `get_directory_tree`, `list_dir`, `find_files`, `fuzzy_find`, `grep_search`, `find_symbol`, `get_code_outline`, `get_code_stats`, `get_file_info`, `find_duplicate_files`, `read_file`, `read_head_tail`, `replace_in_file`, `write_file`, `export_tree_to_file`.
+- **Configuration:** Respects `.gitignore` and collapses heavy dependency directories.
+
+### Polyglot Database (`mcp-win-stdio-db`)
+- **Purpose & problem solved:** Manages multiple PostgreSQL and MySQL connections with lexical read/write separation and schema diagnostics.
+- **Capabilities & tools:** 37 tools including `add_connection`, `use_database`, `list_connections`, `test_connection`, `read_query`, `execute_query`, `execute_sql_file`, `explain_query`, `schema_overview`, `compact_schema_overview`, `describe_table`, `get_table_ddl`, `compare_schemas`, `diff_data`, `analyze_table_indexes`, `list_slow_queries`, `get_locks`, `generate_erd`, `dump_database`, `restore_database`, `import_csv`, `export_table`, `undo_query`, and `get_audit_log`.
+- **Configuration:** Connections are configured via `mws config db` or `add_connection`.
+
+### Excel (`mcp-win-stdio-excel`)
+- **Purpose & problem solved:** Enables programmatic spreadsheet inspection, SQL/Pandas querying, fuzzy reconciliation, and formatting/PDF export.
+- **Capabilities & tools:** 45 tools including `create_workbook`, `get_workbook_info`, `preview_sheet`, `read_range`, `write_range`, `update_cells`, `append_rows`, `query_rows`, `query_excel_sql`, `reconcile_and_merge`, `analyze_reconciliation_keys`, `diff_workbooks`, `create_table`, `create_chart`, `format_cells`, `apply_conditional_formatting`, `audit_formulas`, `export_to_csv`, `export_to_json`, `export_to_pdf`, `recalculate_and_save`, and `run_vba_macro`.
+- **Requirements:** `openpyxl`/`pandas` work cross-platform; COM-backed tools (`get_active_excel_window`, COM PDF export, VBA macro execution, recalculation) require Microsoft Excel on Windows.
+
+### Word (`mcp-win-stdio-word`)
+- **Purpose & problem solved:** Automates structured `.docx` creation, layout/typography inspection, template filling, and PDF conversion.
+- **Capabilities & tools:** 20 tools including `create_document`, `read_word_document`, `get_document_metadata`, `get_document_outline`, `get_document_layout`, `get_document_typography`, `get_document_tables`, `get_document_images`, `get_headers_and_footers`, `get_paragraph_spacing_and_indentation`, `inspect_revisions_and_comments`, `add_heading`, `add_paragraph`, `edit_paragraph`, `insert_table`, `insert_image`, `replace_text`, `search_word_document`, `fill_template`, and `export_to_pdf`.
+- **Requirements:** `export_to_pdf` uses Word COM automation on Windows when Microsoft Word is installed.
+
+### Multi-SSH (`mcp-win-stdio-ssh`)
+- **Purpose & problem solved:** Pools remote SSH/SFTP connections, discovers `~/.ssh/config`, and supports non-blocking background jobs and PTY sessions.
+- **Capabilities & tools:** 34 tools including `add_host`, `use_host`, `list_hosts`, `test_host`, `disconnect_host`, `ssh_exec`, `ssh_exec_sudo`, `ssh_exec_script`, `ssh_exec_background`, `ssh_check_job`, `ssh_kill_job`, `ssh_pty_start`/`send`/`read`/`close`, `sftp_list_dir`, `sftp_read_file`, `sftp_write_file`, `sftp_upload`, `sftp_download`, `ssh_tunnel_open`/`close`/`list`, `ssh_service_action`, and `ssh_tail_logs`.
+- **Security note:** Blocked on `--auth none` tunnels; `ssh_exec*` and mutating SFTP/service actions require `read_write` mode.
+
+### TypeScript Diagnostic Watcher (`mcp-win-stdio-tsc`)
+- **Purpose & problem solved:** Keeps background `tsc` watchers warm so agents query compiler errors instantaneously instead of re-running cold builds.
+- **Capabilities & tools:** 12 tools: `add_project`, `use_project`, `list_projects`, `list_watched_projects`, `remove_project`, `watch_project`, `restart_tsc_watcher`, `get_tsc_errors`, `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.
+- **Requirements:** Node.js and `tsc` available in the target project or on `PATH`.
+
+### RAG (`mcp-win-stdio-rag`)
+- **Purpose & problem solved:** Indexes local codebases, remote repositories, and crawled documentation URLs for hybrid BM25 + TF-IDF retrieval.
+- **Capabilities & tools:** 11 tools: `index_local_codebase`, `index_remote_repo`, `crawl_and_index_url`, `query_knowledge_base`, `get_chunk_context`, `find_related_chunks`, `get_knowledge_tree`, `list_rag_collections`, `delete_rag_collection`, `prune_rag_cache`, `rag_status`.
+
+### Excel & DB Power Engine (`mcp-win-stdio-excel-db`)
+- **Purpose & problem solved:** Bridges spreadsheets and SQL databases with streaming transfers, cross-source queries, reconciliation, and migration planning.
+- **Capabilities & tools:** 11 tools: `db_to_excel_stream`, `db_to_excel_template`, `excel_to_db_upsert`, `query_unified_sources`, `compare_master_datasets`, `reconcile_db_vs_excel`, `generate_master_migration_plan`, `generate_multi_table_migration_plan`, `sync_master_to_db`, `sync_multi_table_to_db`, `py_template_pipeline`.
+
+### Architecture Knowledge Graph (`mcp-win-stdio-arch`)
+- **Purpose & problem solved:** Builds structural blueprints, execution traces, ERDs, and blast-radius impact analyses across a codebase.
+- **Capabilities & tools:** 5 tools: `blueprint_audit`, `blueprint_erd`, `blueprint_feature`, `blueprint_impact`, `blueprint_trace`.
+
+---
+
+## Foreign MCP Servers & Custom Plugins
+
+### Foreign MCP Servers (`mws mcp`)
+
+Register external stdio MCP servers (`npx`, `uvx`, `node`, `python`, etc.) so MWS discovers and proxies them alongside built-in servers:
+
 ```powershell
-mws tunnel --mode read_write
+mws mcp view
+mws mcp add filesystem --command npx --args -y @modelcontextprotocol/server-filesystem C:\projects
+mws mcp edit filesystem
+mws mcp enable filesystem
+mws mcp disable filesystem
+mws mcp remove filesystem
 ```
 
-For complete documentation on OAuth 2.0 flows, PKCE verification, and connecting web clients, see:
-👉 [Remote Access & Secure Tunneling Guide (Cloudflare, ngrok, Direct HTTPS)](https://github.com/indala/mcp-win-stdio/blob/main/docs/tunnel-and-remote-access.md)
-👉 [Security Architecture & Defense-in-Depth](https://github.com/indala/mcp-win-stdio/blob/main/docs/security-architecture.md)
+- **Configuration file:** `%USERPROFILE%\.mcp-win-stdio\foreign_mcp.json` using the standard `mcpServers` JSON structure (`command`, `args`, optional `env`, `cwd`, `description`, and `disabled`).
+- **Validation & collision protection:** `add` and `edit` spawn the server and verify `initialize` + `tools/list` before saving. Canonicalized name collisions with built-in servers, plugins, or existing foreign entries are rejected.
+- **Gateway proxying & security:** Enabled foreign servers appear in `list_servers` and run via `call_tool` / `call_server` / `stop_server`. Because MWS cannot statically classify third-party tools as read-only, foreign MCP tools are fail-closed in `read_only` mode and require `--mode read_write` (and authentication on tunnels).
+
+### Custom Python Plugins
+
+Drop standalone Python MCP scripts into `%USERPROFILE%\.mcp-win-stdio\plugins\my_plugin.py` to make them discoverable via `mws list`, runnable via `mws run my_plugin`, and proxied on demand by `mws server`.
 
 ---
 
-## 📖 CLI Commands Reference
+## AI Client Setup
 
-`mws` follows a **zero-mutation, non-invasive philosophy**: it never automatically modifies your agent's configuration files behind your back.
+Generate client-specific snippets and inspect exact config paths without modifying files:
 
-| Command | Usage | Description |
-| :--- | :--- | :--- |
-| `mws` | — | Home dashboard showing suite health, supported agents, server statuses, and quick commands. |
-| `mws server` | `mws server` | Runs the Unified On-Demand Gateway MCP server, routing discovered child-server tools on demand; the gateway exposes 18 meta-tools. |
-| `mws tunnel` | `mws tunnel [--type cloudflare\|ngrok\|direct] [--auth oauth\|bearer\|none] [--mode read_only\|read_write]` | Exposes local MWS tools to web agents via Cloudflare Tunnel, ngrok (auto-login), or Direct HTTPS (`~/.mcp-win-stdio/certs/`) with OAuth 2.0 PKCE. |
-| `mws guide` | `mws guide [server] [client]` | **Universal Multi-Agent Guide**: copy-paste snippets, tool specs, and Windows config file paths. |
-| `mws workflow` | `mws workflow [list\|run\|view\|delete]` | **Composite Workflows**: execute multi-step tool pipelines in zero LLM turns. |
-| `mws run <server>` | `mws run tsc` | Launches an individual MCP server directly over stdio. |
-| `mws mcp` | `mws mcp [view\|add\|edit\|enable\|disable\|remove]` | Manage external stdio MCP servers in `~/.mcp-win-stdio/foreign_mcp.json` with automatic handshake validation. |
-| `mws config [domain]` | `mws config db` | Interactive terminal wizard to configure databases, SSH hosts, TypeScript projects, and Gateway/Foreign MCP settings. |
-| `mws doctor` | `mws doctor [--fix-path]` | Diagnostic health checks (Python, COM, DB, Git CLI, SSH, PATH). Pass `--fix-path` to auto-repair PATH. |
-| `mws list` | — | Focused inventory of built-in servers and custom plugins with tool counts. |
-| `mws status` | — | Reports server environment readiness without modifying any files. |
-| `mws update [server]` | `mws update all` | Checks PyPI for new versions and upgrades the suite or specific server package. |
-| `mws install <server>` | `mws install excel` | Installs standalone server packages from PyPI into your Python environment. |
-| `mws uninstall <server>` | `mws uninstall self` | Uninstalls packages (use `self` to atomically purge all `mcp-win-stdio*` packages). |
-
----
-
-## 🛠️ Complete Server Inventory
-
-For full parameter details, schemas, and usage examples for the 239 built-in child-server tools, refer to:
-👉 [Complete MCP Servers & Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)
-
-* **Git & GitHub (46 tools)**: Comprehensive local git state machine, commits, branches, stashes, diffs, blame, and full GitHub CLI actions (PRs, releases, issues).
-* **Excel (45 tools)**: Pandas dataframe queries, RapidFuzz 3-tab reconciliation, openpyxl styling, charts, and native Excel COM PDF export.
-* **Polyglot Database (37 tools)**: PostgreSQL & MySQL pools, lexical-guarded `read_query`, transaction isolation, index audits, schema diffs with migration scripts.
-* **Multi-SSH (34 tools)**: Connection pooling, `~/.ssh/config` parsing, interactive PTY terminal emulation, background jobs, SFTP file transfer.
-* **Word (20 tools)**: Physical margin geometry (in, cm, mm, pt), typography, tables, template placeholder substitution, and COM PDF export.
-* **Workspace Explorer (16 tools)**: Collapsible heavy trees (`node_modules`), in-file regex grep, RapidFuzz filename search, code outlines, and targeted file edits (`replace_in_file`, `write_file`).
-* **TypeScript (12 tools)**: Instant 0ms cached error queries, multi-tsconfig compilation watchers, and suggested diagnostic fixes.
-* **RAG (11 tools)**: Documentation web crawling, local/remote codebase chunking, and hybrid BM25 + TF-IDF knowledge base querying.
-* **Excel & DB Power Engine (11 tools)**: Zero-context streaming from SQL to Excel, cross-source joins, master reconciliation, and migration plans.
-* **Architecture Knowledge Graph (5 tools)**: Full-stack blueprint flowcharts, execution trace down to storage entities, and blast-radius impact analysis.
-* **Workspace Terminal (2 tools)**: Session-isolated local commands across supported shells.
-
----
-
-## 🔌 Custom Plugins
-
-Drop any custom standalone Python MCP script into:
-```text
-%USERPROFILE%\.mcp-win-stdio\plugins\my_custom_mcp.py
+```powershell
+mws guide            # Overview across supported clients
+mws guide claude     # Claude Desktop
+mws guide claudecode # Claude Code CLI
+mws guide gemini     # Gemini CLI & Antigravity
+mws guide openai     # ChatGPT Desktop & Codex (aliases: chatgpt, codex)
+mws guide cursor     # Cursor
+mws guide windsurf   # Windsurf
+mws guide kiro       # Kiro
+mws guide opencode   # OpenCode
+mws guide copilot    # GitHub Copilot
 ```
-`mcp-win-stdio` automatically discovers it:
-* View it in `mws list` (or use `mws` for the full dashboard)
-* Run it directly via `mws run my_custom_mcp`
-* Access it on-demand through the Gateway (`mws server`)
+
+For web-based clients (ChatGPT, Claude Web, Gemini Web) over HTTPS, use `mws tunnel`:
+
+```powershell
+mws tunnel                                   # Default: bearer auth + read_only (from config.json)
+mws tunnel --auth oauth                      # OAuth 2.0 PKCE + PIN / TOTP MFA
+mws tunnel --type ngrok --mode read_write    # ngrok with read_write enabled
+mws tunnel --auth bearer                     # Ephemeral or --token bearer auth
+```
+
+See [Remote Access & Secure Tunneling Guide](https://github.com/indala/mcp-win-stdio/blob/main/docs/tunnel-and-remote-access.md) for Cloudflare, ngrok, and Direct HTTPS certificate setup.
 
 ---
 
-## 🌍 Foreign / External MCP Servers (`mws mcp`)
+## Security and Permissions
 
-Register any external stdio MCP server (e.g., `npx`, `uvx`, `node`, or `python` servers) into the MWS Gateway so its tools are discovered and spawned on demand alongside built-in servers.
+Full threat model and implementation details live in [Security Architecture & Defense-in-Depth](https://github.com/indala/mcp-win-stdio/blob/main/docs/security-architecture.md).
 
-* **Configuration file:** `%USERPROFILE%\.mcp-win-stdio\foreign_mcp.json` (uses the standard `mcpServers` JSON schema with `command`, `args`, optional `env`, `cwd`, `description`, and `disabled`).
-* **Interactive manager:** Run `mws mcp` (alias `mws foreign`) or open `mws config` -> **Unified Gateway Settings** -> **Manage Foreign MCP Servers**.
-* **CLI subcommands:**
-  ```powershell
-  mws mcp view
-  mws mcp add <name> --command npx --args -y @modelcontextprotocol/server-filesystem C:\projects
-  mws mcp edit <name>
-  mws mcp enable <name>
-  mws mcp disable <name>
-  mws mcp remove <name>
-  ```
-* **Automatic validation & safety:** Every `add` and `edit` spawns the server and runs `initialize` + `tools/list` before saving. If validation fails or the canonicalized name collides with a built-in, plugin, or existing foreign server, saving is aborted.
-* **Gateway usage:** Enabled foreign MCPs appear in `list_servers` and are invoked on demand via `search_tools`, `describe_tool`, `call_tool`, `call_server`, and `stop_server` (remote tunnels require `--mode read_write` to invoke foreign MCP tools).
+### Key Controls
 
----
+- **Local-first architecture:** By default (`mws server`), MWS runs over local `stdio` with no open network ports.
+- **Permission ceilings:** `read_only` permits only allowlisted read tools (`SAFE_READ_TOOLS`); `read_write` enables mutating tools and foreign MCP proxies. Remote tunnels default to `read_only`.
+- **Granular scope filtering:** `ToolScopeFilter` (`--allow-servers`, `--disallow-servers`, `--allow-tools`, `--disallow-tools`) restricts exposed servers and tools on both `mws server` and `mws tunnel`.
+- **Session isolation:** `SessionContext` isolates active database/SSH/workbook/Terminal settings and Workspace Aliases per transport session ID.
+- **Environment & secret handling:** Configured Terminal `env` values, OAuth signing keys, TOTP secrets, and recovery codes are masked from context snapshots/summaries and audit logs (`~/.mcp-win-stdio/logs/audit.jsonl`). TOTP secrets are sealed with Windows DPAPI on Windows.
+- **Tunnel authentication & MFA:** Supports OAuth 2.0 PKCE (`S256`) with terminal 6-digit Host-Owner Approval PIN, optional TOTP MFA policies (`pin_only` default, `pin_or_totp`, `totp_required`, `pin_and_totp` managed via `mws tunnel mfa` or the interactive tunnel menu), persistent DCR/signing state (`tunnel_oauth_state.json`), and bearer tokens.
 
-## ⚡ MCP Handshake Startup Instructions (`mws server`)
+### Implementation Status & Honest Guarantees
 
-When an AI client connects to `mws server`, the MCP `initialize` handshake automatically includes dynamic `instructions` generated from all currently discovered built-in servers, custom plugins, and enabled foreign MCPs:
-
-* **Zero-bloat server awareness:** Clients discover installed servers on demand without loading every child tool schema into context.
-* **Built-in workflow guidance:** The handshake instructions guide agents through on-demand discovery (`search_tools`, `list_servers`), session context pinning (`manage_context`), lazy execution (`call_tool`), and multi-step workflows (`save_workflow`, `run_workflow`).
+- **Implemented & tested:** Gateway routing, lazy process pooling, Windows Job Object cleanup, `read_only` / `read_write` permission enforcement, `ToolScopeFilter`, `SessionContext` isolation, Terminal Workspace Aliases + `MWS_TERMINAL_ALLOWED_ROOTS`, OAuth 2.0 PKCE + PIN + TOTP MFA, and DCR state persistence across process restarts.
+- **Requires configuration / environment:** `MWS_TERMINAL_ALLOWED_ROOTS` must be set by the administrator to restrict Terminal paths; Office COM tools require local Excel/Word; `cloudflare`/`ngrok` tunnels require the corresponding tunnel binary; TOTP MFA requires interactive enrollment (`mws tunnel mfa enroll`).
+- **What MWS does NOT guarantee:**
+  - MWS is **not** a kernel sandbox or VM: when `read_write` is enabled, local tools (`terminal_run`, `write_file`, `ssh_exec`) execute with the host user's OS privileges.
+  - Secret redaction masks configured secret-named env vars and structured token patterns (`Bearer ...`, `KEY=val`, URI credentials); it does **not** guarantee detection of arbitrary unprefixed secrets printed to stdout.
+  - Directory symlink/junction tests depend on OS privileges (`SeCreateSymbolicLinkPrivilege` on Windows when creating test symlinks).
 
 ---
 
-## 📚 Detailed Documentation Index
+## Configuration Reference
 
-* 🌐 [Remote Access & Secure Tunneling (Cloudflare, ngrok, Direct HTTPS)](https://github.com/indala/mcp-win-stdio/blob/main/docs/tunnel-and-remote-access.md)
-* 🛡️ [Security Architecture & Defense-in-Depth](https://github.com/indala/mcp-win-stdio/blob/main/docs/security-architecture.md)
-* 📖 [Complete MCP Servers & Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)
-* 🤖 [Repository Agent Guidelines (AGENTS.md)](https://github.com/indala/mcp-win-stdio/blob/main/AGENTS.md)
-* 🤝 [Contributing Guide](https://github.com/indala/mcp-win-stdio/blob/main/CONTRIBUTING.md)
-* 🔒 [Security Vulnerability Reporting Policy](https://github.com/indala/mcp-win-stdio/blob/main/SECURITY.md)
+- **Global configuration directory (`~/.mcp-win-stdio/`):**
+  - `config.json`: Global tunnel, hub, and server defaults
+  - `foreign_mcp.json`: External stdio MCP server definitions (`mcpServers`)
+  - `plugins/`: Custom standalone Python MCP scripts
+  - `certs/`: Stored TLS certificates for `mws tunnel --type direct`
+  - `tunnel_oauth_state.json` / `tunnel_mfa_state.json`: Persisted OAuth DCR/signing state and DPAPI-sealed TOTP MFA state
+  - `logs/audit.jsonl`: Redacted JSONL audit log
+- **Workspace configuration directory (`./.mws/`):**
+  - Project-scoped overrides (`config.json`) and composite workflows (`./.mws/workflows/`)
+- **Precedence:** CLI flags override workspace config (`./.mws/`), which overrides global config (`~/.mcp-win-stdio/`), which overrides built-in defaults.
+- **Key environment variables:**
+  - `MWS_TERMINAL_ALLOWED_ROOTS`: Semicolon- or `os.pathsep`-delimited allowed root directories for Terminal workspaces and aliases
+  - `MWS_OAUTH_ISSUER`: Override OAuth issuer URL for tunnels
+  - `MWS_OAUTH_STATE_FILE`: Custom path for persisted OAuth state
+  - `MWS_HUB_CONFIG`: Custom path for `hub.yaml` / `hub.json` used by `mws hub`
+  - `MWS_HTTP_AUTH_TOKEN`: Default bearer token env var for Hub HTTP transport
 
 ---
 
-## 📜 License
+## Troubleshooting, FAQ & Contributing
+
+- **`mws` command not found after `pip install`:** Run `python -m mcp_win_stdio.cli doctor --fix-path` and restart your terminal.
+- **Child server fails or hangs:** Inspect with `mws doctor`, check `get_active_sessions`, or reset a warm child process with `stop_server`.
+- **Why didn't `cd` persist across two `terminal_run` calls?** Each `terminal_run` runs in a fresh subprocess. Use `terminal_workspace_add` / `terminal_workspace_select` (or `terminal_run(..., workspace="alias")`) for repositories, and `steps` for short multi-command sequences.
+- **Documentation & Governance:**
+  - [Complete Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)
+  - [Tunnel & Remote Access Guide](https://github.com/indala/mcp-win-stdio/blob/main/docs/tunnel-and-remote-access.md)
+  - [Security Architecture](https://github.com/indala/mcp-win-stdio/blob/main/docs/security-architecture.md)
+  - [Contributing Guide](https://github.com/indala/mcp-win-stdio/blob/main/CONTRIBUTING.md)
+  - [Security Policy](https://github.com/indala/mcp-win-stdio/blob/main/SECURITY.md)
+
+## License
+
 MIT License. Copyright (c) 2026 Mohan Kumar Indala.

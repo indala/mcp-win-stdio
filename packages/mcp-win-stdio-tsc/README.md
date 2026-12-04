@@ -68,4 +68,16 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
   }
 }
 ```
-*Note: Projects are managed dynamically with `add_project` and `use_project`. No environment variables required!*
+*Note: Projects are managed dynamically with `add_project` and `use_project`. No environment variables are required! Optional fallback environment variables (`TSC_WATCH_DIR`, `PROJECT_ROOT`, `WORKSPACE_ROOT`, `WORKSPACE_FOLDER`) are also supported.*
+
+---
+
+## 📖 CLI Commands & Interactive Guide
+
+```powershell
+mws guide tsc      # Print client configuration snippets
+mws tsc guide      # Complete tool reference & prompt recipes
+mws-tsc doctor     # Verify TypeScript compiler (tsc) readiness
+mws tsc run        # Launch server over stdio (or run: mws-tsc run)
+mws config tsc     # Register TypeScript projects interactively
+```

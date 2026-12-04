@@ -1,6 +1,6 @@
 # Architecture & Usage Overview: `mcp-win-stdio-excel-db`
 
-> **Status:** Released / Production Package (`9` registered tools)
+> **Status:** Released / Production Package (`11` registered tools)
 > **Target Package:** `packages/mcp-win-stdio-excel-db`  
 > **Module Name:** `mcp_win_stdio.excel_db`
 
@@ -15,13 +15,12 @@
 ## 🏗️ Core Architecture & Dependencies
 
 ### Python Dependencies
+* `mcp-win-stdio>=0.5.7`
 * `mcp>=2.0.0`
 * `pandas>=2.0.0`
-* `duckdb>=0.9.0` (High-performance in-memory SQL engine over `.xlsx`, `.csv`, `.parquet`, and SQL DB connections)
-* `polars>=0.20.0`
-* `sqlalchemy>=2.0.0`
 * `openpyxl>=3.1.0`
-* `xlsxwriter>=3.1.0`
+* `sqlalchemy>=2.0.0` (PostgreSQL, MySQL, and SQLite connectors)
+* Python stdlib `sqlite3` (in-memory SQL join engine for `query_unified_sources`)
 
 ---
 
@@ -48,10 +47,10 @@
   * `chunk_size` (int): Batch insert size (default: 1000).
 
 ### 3. `query_unified_sources` (Cross-Source Join Engine)
-* **Purpose:** Run unified SQL queries spanning live SQL databases and Excel files using DuckDB.
+* **Purpose:** Run unified SQL queries spanning live SQL databases and Excel files using an in-memory SQLite engine.
 * **Key Arguments:**
   * `sources` (list of dicts): References to database queries & Excel file paths.
-  * `sql_query` (str): DuckDB cross-join query (e.g. `SELECT * FROM db_orders JOIN excel_vip ON ...`).
+  * `sql_query` (str): SQLite cross-join query (e.g. `SELECT * FROM db_orders JOIN excel_vip ON ...`).
   * `export_target` (dict): Target file path or DB table.
 
 ### 4. `reconcile_db_vs_excel`
@@ -74,7 +73,13 @@
 ### 8. `sync_master_to_db` (Safe Transactional Synchronizer)
 * **Purpose:** Synchronize master data directly against database with `dry_run=True` simulation ensuring constraint verification before committing.
 
-### 9. `py_template_pipeline` (Python Multi-Table Template Constructor)
+### 9. `generate_multi_table_migration_plan` (Multi-Table FK-Ordered Planner)
+* **Purpose:** Generate an ordered, transaction-safe multi-table migration plan from an Excel workbook across parent/child tables.
+
+### 10. `sync_multi_table_to_db` (Multi-Table Transactional Synchronizer)
+* **Purpose:** Synchronize multi-sheet Excel master workbooks into PostgreSQL/MySQL/SQLite tables in dependency order with `dry_run` validation.
+
+### 11. `py_template_pipeline` (Python Multi-Table Template Constructor)
 * **Purpose:** Execute custom Python/Pandas logic over database queries or spreadsheets to split data into multiple DataFrames (e.g. Materials Summary + Serialized Inventory) and populate styled tables into an Excel template.
 
 ---
@@ -82,13 +87,13 @@
 ## 📁 Package Layout in Monorepo
 
 ```
-z:\projects\mcp-win-stdio\
-├── packages\
-│   └── mcp-win-stdio-excel-db\
+mcp-win-stdio/
+├── packages/
+│   └── mcp-win-stdio-excel-db/
 │       ├── pyproject.toml
-│       └── src\
-│           └── mcp_win_stdio\
-│               └── excel_db\
+│       └── src/
+│           └── mcp_win_stdio/
+│               └── excel_db/
 │                   ├── __init__.py
 │                   ├── __main__.py
 │                   ├── cli.py
@@ -100,9 +105,12 @@ z:\projects\mcp-win-stdio\
 ## 🚀 Execution & CLI Integration
 
 ```powershell
-# Run Standalone
-mws excel-db
+# Run via unified CLI (stdio)
+mws run excel-db
 
-# Run with All MCP Servers
-mws all
+# Run standalone executable (stdio or SSE)
+mws-excel-db
+mws-excel-db --transport sse --port 8080
 ```
+
+Configuration environment variables: `CONFIG_FILE`, `SERVERS`, and `DATABASE_URL`.

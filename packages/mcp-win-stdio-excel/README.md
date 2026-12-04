@@ -74,7 +74,7 @@ In `%APPDATA%\Claude\claude_desktop_config.json`:
 ```powershell
 mws guide excel     # Print client configuration snippets
 mws excel guide     # Complete tool reference & prompt recipes
-mws excel doctor    # Verify Excel COM automation, Pandas, and OpenPyXL
+mws-excel doctor    # Verify Excel COM automation, Pandas, and OpenPyXL
 mws excel run       # Launch server over stdio
 ```
 

@@ -4,10 +4,25 @@ Universal Architecture Knowledge Graph & Blueprint Model Context Protocol (MCP) 
 
 Traces full-stack applications from Frontend UI (`Next.js`), Client Transport (`TanStack Query`, `Axios`), Ingress Routes (`NestJS`), Domain Services, and Data Storage (`Drizzle ORM`, `PostgreSQL`/`MySQL`).
 
-## Tools Provided
+## Tools Provided (5 Tools)
 
-1. `blueprint_feature(domain, workspace_root)`: Generates full-stack vertical blueprint with Mermaid flowchart.
-2. `blueprint_trace(target, workspace_root)`: Ordered vertical execution path with source evidence and line numbers.
-3. `blueprint_erd(domain, workspace_root)`: Entity-Relationship Diagram (ERD) with tables, columns, and foreign keys.
-4. `blueprint_impact(node_id, direction, workspace_root)`: Upstream & downstream blast-radius analysis.
-5. `blueprint_audit(workspace_root)`: Architectural linting (missing FK indexes, broken routes, layer leaks, orphan entities).
+1. `blueprint_feature(domain=None, workspace_root=None, frontend_path=None, backend_path=None, schema_path=None)`: Generates full-stack vertical blueprint with Mermaid flowchart.
+2. `blueprint_trace(target, workspace_root=None)`: Ordered vertical execution path with source evidence and line numbers.
+3. `blueprint_erd(domain=None, workspace_root=None, schema_path=None)`: Entity-Relationship Diagram (ERD) with tables, columns, and foreign keys.
+4. `blueprint_impact(node_id, direction="both", workspace_root=None)`: Upstream & downstream blast-radius analysis.
+5. `blueprint_audit(workspace_root=None)`: Architectural linting (missing FK indexes, broken routes, layer leaks, orphan entities).
+
+## Installation
+
+```powershell
+pip install mcp-win-stdio-arch
+```
+
+## CLI & Client Usage
+
+```powershell
+mws guide arch     # Print client configuration snippets
+mws run arch       # Launch server over stdio via mws
+mws-arch           # Standalone stdio server
+mws-arch doctor    # Verify NetworkX and architecture scanner readiness
+```

@@ -9,7 +9,7 @@
 
 | Document | Purpose |
 | :--- | :--- |
-| [`tools-reference.md`](./tools-reference.md) | Built-in child-server inventory (239 tools), gateway tools (18), and configured foreign proxies |
+| [`tools-reference.md`](./tools-reference.md) | Built-in child-server inventory (243 tools), gateway tools (18), and configured foreign proxies |
 | [`security-architecture.md`](./security-architecture.md) | Gateway security, permissions, and isolation architecture |
 | [`tunnel-and-remote-access.md`](./tunnel-and-remote-access.md) | Cloudflare / ngrok / direct HTTPS tunnel setup & OAuth |
 | [`project_auto_config_guide.md`](./project_auto_config_guide.md) | Auto-configuration guide for workspace clients |

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-win-stdio-excel"
-version = "0.5.6"
-description = "Windows-optimized Model Context Protocol (MCP) server for Excel: 44 tools for Pandas queries, bulk 2D writes, cell styling, conditional formatting, chart generation, data deduplication/cleaning, in-memory transformations, RapidFuzz reconciliation, and native Excel COM automation (PDF export, recalc, pivots, macros)."
+version = "0.5.7"
+description = "Windows-optimized Model Context Protocol (MCP) server for Excel: 45 tools for Pandas queries, bulk 2D writes, cell styling, conditional formatting, chart generation, data deduplication/cleaning, in-memory transformations, RapidFuzz reconciliation, and native Excel COM automation (PDF export, recalc, pivots, macros)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -29,7 +29,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp-win-stdio>=0.5.6",
+    "mcp-win-stdio>=0.5.7",
     "mcp>=2.0.0",
     "pandas>=2.0.0",
     "openpyxl>=3.1.0",

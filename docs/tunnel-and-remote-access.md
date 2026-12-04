@@ -8,11 +8,12 @@
 
 * **Three Tunnel Types (`--type cloudflare | ngrok | direct`)**:
   * **`cloudflare` (Default)**: Creates an encrypted outbound-only tunnel via `cloudflared` to Cloudflare's edge network—no public IP or port-forwarding required.
-  * **`ngrok`**: Provisions an ngrok HTTPS tunnel (with optional static `--domain`) and automatically redirects first-time users to ngrok's authtoken dashboard for one-step inline setup.
+  * **`ngrok`**: Provisions an ngrok HTTPS tunnel (with optional static `--domain`) and, for first-time users missing an authtoken, displays the dashboard URL and waits for explicit Enter confirmation before opening the browser (with a manual URL fallback if browser launch fails).
   * **`direct`**: Binds directly on your host/VM (`0.0.0.0` by default) with automatic TLS certificate management in `~/.mcp-win-stdio/certs/`.
-* **OAuth 2.0 with PKCE (Default Authentication)**:
-  * Fully compliant with **RFC 8414** (Authorization Server Metadata), **RFC 9728** (Protected Resource Metadata), **RFC 7591** (Dynamic Client Registration), **RFC 7636** (PKCE with mandatory `S256` transform), **RFC 7009** (Token Revocation), and **RFC 8252** (OAuth 2.0 for Native Apps).
-  * Requires a **Host-Owner Terminal Approval PIN** (a one-time 6-digit cryptographic PIN displayed in your Windows terminal) to authorize remote client connections, preventing rogue approval attacks across loopback tunnel proxies.
+* **Flexible Authentication (`bearer`, `oauth`, `none`)**:
+  * Global `config.json` (`tunnel.auth_mode`) defaults to `bearer`; pass `--auth oauth` for OAuth 2.0 PKCE (or set `tunnel.auth_mode` to `"oauth"`).
+  * OAuth 2.0 mode is compliant with **RFC 8414** (Authorization Server Metadata), **RFC 9728** (Protected Resource Metadata), **RFC 7591** (Dynamic Client Registration), **RFC 7636** (PKCE with mandatory `S256` transform), **RFC 7009** (Token Revocation), and **RFC 8252** (OAuth 2.0 for Native Apps).
+  * Requires a **Host-Owner Terminal Approval PIN** (a one-time 6-digit cryptographic PIN displayed in your Windows terminal) and/or TOTP MFA to authorize remote client connections, preventing rogue approval attacks across loopback tunnel proxies.
 * **Granular Permission Ceilings**:
   * `--mode read_only` (default): Strictly forbids any filesystem writes, command execution, database mutations, Git commits/pushes, and remote SSH modifications.
   * Clamps effective scopes such that client tokens can never exceed the host server's permission ceiling ($\text{effective\_mode} = \min(\text{server\_mode}, \text{token\_scope})$).
@@ -126,12 +127,13 @@ mws tunnel --type direct
 | **Disable OAuth Issuer** | `--no-oauth-issuer` | Explicitly disables any configured `MWS_OAUTH_ISSUER` or `tunnel.oauth_issuer` for this invocation. | `False` |
 | **SSL Cert** | `--ssl-certfile <PATH>` | Path to TLS certificate (`.pem`/`.crt`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_cert.pem` |
 | **SSL Key** | `--ssl-keyfile <PATH>` | Path to TLS private key (`.pem`/`.key`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_key.pem` |
-| **Auth Mode** | `--auth, -a {oauth,bearer,none}` | Authentication mechanism required by the tunnel bridge. | `oauth` |
+| **Auth Mode** | `--auth, -a {oauth,bearer,none}` | Authentication mechanism required by the tunnel bridge (`--auth` > `tunnel.auth_mode` > `oauth`). | `bearer` (via `config.json`) |
+| **MFA Policy** | `--mfa-policy {pin_only,pin_or_totp,totp_required,pin_and_totp}` | OAuth approval MFA policy (`pin_only` default; non-`pin_only` requires `--auth oauth`). | `pin_only` (or `tunnel.mfa_policy`) |
 | **Access Mode** | `--mode, -m {read_only,read_write}` | Global permission ceiling for tool execution. | `read_only` |
-| **Port** | `--port, -p <PORT>` | Local bridge port for the internal HTTP/SSE server. | `8080` |
+| **Port** | `--port, -p <PORT>` | Local bridge port for the internal Streamable HTTP server. | `8080` |
 | **Token** | `--token, -t <TOKEN>` | Custom Bearer token (when `--auth bearer` is active). | Auto-generated |
 | **Bypass Preflight**| `--yes, -y` | Bypass interactive terminal confirmation and launch immediately. | `False` |
-| **Sensitive Reads** | `--allow-sensitive-reads` | In `--auth none` mode, allow sensitive content reads across restricted domains (`db`, `excel`, `excel_db`, `explorer`, `git`, `rag`, `ssh`, `word`, including `resources/read` and `prompts/get`). | `False` |
+| **Sensitive Reads** | `--allow-sensitive-reads` | In `--auth none` mode, allow sensitive content reads across restricted built-in domains (`db`, `excel`, `excel_db`, `explorer`, `git`, `rag`, `ssh`, `terminal`, `word`, including `resources/read` and `prompts/get`). | `False` |
 | **Server Scope** | `--allow-servers` / `--disallow-servers` | Comma-separated server allowlist or denylist (e.g. `excel,git` / `ssh,db`). | All servers |
 | **Tool Scope** | `--allow-tools` / `--disallow-tools` | Comma-separated tool allowlist or denylist. | All tools |
 
@@ -140,18 +142,18 @@ mws tunnel --type direct
 ## 🔗 Connecting Major Clients
 
 ### 1. Claude Web & Claude Desktop (Remote)
-1. In Claude settings, add a Custom MCP Server over SSE/HTTP.
-2. Enter the URL: `https://<your-tunnel-url>/sse` (or `/mcp`).
-3. Claude will open the OAuth consent window.
-4. Check your Windows terminal running `mws tunnel`, copy the 6-digit **Host-Owner Approval PIN**, paste it into the prompt, and approve.
+1. In Claude settings, add a Custom MCP Server over Streamable HTTP.
+2. Enter the URL: `https://<your-tunnel-url>/mcp` (the root path `/` also maps to `/mcp`).
+3. Claude will open the OAuth consent window (when `--auth oauth` is active).
+4. Check your Windows terminal running `mws tunnel`, copy the 6-digit **Host-Owner Approval PIN** (and/or enter your TOTP code), paste it into the prompt, and approve.
 
 ### 2. MCP Inspector
 To test your tunnel interactively using the official MCP Inspector:
 ```bash
 npx @modelcontextprotocol/inspector
 ```
-1. Set Transport to `SSE`.
-2. Enter URL: `https://<your-tunnel-url>/sse`.
+1. Set Transport to `Streamable HTTP`.
+2. Enter URL: `https://<your-tunnel-url>/mcp`.
 3. If using Bearer mode, add custom header: `Authorization: Bearer <your-token>`.
 4. If using OAuth mode, the Inspector will navigate the PKCE handshake and prompt for authorization.
 
@@ -201,10 +203,56 @@ The tunnel server automatically serves all standard discovery and token endpoint
 * `GET /.well-known/oauth-authorization-server`: RFC 8414 metadata announcing PKCE `S256` support, `authorization_code` and `refresh_token` grant types, `offline_access` scope, `token_endpoint_auth_methods_supported` (`["none", "private_key_jwt"]`), `client_id_metadata_document_supported: true`, and registration/authorization/token/revocation URIs.
 * `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`): RFC 9728 resource metadata linking to the authorization server and resource scopes (`mcp:read`, `mcp:write`).
 * `POST /oauth/register`: Dynamic Client Registration (RFC 7591) with loopback redirect URI validation (RFC 8252), grant/auth-method validation (`none` or `private_key_jwt` with `jwks` / `jwks_uri`).
-* `GET /oauth/authorize`: Interactive consent page with reflected XSS escaping (`html.escape`), CSRF tokens, PIN challenge, and HTTPS Client ID Metadata Document (CIMD) resolution displaying the metadata ASCII domain separately from the declared `client_name`.
-* `POST /oauth/approve`: Validates host-owner proof PIN and issues short-lived single-use authorization codes.
+* `GET /oauth/authorize`: Interactive consent page with reflected XSS escaping (`html.escape`), CSRF tokens, PIN/MFA challenge (according to the active MFA policy), and HTTPS Client ID Metadata Document (CIMD) resolution displaying the metadata ASCII domain separately from the declared `client_name`.
+* `POST /oauth/approve`: Validates host-owner proof (PIN and/or TOTP or one-time recovery code per transaction policy) and issues short-lived single-use authorization codes.
 * `POST /oauth/token`: PKCE `code_verifier` validation, RFC 7523 `private_key_jwt` assertion verification (with persistent `jti` replay protection), single-use code burning, `refresh_token` issuance (when `offline_access` is granted to an eligible client), and `grant_type=refresh_token` exchange.
 * `POST /oauth/revoke`: Token revocation endpoint (RFC 7009) supporting both access tokens and refresh tokens (including family revocation).
+
+### TOTP Multi-Factor Authentication (MFA)
+
+Remote OAuth approvals (`mws tunnel --auth oauth`) support local TOTP (RFC 6238) Multi-Factor Authentication with one-time recovery codes. On Windows, the TOTP shared secret is encrypted at rest using Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`) in `~/.mcp-win-stdio/tunnel_mfa_state.json`.
+
+#### MFA Policies & Precedence
+
+| Policy | Behavior at `/oauth/authorize` & `/oauth/approve` |
+| :--- | :--- |
+| `pin_only` (default) | Host-owner 6-digit terminal PIN only (existing default behavior). |
+| `pin_or_totp` | Generates a terminal PIN; operator may approve with **either** the PIN **or** a TOTP/recovery code (no PIN fallback if an invalid MFA code is submitted). |
+| `totp_required` | **No terminal PIN is generated.** Operator must approve using a live 6-digit TOTP code or one-time recovery code. |
+| `pin_and_totp` | Requires **both** the 6-digit terminal PIN **and** a live TOTP/recovery code. PIN is verified before any MFA check or cooldown state update. |
+
+Configuration precedence is strictly:
+1. Explicit CLI flag (`--mfa-policy`)
+2. `config.json` (`tunnel.mfa_policy`)
+3. Default (`pin_only`)
+
+Invalid configured values fail explicitly at startup instead of silently falling back to `pin_only`. Non-`pin_only` policies require `--auth oauth` and are rejected when paired with `--auth none` or `--auth bearer`.
+
+#### Operator MFA Commands (`mws tunnel mfa`)
+
+* **Enroll a TOTP authenticator:**
+  ```powershell
+  mws tunnel mfa enroll
+  ```
+  Renders a scannable QR code directly in your interactive terminal (generated locally from the `otpauth://` provisioning URI without external services) for compatible authenticator apps such as Google Authenticator, Microsoft Authenticator, or 2FAS. The Base32 secret and provisioning URI are also displayed for manual setup. The command then verifies a live 6-digit code from your authenticator app, activates enrollment, and prints one-time recovery codes **once**. Store those recovery codes securely offline—they are not shown again and are required for emergency recovery if you lose access to your authenticator device.
+* **Check MFA status:**
+  ```powershell
+  mws tunnel mfa status
+  mws tunnel mfa status --json
+  ```
+  Reports enrollment status, configured policy, remaining recovery codes, and active cooldowns (never exposes secrets or recovery codes).
+* **Regenerate recovery codes:**
+  ```powershell
+  mws tunnel mfa regenerate-codes
+  ```
+  Verifies a live 6-digit TOTP code and replaces all prior recovery codes with a fresh set (printed once).
+* **Reset local MFA state (recovery / corrupted or unreadable state):**
+  ```powershell
+  mws tunnel mfa reset
+  mws tunnel mfa reset --reason corrupt_state
+  mws tunnel mfa reset --reason dpapi_unreadable
+  ```
+  Requires an interactive terminal (TTY) and exact typed confirmation (`RESET MFA`). Removes `~/.mcp-win-stdio/tunnel_mfa_state.json` while **preserving** `tunnel.mfa_policy` in `config.json`. If an enforcing policy (`totp_required` or `pin_and_totp`) is configured, re-run `mws tunnel mfa enroll` before starting the tunnel.
 
 ### Client ID Metadata Documents (CIMD) & `private_key_jwt`
 

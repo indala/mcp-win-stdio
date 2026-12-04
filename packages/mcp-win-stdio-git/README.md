@@ -87,9 +87,11 @@ Use `mws guide git` to print copy-paste configuration snippets for Claude Deskto
 ```powershell
 mws guide git      # Print client configuration snippets
 mws git guide      # Complete tool reference & prompt recipes
-mws git doctor     # Verify Git, GitHub CLI, and credential helper status
+mws-git doctor     # Verify Git, GitHub CLI, and credential helper status
 mws git run        # Launch server over stdio
 ```
+
+Optional environment variable: `GIT_REPO_DIR` can be used as a fallback default repository directory when no alias is active.
 
 ---
 

@@ -15,6 +15,18 @@ Part of the **[mcp-win-stdio](https://github.com/indala/mcp-win-stdio)** suite.
 - **Remote Diagnostics & Services**: System health stats (`ssh_system_overview`), process monitoring (`ssh_list_processes`), systemd / docker / pm2 services (`ssh_list_services`, `ssh_service_action`), and live log tailing (`ssh_tail_logs`).
 - **High-Performance SFTP**: Explore remote file systems (`sftp_list_dir`), read/write files (`sftp_read_file`, `sftp_write_file`), inspect metadata (`sftp_stat`), and sync local/remote folders (`sftp_upload`, `sftp_download`).
 - **Port Forwarding & Tunnels**: Create background local-to-remote SSH port forwarding tunnels (`ssh_tunnel_open`, `ssh_tunnel_list`, `ssh_tunnel_close`) to securely access remote databases or web services.
+- **Optional Environment Fallback**: Supports `SSH_SERVERS` JSON/file fallback in addition to `~/.mcp-win-stdio/ssh_hosts.json` and `~/.ssh/config`.
+
+---
+
+## 🛠️ Included Tools (34 Tools)
+
+- **Host Management (8):** `list_hosts`, `use_host`, `add_host`, `remove_host`, `test_host`, `list_active_connections`, `disconnect_host`, `ssh_system_overview`
+- **Command & Background Execution (6):** `ssh_exec`, `ssh_exec_sudo`, `ssh_exec_script`, `ssh_exec_background`, `ssh_check_job`, `ssh_kill_job`
+- **Interactive PTY Sessions (5):** `ssh_pty_start`, `ssh_pty_send`, `ssh_pty_read`, `ssh_list_pty_sessions`, `ssh_pty_close`
+- **Services, Packages & Logs (5):** `ssh_list_packages`, `ssh_list_services`, `ssh_service_action`, `ssh_tail_logs`, `ssh_list_processes`
+- **SFTP File Operations (7):** `sftp_list_dir`, `sftp_read_file`, `sftp_write_file`, `sftp_stat`, `sftp_upload`, `sftp_download`, `sftp_remove`
+- **SSH Port Forwarding (3):** `ssh_tunnel_open`, `ssh_tunnel_list`, `ssh_tunnel_close`
 
 ---
 
@@ -61,6 +73,9 @@ mws-ssh
 
 # List configured SSH hosts and test latency
 mws-ssh test
+
+# Verify SSH configuration and drivers
+mws-ssh doctor
 
 # Launch MCP stdio server
 mws-ssh run
