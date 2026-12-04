@@ -447,7 +447,7 @@ class TestTerminalSecurityAndDiscovery:
         srvs = discover_available_servers()
         assert "terminal" in srvs
 
-        listed = list_servers(server="terminal")
+        listed = list_servers(server="terminal", refresh=True)
         assert listed["servers"]["terminal"]["installed"] is True
 
         found = search_tools(query="terminal_run", server="terminal")
@@ -458,8 +458,481 @@ class TestTerminalSecurityAndDiscovery:
         tool_names = [t["name"] if isinstance(t, dict) else t for t in activated["tools"]]
         assert "terminal_configure" in tool_names
         assert "terminal_run" in tool_names
+        assert "terminal_workspace_add" in tool_names
+        assert "terminal_workspace_list" in tool_names
+        assert "terminal_workspace_remove" in tool_names
+        assert "terminal_workspace_select" in tool_names
+
+
+class TestTerminalWorkspaceAliases:
+    def test_alias_crud_explicit_non_mutating_and_clear_preserves_aliases(self, tmp_path: Path):
+        frontend = tmp_path / "frontend"
+        backend = tmp_path / "backend"
+        frontend.mkdir()
+        backend.mkdir()
+        marker_file = backend / "keep_me.txt"
+        marker_file.write_text("keep", encoding="utf-8")
+
+        ctx = _make_tunnel_ctx("alias-crud-session")
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            add_fe = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_workspace_add",
+                    arguments={"alias": "frontend", "path": str(frontend), "select": True},
+                    ctx=ctx,
+                )
+            )
+            assert add_fe["status"] == "success"
+            assert add_fe["selected"] is True
+
+            add_be = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_workspace_add",
+                    arguments={"alias": "backend", "path": str(backend)},
+                    ctx=ctx,
+                )
+            )
+            assert add_be["status"] == "success"
+            assert add_be["selected"] is False
+
+            # Active workspace executes in frontend without passing workspace
+            run_active = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "import os; print(os.getcwd())"]},
+                    ctx=ctx,
+                )
+            )
+            assert Path(run_active["steps"][0]["stdout"].strip()).resolve() == frontend.resolve()
+
+            # Explicit alias executes in backend WITHOUT mutating active workspace
+            run_be = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={
+                        "command": sys.executable,
+                        "args": ["-c", "import os; print(os.getcwd())"],
+                        "workspace": "backend",
+                    },
+                    ctx=ctx,
+                )
+            )
+            assert Path(run_be["steps"][0]["stdout"].strip()).resolve() == backend.resolve()
+
+            listed = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed["active_alias"] == "frontend"
+            assert Path(listed["active_workspace"]).resolve() == frontend.resolve()
+            assert set(listed["aliases"].keys()) == {"frontend", "backend"}
+
+            # Subsequent call without workspace still uses frontend
+            run_still_fe = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "import os; print(os.getcwd())"]},
+                    ctx=ctx,
+                )
+            )
+            assert Path(run_still_fe["steps"][0]["stdout"].strip()).resolve() == frontend.resolve()
+
+            # terminal_configure(clear=True) clears active config but preserves aliases
+            cleared = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_configure", arguments={"clear": True}, ctx=ctx)
+            )
+            assert cleared["cleared"] is True
+
+            listed_after_clear = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed_after_clear["active_workspace"] is None
+            assert listed_after_clear["active_alias"] is None
+            assert set(listed_after_clear["aliases"].keys()) == {"frontend", "backend"}
+
+            # Select backend alias explicitly
+            sel_be = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_workspace_select",
+                    arguments={"alias": "backend"},
+                    ctx=ctx,
+                )
+            )
+            assert sel_be["status"] == "success"
+            assert Path(sel_be["workspace"]).resolve() == backend.resolve()
+
+            # Remove backend alias: must NOT delete files on disk
+            rem_be = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_workspace_remove",
+                    arguments={"alias": "backend"},
+                    ctx=ctx,
+                )
+            )
+            assert rem_be["removed"] is True
+            assert backend.exists() and marker_file.exists()
+
+    def test_partial_terminal_configure_preserves_or_clears_active_alias(self, tmp_path: Path):
+        frontend = tmp_path / "frontend"
+        other = tmp_path / "other"
+        frontend.mkdir()
+        other.mkdir()
+        ctx = _make_tunnel_ctx("alias-partial-cfg")
+
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            call_tool(
+                server="terminal",
+                name="terminal_workspace_add",
+                arguments={"alias": "frontend", "path": str(frontend), "select": True},
+                ctx=ctx,
+            )
+
+            # Updating type without workspace must preserve active_alias
+            cfg_res = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_configure",
+                    arguments={"type": "powershell"},
+                    ctx=ctx,
+                )
+            )
+            assert cfg_res["status"] == "success"
+            listed = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed["active_alias"] == "frontend"
+            assert Path(listed["active_workspace"]).resolve() == frontend.resolve()
+
+            # Explicitly supplying a different workspace path must NOT retain previous active_alias
+            _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_configure",
+                    arguments={"workspace": str(other)},
+                    ctx=ctx,
+                )
+            )
+            listed_other = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed_other["active_alias"] is None
+            assert Path(listed_other["active_workspace"]).resolve() == other.resolve()
+
+    def test_alias_session_isolation_and_process_restart_survival(self, tmp_path: Path):
+        ws_a = tmp_path / "repo_a"
+        ws_b = tmp_path / "repo_b"
+        ws_a.mkdir()
+        ws_b.mkdir()
+        ctx_a = _make_tunnel_ctx("alias-iso-a")
+        ctx_b = _make_tunnel_ctx("alias-iso-b")
+
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            call_tool(
+                server="terminal",
+                name="terminal_workspace_add",
+                arguments={"alias": "app", "path": str(ws_a), "select": True},
+                ctx=ctx_a,
+            )
+            call_tool(
+                server="terminal",
+                name="terminal_workspace_add",
+                arguments={"alias": "app", "path": str(ws_b), "select": True},
+                ctx=ctx_b,
+            )
+
+            # Kill child terminal process to simulate restart/idle-reap
+            from mcp_win_stdio.server.process_pool import GLOBAL_POOL
+
+            GLOBAL_POOL.stop_server("terminal")
+
+            res_a = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "import os; print(os.getcwd())"]},
+                    ctx=ctx_a,
+                )
+            )
+            res_b = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "import os; print(os.getcwd())"]},
+                    ctx=ctx_b,
+                )
+            )
+            assert Path(res_a["steps"][0]["stdout"].strip()).resolve() == ws_a.resolve()
+            assert Path(res_b["steps"][0]["stdout"].strip()).resolve() == ws_b.resolve()
+
+    def test_alias_security_unregistered_relative_allowed_roots_and_permissions(self, tmp_path: Path, monkeypatch):
+        from mcp_win_stdio.terminal.server import terminal_workspace_add
+
+        allowed = tmp_path / "allowed"
+        outside = tmp_path / "outside"
+        allowed.mkdir()
+        outside.mkdir()
+        monkeypatch.setenv("MWS_TERMINAL_ALLOWED_ROOTS", str(allowed))
+
+        # Reject invalid alias names & paths outside allowed roots
+        assert terminal_workspace_add(alias="../bad", path=str(allowed))["isError"] is True
+        assert terminal_workspace_add(alias="bad/name", path=str(allowed))["isError"] is True
+        res_out = terminal_workspace_add(alias="ext", path=str(outside))
+        assert res_out["isError"] is True
+        assert "outside allowed workspace boundaries" in res_out["error"]
+
+        # Unregistered relative workspace name must be rejected (no CWD fallback)
+        ctx = _make_tunnel_ctx("alias-sec-session")
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            res_unreg = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "print(1)"], "workspace": "unregistered_rel"},
+                    ctx=ctx,
+                )
+            )
+            assert res_unreg["isError"] is True
+            assert "not a registered alias" in res_unreg["error"]
+
+        # Read-only mode permits terminal_workspace_list but blocks add/remove/select
+        assert check_tool_permission("terminal", "terminal_workspace_list", mode="read_only", auth_mode="bearer")[0] is True
+        for mut_tool in ("terminal_workspace_add", "terminal_workspace_remove", "terminal_workspace_select"):
+            assert check_tool_permission("terminal", mut_tool, mode="read_only", auth_mode="bearer")[0] is False
+            assert check_tool_permission("terminal", mut_tool, mode="read_write", auth_mode="none")[0] is False
+
+    def test_alias_symlink_or_junction_escape_blocked_at_execution(self, tmp_path: Path, monkeypatch):
+        allowed = tmp_path / "allowed"
+        outside = tmp_path / "outside"
+        allowed.mkdir()
+        outside.mkdir()
+        repo = allowed / "repo"
+        repo.mkdir()
+        monkeypatch.setenv("MWS_TERMINAL_ALLOWED_ROOTS", str(allowed))
+
+        ctx = _make_tunnel_ctx("alias-link-session")
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            added = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_workspace_add",
+                    arguments={"alias": "repo", "path": str(repo)},
+                    ctx=ctx,
+                )
+            )
+            assert added["status"] == "success"
+
+            # Replace directory with symlink (or skip if OS privileges prevent symlink creation)
+            repo.rmdir()
+            try:
+                os.symlink(str(outside), str(repo), target_is_directory=True)
+            except OSError:
+                pytest.skip("OS privilege does not allow directory symlink creation")
+
+            res = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"command": sys.executable, "args": ["-c", "print('escape')"], "workspace": "repo"},
+                    ctx=ctx,
+                )
+            )
+            assert res["isError"] is True
+            assert "outside allowed workspace boundaries" in res["error"]
+
+
+class TestTerminalEnvTruncationAndRedaction:
+    def test_environment_precedence_path_replace_clear_and_merge(self, tmp_path: Path):
+        ctx = _make_tunnel_ctx("env-precedence-session")
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            # 1. Configure session env overrides
+            _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_configure",
+                    arguments={"workspace": str(tmp_path), "env": {"MWS_TEST_A": "sess_a", "MWS_TEST_B": "sess_b"}},
+                    ctx=ctx,
+                )
+            )
+            # 2. Per-call env merges on top of session env, and inherited PATH is preserved
+            res = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={
+                        "command": sys.executable,
+                        "args": [
+                            "-c",
+                            "import os; print(bool(os.environ.get('PATH')), os.environ.get('MWS_TEST_A'), os.environ.get('MWS_TEST_B'), os.environ.get('MWS_TEST_C'))",
+                        ],
+                        "env": {"MWS_TEST_B": "call_b", "MWS_TEST_C": "call_c"},
+                    },
+                    ctx=ctx,
+                )
+            )
+            assert res["steps"][0]["stdout"].strip() == "True sess_a call_b call_c"
+
+            # 3. terminal_configure(env={}) clears session overrides
+            _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_configure",
+                    arguments={"workspace": str(tmp_path), "env": {}},
+                    ctx=ctx,
+                )
+            )
+            res_cleared = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={
+                        "command": sys.executable,
+                        "args": ["-c", "import os; print(os.environ.get('MWS_TEST_A'), os.environ.get('MWS_TEST_B'))"],
+                    },
+                    ctx=ctx,
+                )
+            )
+            assert res_cleared["steps"][0]["stdout"].strip() == "None None"
+
+    def test_secret_redaction_env_and_bearer_stdout(self, tmp_path: Path):
+        res = terminal_run(
+            command=sys.executable,
+            args=[
+                "-c",
+                (
+                    "import os; "
+                    "print('API_KEY=' + os.environ['API_KEY']); "
+                    "print('ACCESS_TOKEN=' + os.environ['ACCESS_TOKEN']); "
+                    "print('PASSWORD=' + os.environ['PASSWORD']); "
+                    "print('SECRET=' + os.environ['SECRET']); "
+                    "print('CUSTOM_VAR=' + os.environ['CUSTOM_VAR']); "
+                    "print('Authorization: Bearer tok_test_bearer_123456789')"
+                ),
+            ],
+            workspace=str(tmp_path),
+            env={
+                "API_KEY": "val_api_key_999",
+                "ACCESS_TOKEN": "val_acc_tok_999",
+                "PASSWORD": "val_password_999",
+                "SECRET": "val_secret_999",
+                "CUSTOM_VAR": "ordinary_custom_value",
+            },
+        )
+        out = res["steps"][0]["stdout"]
+        for secret_val in ("val_api_key_999", "val_acc_tok_999", "val_password_999", "val_secret_999", "tok_test_bearer_123456789"):
+            assert secret_val not in out
+        assert "ordinary_custom_value" in out
+
+    def test_output_truncation_normal_exact_oversized_and_unicode(self, tmp_path: Path):
+        # 1. Normal output
+        res_ok = terminal_run(
+            command=sys.executable,
+            args=["-c", "import sys; sys.stdout.write('hello')"],
+            workspace=str(tmp_path),
+            max_output_bytes=1024,
+        )
+        step_ok = res_ok["steps"][0]
+        assert step_ok["truncated"] is False
+        assert step_ok["max_output_bytes"] == 1024
+        assert "truncation_notice" not in step_ok
+
+        # 2. Exact-limit output (1024 bytes)
+        res_exact = terminal_run(
+            command=sys.executable,
+            args=["-c", "import sys; sys.stdout.write('x' * 1024)"],
+            workspace=str(tmp_path),
+            max_output_bytes=1024,
+        )
+        step_exact = res_exact["steps"][0]
+        assert step_exact["truncated"] is False
+        assert len(step_exact["stdout"].encode("utf-8")) == 1024
+
+        # 3. Oversized output with explicit metadata & multibyte UTF-8 boundary
+        # Each 'é' is 2 bytes in UTF-8; 'a' + ('é' * 600) = 1201 bytes -> cut at 1024 splits an 'é' if naive
+        res_over = terminal_run(
+            command=sys.executable,
+            args=["-c", "import sys; sys.stdout.buffer.write(b'a' + ('\\xc3\\xa9'.encode('latin1') * 600))"],
+            workspace=str(tmp_path),
+            max_output_bytes=1024,
+        )
+        step_over = res_over["steps"][0]
+        assert step_over["truncated"] is True
+        assert step_over["max_output_bytes"] == 1024
+        assert step_over["original_bytes"]["stdout"] == 1201
+        assert "truncation_notice" in step_over
+        assert "1024" in step_over["truncation_notice"]
+        assert len(step_over["stdout"].encode("utf-8")) <= 1024
+        assert "\ufffd" not in step_over["stdout"]
+
+    def test_stop_on_error_skips_remaining_steps(self, tmp_path: Path):
+        res = terminal_run(
+            steps=[
+                {"command": sys.executable, "args": ["-c", "print('step0')"]},
+                {"command": sys.executable, "args": ["-c", "import sys; sys.exit(2)"]},
+                {"command": sys.executable, "args": ["-c", "print('should_not_run')"]},
+            ],
+            workspace=str(tmp_path),
+            continue_on_error=False,
+        )
+        assert res["success"] is False
+        assert res["steps"][0]["success"] is True
+        assert res["steps"][1]["exit_code"] == 2
+        assert res["steps"][2]["skipped"] is True
+        assert "step 1 failed" in res["steps"][2]["skip_reason"]
+
 
 class TestPass1TerminalContextAndManageContext:
+    def test_partial_terminal_configure_preserves_active_alias_and_explicit_workspace_clears_it(self, tmp_path: Path):
+        frontend = tmp_path / "frontend"
+        other = tmp_path / "other"
+        frontend.mkdir()
+        other.mkdir()
+        ctx = _make_tunnel_ctx("alias-preserve-session")
+
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            call_tool(
+                server="terminal",
+                name="terminal_workspace_add",
+                arguments={"alias": "frontend", "path": str(frontend), "select": True},
+                ctx=ctx,
+            )
+
+            # Updating type without changing workspace preserves active_alias
+            cfg_res = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_configure",
+                    arguments={"type": "cmd"},
+                    ctx=ctx,
+                )
+            )
+            assert cfg_res["status"] == "success"
+            assert cfg_res["config"]["type"] == "cmd"
+
+            listed = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed["active_alias"] == "frontend"
+            assert Path(listed["active_workspace"]).resolve() == frontend.resolve()
+
+            # Explicit new workspace path clears stale active_alias
+            call_tool(
+                server="terminal",
+                name="terminal_configure",
+                arguments={"workspace": str(other)},
+                ctx=ctx,
+            )
+            listed2 = _unwrap_mcp(
+                call_tool(server="terminal", name="terminal_workspace_list", arguments={}, ctx=ctx)
+            )
+            assert listed2["active_alias"] is None
+            assert Path(listed2["active_workspace"]).resolve() == other.resolve()
+
     def test_terminal_run_with_explicit_null_type_inherits_session_type(self, tmp_path: Path):
         ctx = _make_tunnel_ctx("null-type-inherit")
         with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):

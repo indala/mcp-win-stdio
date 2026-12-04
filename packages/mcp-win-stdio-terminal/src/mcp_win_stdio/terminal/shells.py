@@ -3,6 +3,7 @@ Shell adapter registry and workspace/environment validation for Workspace Termin
 """
 
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -187,6 +188,25 @@ def resolve_executable(command: str, workspace: Path, shell_name: str) -> str:
     raise FileNotFoundError(f"Executable '{cmd}' was not found in workspace '{workspace}' or system PATH.")
 
 
+_ALIAS_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_alias_name(alias: Optional[str]) -> str:
+    """Validate a workspace alias identifier (no path separators or traversal)."""
+    if not alias or not isinstance(alias, str) or not alias.strip():
+        raise ValueError("Workspace alias must be a non-empty string.")
+    clean = alias.strip()
+    if "\x00" in clean:
+        raise ValueError("Workspace alias contains invalid null byte.")
+    if clean in (".", "..") or ".." in clean or any(sep in clean for sep in ("/", "\\", ":")):
+        raise ValueError(f"Invalid workspace alias '{clean}': path separators and '..' are not allowed.")
+    if not _ALIAS_NAME_PATTERN.match(clean):
+        raise ValueError(
+            f"Invalid workspace alias '{clean}': use 1-64 alphanumeric, '.', '_', or '-' characters."
+        )
+    return clean
+
+
 def _parse_allowed_roots(allowed_roots: Optional[Sequence[str]] = None) -> List[Path]:
     """Parse configured allowed workspace root boundaries."""
     roots: List[Path] = []
@@ -209,6 +229,8 @@ def _parse_allowed_roots(allowed_roots: Optional[Sequence[str]] = None) -> List[
 def validate_workspace(
     workspace: Optional[str],
     allowed_roots: Optional[Sequence[str]] = None,
+    *,
+    require_absolute: bool = False,
 ) -> Path:
     """
     Validate and resolve a workspace directory path.
@@ -216,15 +238,27 @@ def validate_workspace(
     """
     if not workspace or not isinstance(workspace, str) or not workspace.strip():
         raise ValueError(
-            "Workspace is required. Configure it via terminal_configure(workspace=...) or pass 'workspace' explicitly."
+            "Workspace is required. Configure it via terminal_configure(workspace=...), "
+            "terminal_workspace_select(alias=...), or pass 'workspace' explicitly."
         )
     if "\x00" in workspace:
         raise ValueError("Workspace path contains invalid null byte.")
 
     raw = workspace.strip()
+    if raw.startswith(("\\\\?\\", "\\\\.\\")):
+        raise ValueError(f"Device/UNC prefix paths are not allowed for workspace: '{raw}'.")
+
+    candidate = Path(raw).expanduser()
+    if require_absolute and not candidate.is_absolute():
+        raise ValueError(
+            f"Workspace '{raw}' is not a registered alias and must be an absolute directory path."
+        )
+
     try:
-        resolved = Path(raw).expanduser().resolve()
+        resolved = candidate.resolve(strict=True)
     except OSError as exc:
+        if isinstance(exc, FileNotFoundError):
+            raise ValueError(f"Workspace directory does not exist: '{candidate}'.") from exc
         raise ValueError(f"Invalid workspace path '{raw}': {exc}") from exc
 
     if not resolved.exists():

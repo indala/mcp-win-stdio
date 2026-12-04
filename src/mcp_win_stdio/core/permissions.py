@@ -142,6 +142,9 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("tsc", "list_watched_projects"),
     ("tsc", "suggest_error_fixes"),
 
+    # terminal (1 safe read tool: listing session workspace aliases)
+    ("terminal", "terminal_workspace_list"),
+
     # word (11 tools)
     ("word", "get_document_images"),
     ("word", "get_document_layout"),
@@ -309,9 +312,12 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("tsc", "use_project"),
     ("tsc", "watch_project"),
 
-    # terminal (2 tools - arbitrary execution is always high-risk / mutating)
+    # terminal (6 tools - workspace alias listing is read-only; execution/mutation is mutating)
     ("terminal", "terminal_configure"),
     ("terminal", "terminal_run"),
+    ("terminal", "terminal_workspace_add"),
+    ("terminal", "terminal_workspace_remove"),
+    ("terminal", "terminal_workspace_select"),
 
     # word (9 tools)
     ("word", "add_heading"),
@@ -394,6 +400,10 @@ UNAUTHENTICATED_RESTRICTED_TOOLS: Set[Tuple[str, str]] = {
     # Terminal tools expose local shell execution and workspace configuration
     ("terminal", "terminal_configure"),
     ("terminal", "terminal_run"),
+    ("terminal", "terminal_workspace_add"),
+    ("terminal", "terminal_workspace_list"),
+    ("terminal", "terminal_workspace_remove"),
+    ("terminal", "terminal_workspace_select"),
 }
 
 
@@ -457,6 +467,10 @@ def check_tool_permission(
     if eff_auth == "none" and srv == "terminal" and tool in {
         "terminal_configure",
         "terminal_run",
+        "terminal_workspace_add",
+        "terminal_workspace_list",
+        "terminal_workspace_remove",
+        "terminal_workspace_select",
     }:
         return (
             False,

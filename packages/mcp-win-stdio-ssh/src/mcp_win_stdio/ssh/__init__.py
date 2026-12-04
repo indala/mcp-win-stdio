@@ -2,4 +2,4 @@
 Advanced Multi-SSH Connection & Remote Management MCP Server for mcp-win-stdio.
 """
 
-__version__ = "0.5.6"
+__version__ = "0.5.7"

@@ -209,6 +209,7 @@ class MCPProcess:
                     pass
                 self._job = None
             if valid_pid and self.is_alive():
+                interrupted: Optional[KeyboardInterrupt] = None
                 try:
                     subprocess.run(
                         ["taskkill", "/F", "/T", "/PID", str(self.pid)],
@@ -218,6 +219,8 @@ class MCPProcess:
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                         timeout=5.0,
                     )
+                except KeyboardInterrupt as ki:
+                    interrupted = ki
                 except Exception:
                     pass
                 if self.is_alive():
@@ -225,6 +228,9 @@ class MCPProcess:
                         self.proc.kill()
                     except Exception:
                         pass
+                if interrupted is not None:
+                    self._close_pipes_and_threads()
+                    raise interrupted
         elif valid_pid:
             # With start_new_session=True, child PID is also the process group ID.
             # Kill the entire process group even if the direct child already exited.
@@ -247,10 +253,16 @@ class MCPProcess:
         # Reap process handle without waiting indefinitely
         try:
             self.proc.wait(timeout=2.0)
+        except KeyboardInterrupt:
+            self._close_pipes_and_threads()
+            raise
         except Exception:
             pass
 
-        # Safely close open pipes to unblock reader threads
+        self._close_pipes_and_threads()
+
+    def _close_pipes_and_threads(self) -> None:
+        """Close open stdio pipes and join stderr reader thread without raising."""
         for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             if pipe and not getattr(pipe, "closed", True):
                 try:
@@ -263,7 +275,10 @@ class MCPProcess:
             and self._stderr_thread.is_alive()
             and threading.current_thread() is not self._stderr_thread
         ):
-            self._stderr_thread.join(timeout=1.0)
+            try:
+                self._stderr_thread.join(timeout=1.0)
+            except KeyboardInterrupt:
+                pass
 
     def _bytes_available(self) -> int:
         """Non-blocking inspection of pending bytes on child stdout pipe (Windows-safe)."""
@@ -598,7 +613,7 @@ class ProcessPool:
         self.circuit_breaker = CIRCUIT_BREAKER
         self._reaper_thread: Optional[threading.Thread] = None
         self._reaper_stop_event = threading.Event()
-        atexit.register(self.shutdown_all)
+        atexit.register(self._atexit_shutdown)
 
     def start_background_reaper(self, check_interval_seconds: float = 60.0) -> None:
         """Start a background daemon thread that periodically reaps idle processes and prunes artifacts."""
@@ -715,32 +730,49 @@ class ProcessPool:
 
     def get_active_sessions(self) -> List[Dict[str, Any]]:
         """Return status information for all active warm child processes."""
-        now = time.time()
         sessions = []
         with self._pool_lock:
+            now = time.time()
             for name, proc in list(self._processes.items()):
                 if proc.is_alive():
+                    uptime = max(0.0, now - proc.started_at)
+                    idle = max(0.0, now - proc.last_active_at)
                     sessions.append({
                         "server": name,
                         "pid": proc.pid,
-                        "uptime_seconds": round(now - proc.started_at, 1),
-                        "idle_seconds": round(now - proc.last_active_at, 1),
+                        "uptime_seconds": round(uptime, 1),
+                        "idle_seconds": round(idle, 1),
                         "tools_called": proc.tools_called_count,
                     })
                 else:
                     self._processes.pop(name, None)
         return sessions
 
+    def _atexit_shutdown(self) -> None:
+        """Atexit cleanup hook that completes process termination even if a second Ctrl+C arrives."""
+        try:
+            self.shutdown_all()
+        except KeyboardInterrupt:
+            pass
+
     def shutdown_all(self) -> None:
-        """Terminate all active children."""
+        """Terminate all active children idempotently, preserving KeyboardInterrupt after cleanup."""
         self.stop_background_reaper()
         with self._pool_lock:
-            for proc in self._processes.values():
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+            procs = list(self._processes.values())
             self._processes.clear()
+
+        interrupted: Optional[KeyboardInterrupt] = None
+        for proc in procs:
+            try:
+                proc.terminate()
+            except KeyboardInterrupt as ki:
+                if interrupted is None:
+                    interrupted = ki
+            except Exception:
+                pass
+        if interrupted is not None:
+            raise interrupted
 
 
 GLOBAL_POOL = ProcessPool()

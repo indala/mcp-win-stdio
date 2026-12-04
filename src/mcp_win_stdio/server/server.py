@@ -433,13 +433,12 @@ def manage_context(
     Session identity is securely derived from the transport connection to prevent cross-agent interference.
 
     Actions:
-      - 'set':           Push or update the context value for context_type (requires context_type & value).
-      - 'get':           Retrieve the active value for context_type (or all active contexts if omitted).
-      - 'push':          Push a new context onto the stack (allowing temporary nested switching).
-      - 'pop':           Pop the top context from the stack and restore the previous value.
-      - 'clear':         Clear context stack for context_type (or all stacks if omitted).
-      - 'snapshot':      Return full stack state including active values and stack depths.
-      - 'session_info':  Return active session metadata (session_id, idle_seconds, is_active).
+      - 'get':           Get active context value for a type, or snapshot of all if type is omitted.
+      - 'set':           Set or replace active value for a context type.
+      - 'push':          Push a new temporary value onto stack (preserves previous value for later pop).
+      - 'pop':           Pop active value from stack, restoring previous context.
+      - 'clear':         Clear a specific context stack or all stacks.
+      - 'session_info':  Inspect the calling client's own active session and idle duration.
       - 'list_sessions': Alias for 'session_info' (intentionally scoped to the caller's session to prevent cross-client session enumeration).
 
     Supported Types & Injection Scope:
@@ -457,7 +456,8 @@ def manage_context(
 
     if act in ("list_sessions", "session_info"):
         now = time.time()
-        idle = now - session.last_accessed_at
+        idle = max(0.0, now - session.last_accessed_at)
+        created_ago = max(0.0, now - session.created_at)
         return {
             "status": "success",
             "scope": "caller_only",
@@ -466,7 +466,7 @@ def manage_context(
                     "session_id": session.session_id,
                     "is_active": idle <= GLOBAL_CONTEXT.active_lease_seconds,
                     "idle_seconds": round(idle, 1),
-                    "created_seconds_ago": round(now - session.created_at, 1),
+                    "created_seconds_ago": round(created_ago, 1),
                 }
             ],
         }
@@ -897,24 +897,101 @@ def call_tool(
         GLOBAL_POOL.circuit_breaker.record_success(target_server)
         if (
             target_server == "terminal"
-            and target_tool == "terminal_configure"
             and isinstance(res, dict)
             and not res.get("isError")
         ):
             payload = _extract_tool_payload(res)
             if payload and payload.get("status") == "success":
-                if payload.get("cleared") or norm_args.get("clear"):
-                    session.clear("terminal")
-                elif isinstance(payload.get("config"), dict):
-                    cfg = payload["config"]
-                    session.set(
-                        "terminal",
-                        {
+                if target_tool == "terminal_configure":
+                    if payload.get("cleared") or norm_args.get("clear"):
+                        session.clear("terminal")
+                    elif isinstance(payload.get("config"), dict):
+                        cfg = payload["config"]
+                        prev_cfg = session.get("terminal")
+                        term_state: Dict[str, Any] = {
                             "type": cfg.get("type"),
                             "workspace": cfg.get("workspace"),
                             "env": dict(norm_args.get("env") or {}),
-                        },
+                        }
+                        if injected.get("workspace_alias"):
+                            term_state["active_alias"] = injected["workspace_alias"]
+                        elif (
+                            isinstance(prev_cfg, dict)
+                            and prev_cfg.get("active_alias")
+                            and merged_args.get("workspace") is None
+                            and term_state.get("workspace") == prev_cfg.get("workspace")
+                        ):
+                            term_state["active_alias"] = prev_cfg["active_alias"]
+                        session.set("terminal", term_state)
+                elif target_tool == "terminal_workspace_add":
+                    session.set_terminal_alias(
+                        payload["alias"],
+                        payload["path"],
+                        select=bool(payload.get("selected")),
                     )
+                elif target_tool == "terminal_workspace_list":
+                    aliases = session.get_terminal_aliases()
+                    term_cfg = session.get("terminal")
+                    active_ws = term_cfg.get("workspace") if isinstance(term_cfg, dict) else None
+                    active_alias = term_cfg.get("active_alias") if isinstance(term_cfg, dict) else None
+                    list_data = {
+                        "status": "success",
+                        "aliases": aliases,
+                        "active_workspace": active_ws,
+                        "active_alias": active_alias,
+                        "count": len(aliases),
+                    }
+                    res = {"isError": False, "content": [{"type": "json", "data": list_data}]}
+                elif target_tool == "terminal_workspace_remove":
+                    alias_name = payload["alias"]
+                    removed_path = session.remove_terminal_alias(alias_name)
+                    if removed_path is None:
+                        err_data = {
+                            "isError": True,
+                            "status": "error",
+                            "error": f"Workspace alias '{alias_name}' is not registered in this session.",
+                        }
+                        res = {"isError": True, "content": [{"type": "json", "data": err_data}]}
+                    else:
+                        rem_data = {
+                            "status": "success",
+                            "alias": alias_name,
+                            "path": removed_path,
+                            "removed": True,
+                            "message": f"Workspace alias '{alias_name}' removed.",
+                        }
+                        res = {"isError": False, "content": [{"type": "json", "data": rem_data}]}
+                elif target_tool == "terminal_workspace_select":
+                    alias_name = payload["alias"]
+                    aliases = session.get_terminal_aliases()
+                    alias_path = aliases.get(alias_name)
+                    if alias_path is None:
+                        err_data = {
+                            "isError": True,
+                            "status": "error",
+                            "error": f"Workspace alias '{alias_name}' is not registered in this session.",
+                        }
+                        res = {"isError": True, "content": [{"type": "json", "data": err_data}]}
+                    else:
+                        recheck_res = proc.call_tool("terminal_configure", {"workspace": alias_path})
+                        recheck_payload = _extract_tool_payload(recheck_res) if isinstance(recheck_res, dict) else None
+                        if (
+                            not isinstance(recheck_res, dict)
+                            or recheck_res.get("isError")
+                            or not recheck_payload
+                            or recheck_payload.get("status") != "success"
+                        ):
+                            res = recheck_res
+                        else:
+                            canonical_ws = recheck_payload["config"]["workspace"]
+                            session.select_terminal_alias(alias_name, canonical_path=canonical_ws)
+                            sel_data = {
+                                "status": "success",
+                                "alias": alias_name,
+                                "workspace": canonical_ws,
+                                "message": f"Active workspace set to alias '{alias_name}' ('{canonical_ws}').",
+                            }
+                            res = {"isError": False, "content": [{"type": "json", "data": sel_data}]}
     except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as infra_err:
         GLOBAL_POOL.circuit_breaker.record_infrastructure_failure(target_server, str(infra_err))
         duration_ms = (time.perf_counter() - start_time) * 1000

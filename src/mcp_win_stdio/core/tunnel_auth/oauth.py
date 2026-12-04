@@ -48,6 +48,20 @@ from .cimd import (
     validate_jwks_payload,
     verify_client_assertion,
 )
+from .mfa import (
+    MFA_POLICY_PIN_AND_TOTP,
+    MFA_POLICY_PIN_ONLY,
+    MFA_POLICY_PIN_OR_TOTP,
+    MFA_POLICY_TOTP_REQUIRED,
+    SUPPORTED_MFA_POLICIES,
+    TOTP_DIGITS,
+    MFACooldownError,
+    MFAError,
+    TOTPManager,
+    is_valid_recovery_code_format,
+    normalize_mfa_policy,
+    normalize_recovery_code,
+)
 
 logger = logging.getLogger("mcp_win_stdio.tunnel.oauth")
 
@@ -317,6 +331,9 @@ class OAuthProvider(AuthProvider):
         max_client_assertion_jtis: int = 1000,
         cimd_resolver: Optional[CIMDResolver] = None,
         oauth_issuer: Optional[str] = None,
+        mfa_policy: str = MFA_POLICY_PIN_ONLY,
+        mfa_manager: Optional[TOTPManager] = None,
+        mfa_state_path: Optional[Union[str, Path]] = None,
         **kwargs: Any,
     ):
         super().__init__(auth_mode="oauth")
@@ -357,6 +374,16 @@ class OAuthProvider(AuthProvider):
             jwks_validator=validate_jwks_payload,
         )
 
+        self.mfa_policy: str = normalize_mfa_policy(mfa_policy)
+        if mfa_manager is not None:
+            self._mfa_manager: Optional[TOTPManager] = mfa_manager
+        elif self.mfa_policy == MFA_POLICY_PIN_ONLY:
+            self._mfa_manager = None
+        elif mfa_state_path is not None:
+            self._mfa_manager = TOTPManager(state_path=Path(mfa_state_path))
+        else:
+            self._mfa_manager = TOTPManager()
+
         self._state_path = self._resolve_state_path(state_path)
         self._lock_path = self._state_path.parent / f"{self._state_path.name}.lock"
         self._state_lock = threading.RLock()
@@ -373,6 +400,10 @@ class OAuthProvider(AuthProvider):
         self._refresh_tokens: Dict[str, Dict[str, Any]] = {}
         self._used_assertion_jtis: Dict[str, float] = {}
         self._init_or_load_state()
+
+    @property
+    def mfa_manager(self) -> Optional[TOTPManager]:
+        return self._mfa_manager
 
     @staticmethod
     def _resolve_state_path(state_path: Optional[Union[str, Path]]) -> Path:
@@ -1488,10 +1519,39 @@ class OAuthProvider(AuthProvider):
         effective_mode = "read_write" if (self.permission_mode == "read_write" and requested_scope == SCOPE_WRITE) else "read_only"
         display_scope = f"{requested_scope} {SCOPE_OFFLINE_ACCESS}" if offline_access_requested else requested_scope
 
-        # Generate high-entropy transaction ID, CSRF token, and Host-Owner Approval PIN
+        # Fail-closed MFA readiness check for non-pin_only policies before creating any transaction
+        if self.mfa_policy != MFA_POLICY_PIN_ONLY:
+            if self._mfa_manager is None:
+                logger.error("OAuth authorization blocked: MFA manager is unavailable for policy '%s'.", self.mfa_policy)
+                return HTMLResponse(
+                    "<h2>503 Service Unavailable: MFA Not Ready</h2>"
+                    "<p>Operator multi-factor authentication is currently unavailable. "
+                    "Check local MWS configuration and try again.</p>",
+                    status_code=503,
+                )
+            try:
+                self._mfa_manager.validate_policy_readiness(self.mfa_policy)
+            except MFAError as exc:
+                logger.warning(
+                    "OAuth authorization blocked by MFA readiness check (policy=%s, error=%s).",
+                    self.mfa_policy,
+                    type(exc).__name__,
+                )
+                return HTMLResponse(
+                    "<h2>503 Service Unavailable: MFA Not Ready</h2>"
+                    "<p>Operator multi-factor authentication is not enrolled or its state is unavailable. "
+                    "Check your local MWS terminal and try again.</p>",
+                    status_code=503,
+                )
+
+        # Generate high-entropy transaction ID, CSRF token, and conditional Host-Owner Approval PIN
         tx_id = secrets.token_urlsafe(32)
         csrf_token = secrets.token_urlsafe(32)
-        pin = "".join(secrets.choice("0123456789") for _ in range(6))
+        pin: Optional[str] = (
+            None
+            if self.mfa_policy == MFA_POLICY_TOTP_REQUIRED
+            else "".join(secrets.choice("0123456789") for _ in range(6))
+        )
         dest_host = parsed_req_uri.netloc or redirect_uri
 
         self._prune_state()
@@ -1499,6 +1559,7 @@ class OAuthProvider(AuthProvider):
             "tx_id": tx_id,
             "csrf_token": csrf_token,
             "pin": pin,
+            "mfa_policy": self.mfa_policy,
             "client_id": client_id,
             "client_name": client_name,
             "redirect_uri": redirect_uri,
@@ -1514,7 +1575,7 @@ class OAuthProvider(AuthProvider):
             "expires_at": time.time() + self.auth_code_ttl_seconds,
         }
 
-        # Prominently print Host-Owner PIN and target destination to operator terminal
+        # Prominently print authorization details and conditional Host-Owner PIN to operator terminal
         print("\n" + "=" * 64)
         print(" 🔐  MWS REMOTE TUNNEL: OAUTH AUTHORIZATION REQUEST")
         print("=" * 64)
@@ -1525,8 +1586,17 @@ class OAuthProvider(AuthProvider):
         print(f" • Target Host:   {dest_host}")
         print(f" • Requested:     {display_scope} (Effective Mode: {effective_mode.upper()})")
         print(f" • Redirect URI:  {redirect_uri}")
-        print(f" 👉 Operator Approval PIN: [ {pin} ]")
-        print("    (Enter this 6-digit PIN in your browser to approve connection)")
+        if self.mfa_policy == MFA_POLICY_TOTP_REQUIRED:
+            print(" 🔐 MFA Policy:    Authenticator (TOTP) or recovery code required (no terminal PIN)")
+        elif self.mfa_policy == MFA_POLICY_PIN_OR_TOTP:
+            print(f" 👉 Operator Approval PIN: [ {pin} ]")
+            print("    (Enter this 6-digit PIN or your authenticator/recovery code in your browser to approve)")
+        elif self.mfa_policy == MFA_POLICY_PIN_AND_TOTP:
+            print(f" 👉 Operator Approval PIN: [ {pin} ]")
+            print("    (Dual-control active: enter BOTH this 6-digit PIN and your authenticator/recovery code)")
+        else:
+            print(f" 👉 Operator Approval PIN: [ {pin} ]")
+            print("    (Enter this 6-digit PIN in your browser to approve connection)")
         print("=" * 64 + "\n", flush=True)
 
         # Render HTML Consent Page
@@ -1544,6 +1614,34 @@ class OAuthProvider(AuthProvider):
         safe_redirect_uri = html.escape(redirect_uri)
         safe_tx_id = html.escape(tx_id)
         safe_csrf_token = html.escape(csrf_token)
+
+        if self.mfa_policy == MFA_POLICY_TOTP_REQUIRED:
+            auth_inputs_html = """<div class="pin-box">
+                <p><strong>Authenticator Approval Required:</strong> Verification with your authenticator app (TOTP) or recovery code is required to approve this connection.</p>
+                <label for="mfa_code">Enter 6-digit TOTP or 8-character Recovery Code:</label>
+                <input type="text" id="mfa_code" name="mfa_code" maxlength="64" required autofocus placeholder="123456 or XXXX-XXXX" autocomplete="off">
+            </div>"""
+        elif self.mfa_policy == MFA_POLICY_PIN_OR_TOTP:
+            auth_inputs_html = """<div class="pin-box">
+                <label for="operator_pin">Enter 6-digit Operator PIN from your MWS terminal:</label>
+                <input type="text" id="operator_pin" name="operator_pin" maxlength="6" pattern="[0-9]{6}" autofocus placeholder="123456" autocomplete="off">
+                <label for="mfa_code" style="margin-top: 12px;">Or enter 6-digit TOTP / 8-character Recovery Code:</label>
+                <input type="text" id="mfa_code" name="mfa_code" maxlength="64" placeholder="123456 or XXXX-XXXX" autocomplete="off">
+                <p>Alternative approval policy: either the terminal PIN or authenticator (TOTP / recovery code) approval will be accepted.</p>
+            </div>"""
+        elif self.mfa_policy == MFA_POLICY_PIN_AND_TOTP:
+            auth_inputs_html = """<div class="pin-box">
+                <label for="operator_pin">Enter 6-digit Operator PIN from your MWS terminal:</label>
+                <input type="text" id="operator_pin" name="operator_pin" maxlength="6" pattern="[0-9]{6}" required autofocus placeholder="123456" autocomplete="off">
+                <label for="mfa_code" style="margin-top: 12px;">Enter 6-digit TOTP or 8-character Recovery Code:</label>
+                <input type="text" id="mfa_code" name="mfa_code" maxlength="64" required placeholder="123456 or XXXX-XXXX" autocomplete="off">
+                <p>Dual-control policy: both your 6-digit terminal PIN and authenticator (TOTP / recovery code) approval are required.</p>
+            </div>"""
+        else:
+            auth_inputs_html = """<div class="pin-box">
+                <label for="operator_pin">Enter 6-digit Operator PIN from your MWS terminal:</label>
+                <input type="text" id="operator_pin" name="operator_pin" maxlength="6" pattern="[0-9]{6}" required autofocus placeholder="123456" autocomplete="off">
+            </div>"""
 
         html_body = f"""<!DOCTYPE html>
 <html>
@@ -1591,10 +1689,7 @@ class OAuthProvider(AuthProvider):
         <form method="POST" action="/oauth/approve">
             <input type="hidden" name="tx_id" value="{safe_tx_id}">
             <input type="hidden" name="csrf_token" value="{safe_csrf_token}">
-            <div class="pin-box">
-                <label for="operator_pin">Enter 6-digit Operator PIN from your MWS terminal:</label>
-                <input type="text" id="operator_pin" name="operator_pin" maxlength="6" pattern="[0-9]{{6}}" required autofocus placeholder="123456" autocomplete="off">
-            </div>
+            {auth_inputs_html}
             <div class="actions">
                 <button type="submit" name="action" value="deny" class="btn-deny">Deny</button>
                 <button type="submit" name="action" value="approve" class="btn-approve">Approve Access</button>
@@ -1605,10 +1700,106 @@ class OAuthProvider(AuthProvider):
 </html>"""
         return HTMLResponse(html_body)
 
+    def _verify_pin_factor(self, tx_id: str, tx: Dict[str, Any], operator_pin: str) -> Optional[HTMLResponse]:
+        expected_pin = tx.get("pin")
+        pin_matched = isinstance(expected_pin, str) and bool(expected_pin) and secrets.compare_digest(operator_pin, expected_pin)
+        if pin_matched:
+            return None
+        tx["attempts"] = int(tx.get("attempts", 0)) + 1
+        remaining = 3 - tx["attempts"]
+        if remaining <= 0:
+            self._pending_authorizations.pop(tx_id, None)
+            return HTMLResponse(
+                "<h2>403 Forbidden: Too Many Failed PIN Attempts</h2>"
+                "<p>Maximum PIN attempts exceeded. This authorization session has been terminated.</p>",
+                status_code=403,
+            )
+        return HTMLResponse(
+            f"<h2>403 Forbidden: Invalid Operator PIN</h2>"
+            f"<p>The entered PIN was incorrect. You have <strong>{remaining}</strong> attempt(s) remaining.</p>"
+            f"<p><a href='javascript:history.back()'>Click here to return and try again</a></p>",
+            status_code=403,
+        )
+
+    def _verify_mfa_factor(self, tx_policy: str, mfa_code: str) -> Optional[HTMLResponse]:
+        if not mfa_code:
+            return HTMLResponse(
+                "<h2>403 Forbidden: MFA Code Required</h2>"
+                "<p>An authenticator (TOTP) or recovery code is required to approve this request.</p>",
+                status_code=403,
+            )
+        assert self._mfa_manager is not None
+        cleaned_totp = "".join(mfa_code.split())
+        normalized_recovery = normalize_recovery_code(mfa_code)
+        try:
+            if len(cleaned_totp) == TOTP_DIGITS and cleaned_totp.isdigit():
+                matched = self._mfa_manager.verify_totp(mfa_code)
+            elif is_valid_recovery_code_format(normalized_recovery):
+                matched = self._mfa_manager.verify_recovery_code(mfa_code)
+            else:
+                return HTMLResponse(
+                    "<h2>403 Forbidden: Invalid MFA Code</h2>"
+                    "<p>Enter a valid 6-digit authenticator code or 8-character recovery code.</p>",
+                    status_code=403,
+                )
+        except MFACooldownError as exc:
+            retry_after = max(1, math.ceil(exc.retry_after_seconds))
+            return HTMLResponse(
+                "<h2>429 Too Many Requests: MFA Cooldown Active</h2>"
+                "<p>Too many failed verification attempts. Please wait before retrying, or use a valid recovery code.</p>",
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        except MFAError as exc:
+            logger.warning(
+                "OAuth approval blocked by MFA error (policy=%s, error=%s).",
+                tx_policy,
+                type(exc).__name__,
+            )
+            return HTMLResponse(
+                "<h2>503 Service Unavailable: MFA Unavailable</h2>"
+                "<p>Operator multi-factor authentication is currently unavailable. "
+                "Check your local MWS terminal and try again.</p>",
+                status_code=503,
+            )
+
+        if not matched:
+            return HTMLResponse(
+                "<h2>403 Forbidden: Invalid MFA Code</h2>"
+                "<p>The authenticator or recovery code was invalid or already used. Please try again.</p>",
+                status_code=403,
+            )
+        return None
+
+    def _check_mfa_readiness_for_approval(self, tx_policy: str) -> Optional[HTMLResponse]:
+        if self._mfa_manager is None:
+            logger.error("OAuth approval blocked: MFA manager is unavailable for policy '%s'.", tx_policy)
+            return HTMLResponse(
+                "<h2>503 Service Unavailable: MFA Unavailable</h2>"
+                "<p>Operator multi-factor authentication is currently unavailable. "
+                "Check your local MWS terminal and try again.</p>",
+                status_code=503,
+            )
+        try:
+            self._mfa_manager.validate_policy_readiness(tx_policy)
+        except MFAError as exc:
+            logger.warning(
+                "OAuth approval blocked by MFA readiness check (policy=%s, error=%s).",
+                tx_policy,
+                type(exc).__name__,
+            )
+            return HTMLResponse(
+                "<h2>503 Service Unavailable: MFA Unavailable</h2>"
+                "<p>Operator multi-factor authentication is not enrolled or its state is unavailable. "
+                "Check your local MWS terminal and try again.</p>",
+                status_code=503,
+            )
+        return None
+
     async def _handle_approve(self, request: Request) -> Response:
         """
-        Processes consent approval form with Host-Owner Proof (Terminal PIN) and CSRF protection.
-        Allows up to 3 PIN attempts before burning the session; burns session on success.
+        Processes consent approval form with Host-Owner Proof (PIN and/or MFA) and CSRF protection.
+        Enforces the transaction-bound MFA policy, up to 3 PIN attempts, and single-use transaction consumption.
         """
         if request.method != "POST":
             return JSONResponse({"error": "invalid_request", "error_description": "POST required"}, status_code=405)
@@ -1617,6 +1808,7 @@ class OAuthProvider(AuthProvider):
         tx_id = str(form.get("tx_id", "")).strip()
         action = str(form.get("action", "")).strip().lower()
         operator_pin = str(form.get("operator_pin", "")).strip()
+        mfa_code = str(form.get("mfa_code", "")).strip()
         csrf_token = str(form.get("csrf_token", "")).strip()
 
         # 1. Action whitelist check
@@ -1646,7 +1838,7 @@ class OAuthProvider(AuthProvider):
                 status_code=403,
             )
 
-        # 4. Handle user denial
+        # 4. Issuer validation and user denial handling
         expected_issuer = self._get_issuer(request)
         if tx.get("issuer") != expected_issuer:
             self._pending_authorizations.pop(tx_id, None)
@@ -1666,25 +1858,58 @@ class OAuthProvider(AuthProvider):
                 params["state"] = state
             return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
 
-        # 5. Mandatory Host-Owner Proof Verification
-        pin_matched = secrets.compare_digest(operator_pin, tx["pin"])
-        if not pin_matched:
-            tx["attempts"] += 1
-            remaining = 3 - tx["attempts"]
-            if remaining <= 0:
-                self._pending_authorizations.pop(tx_id, None)
-                return HTMLResponse(
-                    "<h2>403 Forbidden: Too Many Failed PIN Attempts</h2><p>Maximum PIN attempts exceeded. This authorization session has been terminated.</p>",
-                    status_code=403,
-                )
+        # 5. Validate immutable transaction-bound MFA policy (fail closed; never default to pin_only)
+        tx_policy = tx.get("mfa_policy")
+        if not isinstance(tx_policy, str) or tx_policy not in SUPPORTED_MFA_POLICIES:
+            self._pending_authorizations.pop(tx_id, None)
             return HTMLResponse(
-                f"<h2>403 Forbidden: Invalid Operator PIN</h2>"
-                f"<p>The entered PIN was incorrect. You have <strong>{remaining}</strong> attempt(s) remaining.</p>"
-                f"<p><a href='javascript:history.back()'>Click here to return and try again</a></p>",
-                status_code=403,
+                "<h2>400 Bad Request: Invalid Transaction Policy</h2>"
+                "<p>Authorization transaction MFA policy is missing or unsupported.</p>",
+                status_code=400,
             )
 
-        # 6. PIN matched successfully: burn transaction session & mint single-use authorization code
+        # 6. Policy-specific Host-Owner Proof verification and readiness checks
+        if tx_policy == MFA_POLICY_PIN_ONLY:
+            err = self._verify_pin_factor(tx_id, tx, operator_pin)
+            if err is not None:
+                return err
+        elif tx_policy == MFA_POLICY_PIN_OR_TOTP:
+            err = self._check_mfa_readiness_for_approval(tx_policy)
+            if err is not None:
+                return err
+            if mfa_code:
+                err = self._verify_mfa_factor(tx_policy, mfa_code)
+                if err is not None:
+                    return err
+            elif operator_pin:
+                err = self._verify_pin_factor(tx_id, tx, operator_pin)
+                if err is not None:
+                    return err
+            else:
+                return HTMLResponse(
+                    "<h2>403 Forbidden: Verification Required</h2>"
+                    "<p>Provide either your 6-digit Operator PIN or an authenticator/recovery code.</p>",
+                    status_code=403,
+                )
+        elif tx_policy == MFA_POLICY_TOTP_REQUIRED:
+            err = self._check_mfa_readiness_for_approval(tx_policy)
+            if err is not None:
+                return err
+            err = self._verify_mfa_factor(tx_policy, mfa_code)
+            if err is not None:
+                return err
+        elif tx_policy == MFA_POLICY_PIN_AND_TOTP:
+            err = self._verify_pin_factor(tx_id, tx, operator_pin)
+            if err is not None:
+                return err
+            err = self._check_mfa_readiness_for_approval(tx_policy)
+            if err is not None:
+                return err
+            err = self._verify_mfa_factor(tx_policy, mfa_code)
+            if err is not None:
+                return err
+
+        # 7. All required checks succeeded: burn transaction session & mint single-use authorization code
         self._pending_authorizations.pop(tx_id, None)
         code = f"mws_code_{secrets.token_urlsafe(32)}"
         self._prune_state()

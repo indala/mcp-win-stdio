@@ -45,6 +45,7 @@ from mcp_win_stdio.core.tunnel_auth import (
     create_auth_provider,
     validate_oauth_issuer_url,
 )
+from mcp_win_stdio.core.tunnel_auth.mfa import TOTPManager
 from mcp_win_stdio.server.catalog import get_server_catalog
 from mcp_win_stdio.server.discovery import discover_available_servers
 from mcp_win_stdio.server.server import mcp
@@ -325,6 +326,8 @@ class MwsTunnelManager:
         ssl_certfile: Optional[str] = None,
         ssl_keyfile: Optional[str] = None,
         oauth_issuer: Optional[str] = None,
+        mfa_policy: Optional[str] = None,
+        mfa_manager: Optional[TOTPManager] = None,
     ):
         self.port = port
         self.mode = mode.lower().strip()
@@ -357,6 +360,8 @@ class MwsTunnelManager:
             allow_sensitive_reads=self.allow_sensitive_reads,
             public_url=self.configured_public_url,
             oauth_issuer=self.oauth_issuer,
+            mfa_policy=mfa_policy,
+            mfa_manager=mfa_manager,
         )
 
         # Enforce read_only if auth provider requires it (e.g. unauthenticated 'none' mode)

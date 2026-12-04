@@ -36,6 +36,7 @@ class SessionContext:
         self._stacks: Dict[str, List[Any]] = {
             ctype: [] for ctype in SUPPORTED_CONTEXT_TYPES
         }
+        self._terminal_aliases: Dict[str, str] = {}
 
     def _touch(self) -> None:
         self.last_accessed_at = time.time()
@@ -78,6 +79,60 @@ class SessionContext:
                 return stack[-1]
             return default
 
+    def get_terminal_aliases(self) -> Dict[str, str]:
+        """Return a copy of registered terminal workspace aliases for this session."""
+        with self._lock:
+            self._touch()
+            return dict(self._terminal_aliases)
+
+    def set_terminal_alias(self, alias: str, path: str, select: bool = False) -> None:
+        """Register or update a terminal workspace alias for this session."""
+        with self._lock:
+            self._touch()
+            self._terminal_aliases[alias] = path
+            if select:
+                self._activate_terminal_workspace(path, active_alias=alias)
+
+    def _activate_terminal_workspace(self, path: str, active_alias: Optional[str] = None) -> None:
+        """Update active terminal workspace (and optional active_alias) while preserving type and env."""
+        cur = self.get("terminal")
+        if isinstance(cur, dict):
+            updated = dict(cur)
+        else:
+            updated = {"type": None, "workspace": None, "env": {}}
+        updated["workspace"] = path
+        if active_alias is not None:
+            updated["active_alias"] = active_alias
+        else:
+            updated.pop("active_alias", None)
+        self.set("terminal", updated)
+
+    def remove_terminal_alias(self, alias: str) -> Optional[str]:
+        """Remove a registered terminal workspace alias from this session without touching disk."""
+        with self._lock:
+            self._touch()
+            removed = self._terminal_aliases.pop(alias, None)
+            if removed is not None:
+                cur = self.get("terminal")
+                if isinstance(cur, dict) and cur.get("active_alias") == alias:
+                    updated = dict(cur)
+                    updated["workspace"] = None
+                    updated.pop("active_alias", None)
+                    self.set("terminal", updated)
+            return removed
+
+    def select_terminal_alias(self, alias: str, canonical_path: Optional[str] = None) -> Optional[str]:
+        """Select a registered alias as the active terminal workspace."""
+        with self._lock:
+            self._touch()
+            path = self._terminal_aliases.get(alias)
+            if path is None:
+                return None
+            final_path = canonical_path or path
+            self._terminal_aliases[alias] = final_path
+            self._activate_terminal_workspace(final_path, active_alias=alias)
+            return final_path
+
     def clear(self, context_type: Optional[str] = None) -> None:
         with self._lock:
             self._touch()
@@ -88,6 +143,7 @@ class SessionContext:
             else:
                 for s in self._stacks.values():
                     s.clear()
+                self._terminal_aliases.clear()
 
     def snapshot(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
@@ -137,16 +193,39 @@ class SessionContext:
                         args[target_param] = active_db
                         injected[target_param] = active_db
 
-            # 2. SSH host injection (scoped strictly to ssh)
-            if self._is_missing_arg(args, "host"):
-                if server == "ssh" and (not expected_params or "host" in expected_params):
+            # 2. SSH host injection (scoped to ssh)
+            if self._is_missing_arg(args, "host", "ssh_host"):
+                if server == "ssh" and (
+                    not expected_params or any(p in ("host", "ssh_host") for p in expected_params)
+                ):
                     active_host = self.get("ssh_host")
                     if active_host:
-                        args["host"] = active_host
-                        injected["host"] = active_host
+                        target_param = (
+                            "ssh_host"
+                            if (expected_params and "ssh_host" in expected_params and "host" not in expected_params)
+                            else "host"
+                        )
+                        args[target_param] = active_host
+                        injected[target_param] = active_host
 
-            # 3. Terminal context injection (type, workspace, env) for terminal server
-            if server == "terminal" or tool_name in ("terminal_run", "terminal_configure"):
+            # 3. Terminal context injection (type, workspace, env, and alias resolution) for terminal server
+            if server == "terminal" or tool_name in (
+                "terminal_run",
+                "terminal_configure",
+                "terminal_workspace_add",
+                "terminal_workspace_list",
+                "terminal_workspace_remove",
+                "terminal_workspace_select",
+            ):
+                if tool_name in ("terminal_run", "terminal_configure"):
+                    raw_ws = args.get("workspace")
+                    if isinstance(raw_ws, str) and raw_ws.strip() in self._terminal_aliases:
+                        alias_key = raw_ws.strip()
+                        resolved_ws = self._terminal_aliases[alias_key]
+                        args["workspace"] = resolved_ws
+                        injected["workspace_alias"] = alias_key
+                        injected["workspace"] = resolved_ws
+
                 term_cfg = self.get("terminal")
                 is_clear = bool(args.get("clear")) if tool_name == "terminal_configure" else False
                 if not is_clear and tool_name in ("terminal_run", "terminal_configure"):
@@ -181,8 +260,8 @@ class SessionContext:
                     active_ws = self.get("workspace")
                     if active_ws:
                         target_param = next(
-                            p for p in ("workspace", "workspace_root", "directory", "project_root")
-                            if p in expected_params
+                            (p for p in expected_params if p in ("workspace", "workspace_root", "directory", "project_root")),
+                            "workspace",
                         )
                         args[target_param] = active_ws
                         injected[target_param] = active_ws
@@ -194,14 +273,12 @@ class SessionContext:
                 ):
                     active_wb = self.get("workbook")
                     if active_wb:
-                        target_param = "workbook"
+                        target_param = "file_path"
                         if expected_params:
-                            for cand in ("file_path", "workbook_path", "workbook"):
-                                if cand in expected_params:
-                                    target_param = cand
+                            for candidate in ("file_path", "workbook_path", "workbook"):
+                                if candidate in expected_params:
+                                    target_param = candidate
                                     break
-                        elif server == "excel":
-                            target_param = "file_path"
                         args[target_param] = active_wb
                         injected[target_param] = active_wb
 
@@ -286,17 +363,18 @@ class ContextRegistry:
             return self._sessions.pop(sid, None) is not None
 
     def list_sessions(self) -> List[Dict[str, Any]]:
-        now = time.time()
         with self._lock:
+            now = time.time()
             self._prune_expired(now)
             results = []
             for sid, s in self._sessions.items():
-                idle = now - s.last_accessed_at
+                idle = max(0.0, now - s.last_accessed_at)
+                created_ago = max(0.0, now - s.created_at)
                 results.append({
                     "session_id": sid,
                     "is_active": idle <= self.active_lease_seconds,
                     "idle_seconds": round(idle, 1),
-                    "created_seconds_ago": round(now - s.created_at, 1),
+                    "created_seconds_ago": round(created_ago, 1),
                 })
             return results
 

@@ -183,6 +183,73 @@ def test_server_meta_tools_api():
     assert isinstance(sessions, list)
 
 
+def test_get_active_sessions_never_reports_negative_idle_or_uptime(monkeypatch):
+    """Newly spawned child processes or lock-contended calls must never report negative idle_seconds."""
+    import time as time_mod
+    from types import SimpleNamespace
+
+    from mcp_win_stdio.server.process_pool import ProcessPool
+
+    pool = ProcessPool()
+    try:
+        future_ts = time_mod.time() + 5.0
+        fake_proc = SimpleNamespace(
+            pid=12345,
+            started_at=future_ts,
+            last_active_at=future_ts,
+            tools_called_count=1,
+            is_alive=lambda: True,
+        )
+        pool._processes["hostinger-dns"] = fake_proc  # type: ignore[assignment]
+
+        sessions = pool.get_active_sessions()
+        assert len(sessions) == 1
+        assert sessions[0]["idle_seconds"] >= 0.0
+        assert sessions[0]["uptime_seconds"] >= 0.0
+    finally:
+        pool._processes.clear()
+        pool.stop_background_reaper()
+
+
+def test_process_pool_shutdown_idempotent_and_preserves_keyboard_interrupt():
+    """Repeated shutdown_all() is idempotent; KeyboardInterrupt still cleans remaining procs and re-raises."""
+    from unittest.mock import Mock
+
+    import pytest
+
+    from mcp_win_stdio.server.process_pool import ProcessPool
+
+    pool = ProcessPool()
+    p1 = Mock()
+    p1.terminate.side_effect = KeyboardInterrupt("ctrl-c")
+    p2 = Mock()
+    pool._processes["srv1"] = p1
+    pool._processes["srv2"] = p2
+
+    with pytest.raises(KeyboardInterrupt):
+        pool.shutdown_all()
+
+    p1.terminate.assert_called_once()
+    p2.terminate.assert_called_once()
+    assert pool._processes == {}
+
+    # Repeated call is a safe no-op
+    pool.shutdown_all()
+    p1.terminate.assert_called_once()
+    p2.terminate.assert_called_once()
+
+    # _atexit_shutdown finishes cleanup even when KeyboardInterrupt occurs during cleanup
+    p3 = Mock()
+    p3.terminate.side_effect = KeyboardInterrupt("second ctrl-c")
+    p4 = Mock()
+    pool._processes["srv3"] = p3
+    pool._processes["srv4"] = p4
+    pool._atexit_shutdown()
+    p3.terminate.assert_called_once()
+    p4.terminate.assert_called_once()
+    assert pool._processes == {}
+
+
 def test_mcp_resources_and_prompts_are_proxied(monkeypatch):
     """Verify resources, templates, and prompts route to the selected child server."""
     from types import SimpleNamespace

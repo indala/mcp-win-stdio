@@ -34,7 +34,7 @@ HUB_FILE_JSON = USER_DIR / "hub.json"
 SERVERS_DIR = USER_DIR / "servers"
 
 DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
-    "version": "0.5.6",
+    "version": "0.5.7",
     "mode": "read_write",              # "read_write" | "read_only"
     "safe_writes": True,               # blocks naked UPDATE/DELETE without WHERE and TRUNCATE without allow_unfiltered
     "require_confirm_on_prod": False,  # optional user prompt before executing on prod env (default false)
@@ -51,6 +51,7 @@ DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
         "domain": None,                # optional custom domain for ngrok (--domain)
         "public_url": None,            # optional explicit public URL for direct mode
         "oauth_issuer": None,          # optional custom OAuth issuer URL (e.g. https://auth.example.com)
+        "mfa_policy": "pin_only",      # "pin_only" | "pin_or_totp" | "totp_required" | "pin_and_totp"
         "ssl_certfile": None,          # optional TLS cert file for direct HTTPS mode
         "ssl_keyfile": None,           # optional TLS key file for direct HTTPS mode
     },

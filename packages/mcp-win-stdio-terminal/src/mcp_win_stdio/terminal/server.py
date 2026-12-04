@@ -26,6 +26,7 @@ from .executor import (
 from .shells import (
     resolve_shell_adapter,
     summarize_env_safely,
+    validate_alias_name,
     validate_env,
     validate_workspace,
 )
@@ -77,7 +78,7 @@ def terminal_configure(
 
     Args:
         type: Shell runtime ('powershell', 'pwsh', 'cmd', 'bash', 'wsl'). Defaults to platform default.
-        workspace: Active workspace directory path (validated to exist and be a directory).
+        workspace: Active workspace directory path (absolute path or registered workspace alias).
         env: Optional environment variable overrides. Omit to keep existing values; provide a dictionary
             to replace them, or an empty dictionary ({}) to clear them. Values from secret-like variable
             names are redacted from captured output.
@@ -92,7 +93,7 @@ def terminal_configure(
 
     try:
         adapter = resolve_shell_adapter(type)
-        ws_path = validate_workspace(workspace)
+        ws_path = validate_workspace(workspace, require_absolute=True)
         clean_env = validate_env(env)
     except (ValueError, PermissionError) as exc:
         return {
@@ -118,6 +119,108 @@ def terminal_configure(
 
 
 @mcp.tool()
+def terminal_workspace_add(
+    alias: str,
+    path: str,
+    select: bool = False,
+) -> Dict[str, Any]:
+    """
+    Register a named workspace directory alias for the current MWS session.
+    The path is canonicalized and checked against allowed workspace roots.
+
+    Args:
+        alias: Short alias name (e.g. 'frontend', 'backend', 'root').
+        path: Absolute directory path for this workspace alias.
+        select: If True, also selects this alias as the active session workspace.
+    """
+    try:
+        clean_alias = validate_alias_name(alias)
+        ws_path = validate_workspace(path, require_absolute=True)
+    except (ValueError, PermissionError) as exc:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": str(exc),
+        }
+
+    return {
+        "status": "success",
+        "alias": clean_alias,
+        "path": str(ws_path),
+        "selected": bool(select),
+        "message": (
+            f"Workspace alias '{clean_alias}' registered for '{ws_path}'"
+            + (" and selected as active workspace." if select else ".")
+        ),
+    }
+
+
+@mcp.tool()
+def terminal_workspace_list() -> Dict[str, Any]:
+    """
+    List all workspace aliases and the active workspace for the current MWS session.
+    """
+    return {
+        "status": "success",
+        "aliases": {},
+        "active_workspace": None,
+        "active_alias": None,
+        "count": 0,
+    }
+
+
+@mcp.tool()
+def terminal_workspace_remove(alias: str) -> Dict[str, Any]:
+    """
+    Remove a registered workspace alias from the current MWS session.
+    Never deletes directories or files on disk.
+
+    Args:
+        alias: Registered workspace alias name to remove.
+    """
+    try:
+        clean_alias = validate_alias_name(alias)
+    except ValueError as exc:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": str(exc),
+        }
+
+    return {
+        "status": "success",
+        "alias": clean_alias,
+        "removed": True,
+        "message": f"Workspace alias '{clean_alias}' removed.",
+    }
+
+
+@mcp.tool()
+def terminal_workspace_select(alias: str) -> Dict[str, Any]:
+    """
+    Select a previously registered workspace alias as the active session workspace.
+    Does not alter shell type or environment overrides.
+
+    Args:
+        alias: Registered workspace alias name to activate.
+    """
+    try:
+        clean_alias = validate_alias_name(alias)
+    except ValueError as exc:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": str(exc),
+        }
+
+    return {
+        "status": "success",
+        "alias": clean_alias,
+        "message": f"Workspace alias '{clean_alias}' selected.",
+    }
+
+
+@mcp.tool()
 def terminal_run(
     command: Optional[str] = None,
     args: Optional[List[str]] = None,
@@ -134,9 +237,9 @@ def terminal_run(
     Execute a single command or a sequential list of command steps in the session's workspace.
 
     Session Persistence & Overrides:
-    - Shell runtime (type), workspace, and env configured via terminal_configure persist for the
-      current MWS gateway session and are inherited automatically when omitted. Do not repeat them
-      on every call.
+    - Shell runtime (type), workspace, and env configured via terminal_configure or
+      terminal_workspace_select persist for the current MWS gateway session and are inherited
+      automatically when omitted. Do not repeat them on every call.
     - Supplying type, workspace, or env on terminal_run overrides that setting for this invocation
       only (env merges on top of session env) and never mutates the session's saved configuration.
 
@@ -153,8 +256,8 @@ def terminal_run(
         steps: Non-empty sequential list of step objects: [{'command': '...', 'args': [...], 'shell': false, 'timeout_seconds': 120}].
         type: Per-call shell runtime override ('powershell', 'pwsh', 'cmd', 'bash', 'wsl'). Omit to use
             the session's configured shell; does not change the session default.
-        workspace: Per-call workspace override (absolute directory path). Omit to use the active
-            session workspace; does not change it.
+        workspace: Per-call workspace override (absolute directory path or registered alias from
+            terminal_workspace_add). Omit to use the active session workspace; does not change it.
         env: Per-call environment variable overrides (merged on top of session env). Omit to inherit
             session env as-is. Values from secret-like variable names are redacted from output.
         continue_on_error: If False (default), stops on the first failed step and marks remaining steps skipped.
@@ -164,7 +267,7 @@ def terminal_run(
     """
     try:
         adapter = resolve_shell_adapter(type)
-        ws_path = validate_workspace(workspace)
+        ws_path = validate_workspace(workspace, require_absolute=True)
         clean_env = validate_env(env)
     except (ValueError, PermissionError) as exc:
         return {

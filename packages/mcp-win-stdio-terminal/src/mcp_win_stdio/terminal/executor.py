@@ -45,16 +45,18 @@ def _redact_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
     return out
 
 
-def _read_stream_bounded(stream: Any, max_bytes: int) -> Tuple[bytes, bool]:
-    """Read a binary pipe stream up to max_bytes, draining excess to avoid pipe deadlocks."""
+def _read_stream_bounded(stream: Any, max_bytes: int) -> Tuple[bytes, bool, int]:
+    """Read a binary pipe stream up to max_bytes, draining excess and counting total bytes."""
     chunks: List[bytes] = []
     collected = 0
+    total_bytes = 0
     truncated = False
     try:
         while True:
             chunk = stream.read(8192)
             if not chunk:
                 break
+            total_bytes += len(chunk)
             if collected < max_bytes:
                 remaining = max_bytes - collected
                 if len(chunk) > remaining:
@@ -73,7 +75,24 @@ def _read_stream_bounded(stream: Any, max_bytes: int) -> Tuple[bytes, bool]:
             stream.close()
         except Exception:
             pass
-    return b"".join(chunks), truncated
+    return b"".join(chunks), truncated, total_bytes
+
+
+def _decode_utf8_safe(data: bytes, truncated: bool) -> str:
+    """Decode UTF-8 bytes without splitting a trailing multibyte sequence on truncation."""
+    if not data:
+        return ""
+    if truncated:
+        # Trim up to 3 trailing bytes if they form an incomplete UTF-8 sequence at the cut boundary.
+        for trim in range(min(3, len(data))):
+            candidate = data[: len(data) - trim] if trim else data
+            try:
+                return candidate.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if exc.start >= len(candidate) - 3 and exc.end == len(candidate):
+                    continue
+                break
+    return data.decode("utf-8", errors="replace")
 
 
 def _terminate_process_tree(proc: subprocess.Popen[bytes], job_obj: Any = None) -> None:
@@ -201,8 +220,8 @@ def execute_single_command(
         except Exception:
             job_obj = None
 
-    stdout_result: List[Tuple[bytes, bool]] = []
-    stderr_result: List[Tuple[bytes, bool]] = []
+    stdout_result: List[Tuple[bytes, bool, int]] = []
+    stderr_result: List[Tuple[bytes, bool, int]] = []
 
     try:
         proc = subprocess.Popen(argv, **popen_kwargs)
@@ -263,13 +282,28 @@ def execute_single_command(
 
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
 
-    out_bytes, out_trunc = stdout_result[0] if stdout_result else (b"", False)
-    err_bytes, err_trunc = stderr_result[0] if stderr_result else (b"", False)
+    out_bytes, out_trunc, out_total = stdout_result[0] if stdout_result else (b"", False, 0)
+    err_bytes, err_trunc, err_total = stderr_result[0] if stderr_result else (b"", False, 0)
 
-    stdout_text = out_bytes.decode("utf-8", errors="replace")
-    stderr_text = err_bytes.decode("utf-8", errors="replace")
+    stdout_text = _decode_utf8_safe(out_bytes, out_trunc)
+    stderr_text = _decode_utf8_safe(err_bytes, err_trunc)
     stdout_text = _redact_text(stdout_text, secret_values)
     stderr_text = _redact_text(stderr_text, secret_values)
+
+    truncation_parts: List[str] = []
+    if out_trunc:
+        truncation_parts.append(f"stdout {out_total} -> {len(out_bytes)} bytes")
+    if err_trunc:
+        truncation_parts.append(f"stderr {err_total} -> {len(err_bytes)} bytes")
+    trunc_meta: Dict[str, Any] = {
+        "truncated": out_trunc or err_trunc,
+        "max_output_bytes": output_limit,
+    }
+    if out_trunc or err_trunc:
+        trunc_meta["original_bytes"] = {"stdout": out_total, "stderr": err_total}
+        trunc_meta["truncation_notice"] = (
+            f"Output truncated at max_output_bytes={output_limit} ({', '.join(truncation_parts)})."
+        )
 
     if timed_out:
         timeout_msg = f"Command timed out after {timeout:.1f}s and process tree was terminated."
@@ -283,7 +317,7 @@ def execute_single_command(
             "stdout": stdout_text,
             "stderr": stderr_text,
             "duration_ms": duration_ms,
-            "truncated": out_trunc or err_trunc,
+            **trunc_meta,
             "skipped": False,
             "skip_reason": None,
             "timed_out": True,
@@ -300,7 +334,7 @@ def execute_single_command(
         "stdout": stdout_text,
         "stderr": stderr_text,
         "duration_ms": duration_ms,
-        "truncated": out_trunc or err_trunc,
+        **trunc_meta,
         "skipped": False,
         "skip_reason": None,
     }
