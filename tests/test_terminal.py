@@ -706,7 +706,9 @@ class TestTerminalWorkspaceAliases:
             assert check_tool_permission("terminal", mut_tool, mode="read_only", auth_mode="bearer")[0] is False
             assert check_tool_permission("terminal", mut_tool, mode="read_write", auth_mode="none")[0] is False
 
-    def test_alias_symlink_or_junction_escape_blocked_at_execution(self, tmp_path: Path, monkeypatch):
+    def test_alias_symlink_or_junction_escape_blocked_at_execution(
+        self, tmp_path: Path, monkeypatch, request: pytest.FixtureRequest
+    ):
         allowed = tmp_path / "allowed"
         outside = tmp_path / "outside"
         allowed.mkdir()
@@ -714,6 +716,14 @@ class TestTerminalWorkspaceAliases:
         repo = allowed / "repo"
         repo.mkdir()
         monkeypatch.setenv("MWS_TERMINAL_ALLOWED_ROOTS", str(allowed))
+
+        # The terminal MCP runs in a long-lived child process. Restart it after
+        # changing the environment so this test's allowed-root policy is loaded
+        # by the process that performs workspace validation.
+        from mcp_win_stdio.server.process_pool import GLOBAL_POOL
+
+        GLOBAL_POOL.stop_server("terminal")
+        request.addfinalizer(lambda: GLOBAL_POOL.stop_server("terminal"))
 
         ctx = _make_tunnel_ctx("alias-link-session")
         with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
