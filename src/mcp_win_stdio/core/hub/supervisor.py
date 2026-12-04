@@ -162,7 +162,11 @@ class ProcessSupervisor:
                             if sval:
                                 resolved_secrets.append(sval)
                         except Exception as sec_err:
-                            logger.warning("Could not resolve secret '%s': %s", sk, sec_err)
+                            logger.warning(
+                                "Could not resolve secret '%s' (%s).",
+                                sk,
+                                type(sec_err).__name__,
+                            )
                 except Exception as e:
                     logger.debug("Profile resolution bypassed or skipped for %s: %s", clean_name, e)
 

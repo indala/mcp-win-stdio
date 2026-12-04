@@ -49,15 +49,36 @@ def _write_json_safe(path: Path, data: Dict[str, Any]) -> None:
 
 
 def _mask_url_password(url: str) -> str:
-    """Mask password in connection URL for safe console display."""
+    """Mask password and sensitive query parameters in connection URL (fail-closed)."""
+    if not isinstance(url, str) or not url.strip():
+        return "<redacted-connection-url>"
     try:
         parsed = urllib.parse.urlsplit(url)
-        if parsed.password:
-            masked_netloc = parsed.netloc.replace(f":{parsed.password}@", ":******@")
-            return urllib.parse.urlunsplit((parsed.scheme, masked_netloc, parsed.path, parsed.query, parsed.fragment))
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        user_part = ""
+        if parsed.username is not None:
+            safe_user = urllib.parse.quote(parsed.username, safe="")
+            user_part = f"{safe_user}:******@" if parsed.password is not None else f"{safe_user}@"
+        elif parsed.password is not None:
+            user_part = ":******@"
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        masked_netloc = f"{user_part}{host}{port_part}" if (host or user_part) else ""
+
+        masked_query = ""
+        if parsed.query:
+            sensitive_keys = {"password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "auth"}
+            pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+            redacted_pairs = [
+                (k, "******" if k.lower() in sensitive_keys else v)
+                for k, v in pairs
+            ]
+            masked_query = urllib.parse.urlencode(redacted_pairs)
+
+        return urllib.parse.urlunsplit((parsed.scheme, masked_netloc, parsed.path, masked_query, ""))
     except Exception:
-        pass
-    return url
+        return "<redacted-connection-url>"
 
 
 # ============================================================================
@@ -582,7 +603,11 @@ def _run_ssh_test(alias: str, host_entry: Dict[str, Any]) -> None:
         import paramiko
 
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.load_system_host_keys()
+        known_hosts_path = Path.home() / ".ssh" / "known_hosts"
+        if known_hosts_path.is_file():
+            client.load_host_keys(str(known_hosts_path))
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
 
         kwargs: Dict[str, Any] = {
             "hostname": host_entry.get("hostname"),

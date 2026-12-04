@@ -238,8 +238,8 @@ def test_direct_cert_generation_import_and_discovery(tmp_path):
     assert imp_k.read_text(encoding="utf-8") == "ZEROSSL KEY"
 
 
-def test_ngrok_authtoken_detection_and_interactive_redirect(tmp_path, monkeypatch):
-    """Verify authtoken detection and automatic browser redirect + inline token save."""
+def test_ngrok_authtoken_detection_and_interactive_redirect(tmp_path, monkeypatch, capsys):
+    """Verify authtoken detection and Enter-gated browser open + inline token save."""
     from mcp_win_stdio.cli import _ensure_tunnel_provider_binary
 
     monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
@@ -253,15 +253,135 @@ def test_ngrok_authtoken_detection_and_interactive_redirect(tmp_path, monkeypatc
     assert MwsTunnelManager.has_ngrok_authtoken() is True
     monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
 
-    # Interactive redirect + save
+    # Interactive: browser must NOT open before Enter, opens after Enter, then saves token without printing it
+    events = []
+
+    def _fake_input(prompt=""):
+        if "Press Enter to open" in prompt:
+            assert not mock_open.called, "Browser opened before user pressed Enter"
+            events.append("enter")
+            return ""
+        events.append("token")
+        return "2abc_ngrok_token_xyz"
+
     with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
          patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.configure_ngrok_authtoken", return_value=True) as mock_cfg, \
          patch("sys.stdin.isatty", return_value=True), \
-         patch("webbrowser.open") as mock_open, \
-         patch("builtins.input", return_value="2abc_ngrok_token_xyz"):
+         patch("webbrowser.open", return_value=True) as mock_open, \
+         patch("builtins.input", side_effect=_fake_input):
         _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
         mock_open.assert_called_once_with("https://dashboard.ngrok.com/get-started/your-authtoken")
         mock_cfg.assert_called_once_with("2abc_ngrok_token_xyz")
+
+    assert events == ["enter", "token"]
+    out = capsys.readouterr().out
+    assert "NGROK AUTHENTICATION" in out
+    assert "https://dashboard.ngrok.com/get-started/your-authtoken" in out
+    assert "2abc_ngrok_token_xyz" not in out
+
+
+def test_ngrok_auth_browser_failure_and_false_display_manual_url(tmp_path, monkeypatch, capsys):
+    """Verify webbrowser.open raising or returning False prints manual URL and still saves token."""
+    from mcp_win_stdio.cli import _ensure_tunnel_provider_binary
+
+    monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    # Case 1: webbrowser.open raises
+    inputs_err = iter(["", "tok_after_err"])
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
+         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.configure_ngrok_authtoken", return_value=True) as mock_cfg, \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("webbrowser.open", side_effect=RuntimeError("no browser")), \
+         patch("builtins.input", side_effect=lambda _p="": next(inputs_err)):
+        _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
+        mock_cfg.assert_called_once_with("tok_after_err")
+
+    out_err = capsys.readouterr().out
+    assert "Could not open browser automatically" in out_err
+    assert "https://dashboard.ngrok.com/get-started/your-authtoken" in out_err
+    assert "tok_after_err" not in out_err
+
+    # Case 2: webbrowser.open returns False
+    inputs_false = iter(["", "tok_after_false"])
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
+         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.configure_ngrok_authtoken", return_value=True) as mock_cfg, \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("webbrowser.open", return_value=False), \
+         patch("builtins.input", side_effect=lambda _p="": next(inputs_false)):
+        _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
+        mock_cfg.assert_called_once_with("tok_after_false")
+
+    out_false = capsys.readouterr().out
+    assert "Browser did not open automatically" in out_false
+    assert "https://dashboard.ngrok.com/get-started/your-authtoken" in out_false
+    assert "tok_after_false" not in out_false
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, EOFError])
+def test_ngrok_auth_cancel_before_browser_and_at_token_prompt(tmp_path, monkeypatch, exc_type):
+    """Verify Ctrl+C and EOF cancel cleanly before opening browser or saving token."""
+    from mcp_win_stdio.cli import _ensure_tunnel_provider_binary
+
+    monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    # Cancel at "Press Enter to open..."
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
+         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.configure_ngrok_authtoken") as mock_cfg, \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("webbrowser.open") as mock_open, \
+         patch("builtins.input", side_effect=exc_type):
+        with pytest.raises(SystemExit) as exc:
+            _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
+        assert exc.value.code == 0
+        mock_open.assert_not_called()
+        mock_cfg.assert_not_called()
+
+    # Cancel at token paste prompt
+    inputs = iter(["", exc_type()])
+
+    def _step(_p=""):
+        val = next(inputs)
+        if isinstance(val, BaseException):
+            raise val
+        return val
+
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
+         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.configure_ngrok_authtoken") as mock_cfg, \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("webbrowser.open", return_value=True) as mock_open, \
+         patch("builtins.input", side_effect=_step):
+        with pytest.raises(SystemExit) as exc:
+            _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
+        assert exc.value.code == 0
+        mock_open.assert_called_once_with("https://dashboard.ngrok.com/get-started/your-authtoken")
+        mock_cfg.assert_not_called()
+
+
+def test_ngrok_auth_non_interactive_reports_manual_instructions(tmp_path, monkeypatch, capsys):
+    """Verify non-interactive mode reports URL and manual CLI command without prompting or opening browser."""
+    from mcp_win_stdio.cli import _ensure_tunnel_provider_binary
+
+    monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager.is_ngrok_installed", return_value=True), \
+         patch("sys.stdin.isatty", return_value=False), \
+         patch("webbrowser.open") as mock_open, \
+         patch("builtins.input") as mock_input:
+        with pytest.raises(SystemExit) as exc:
+            _ensure_tunnel_provider_binary("ngrok", MwsTunnelManager)
+
+    assert exc.value.code == 1
+    mock_open.assert_not_called()
+    mock_input.assert_not_called()
+    err = capsys.readouterr().err
+    assert "https://dashboard.ngrok.com/get-started/your-authtoken" in err
+    assert "ngrok config add-authtoken" in err
 
 
 # ---------------------------------------------------------------------------
@@ -424,10 +544,8 @@ def test_phase6_direct_mode_allowed_hosts_and_dual_san_cert(tmp_path, monkeypatc
         mgr.start_local_bridge()
 
     assert len(captured_sec) == 1
-    allowed = captured_sec[0].allowed_hosts
-    assert "mcp.example.com" in allowed
-    assert "mcp.example.com:*" in allowed
-    assert "auth.example.com" in allowed
+    allowed = set(captured_sec[0].allowed_hosts)
+    assert {"mcp.example.com", "mcp.example.com:*", "auth.example.com", "auth.example.com:*"}.issubset(allowed)
     assert "auth.example.com:*" in allowed
 
 

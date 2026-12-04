@@ -381,3 +381,28 @@ def test_10_secrets_never_appear_in_lifecycle_events_or_logs(monkeypatch):
         # Secret MUST NOT appear in any lifecycle event reason
         for ev in events:
             assert "super_secret_db_password_12345" not in (ev.reason or "")
+
+
+def test_10_secret_resolution_error_does_not_log_exception_message(base_registry, caplog):
+    """10. Alert 5: Secret resolution failure logs exception class name, never exception message."""
+    import logging
+
+    mock_secrets = MagicMock()
+    mock_secrets.resolve_secret.side_effect = ValueError("LEAKED_SECRET_VALUE_XYZ")
+    mock_prof_mgr = MagicMock()
+    mock_prof_mgr._secrets = mock_secrets
+    mock_prof_mgr.resolve_profile.return_value = (
+        ProfileConfig(
+            name="default",
+            secrets={"DB_PASS": SecretReference(provider="env", key="MISSING_PASS")},
+        ),
+        None,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="mcp_win_stdio.core.hub.supervisor"):
+        with ProcessSupervisor(registry=base_registry, profile_manager=mock_prof_mgr) as supervisor:
+            supervisor.start("mock_srv")
+
+    log_text = caplog.text
+    assert "Could not resolve secret 'DB_PASS' (ValueError)." in log_text
+    assert "LEAKED_SECRET_VALUE_XYZ" not in log_text

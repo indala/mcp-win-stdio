@@ -120,7 +120,7 @@ def test_oauth_discovery_endpoints():
             assert r_res.headers.get("access-control-allow-origin") == "*"
             data_res = r_res.json()
             assert data_res["resource"] == "https://mws-test.trycloudflare.com/mcp"
-            assert "https://mws-test.trycloudflare.com" in data_res["authorization_servers"]
+            assert data_res["authorization_servers"] == ["https://mws-test.trycloudflare.com"]
             assert data_res["bearer_methods_supported"] == ["header"]
             assert set(data_res["scopes_supported"]) == {SCOPE_READ, SCOPE_WRITE}
 

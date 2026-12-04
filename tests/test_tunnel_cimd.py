@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import ipaddress
+import re
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -74,6 +75,7 @@ def _create_ephemeral_https_server(tmp_path, hostname: str, handler_cls: type[Ba
 
     srv = HTTPServer(("127.0.0.1", 0), handler_cls)
     srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     srv_ctx.load_cert_chain(str(cert_path), str(key_path))
     srv.socket = srv_ctx.wrap_socket(srv.socket, server_side=True)
     port = srv.server_address[1]
@@ -646,7 +648,7 @@ def test_stage4_cimd_discovery_chatgpt_e2e_private_key_jwt_and_refresh(tmp_path)
         )
         assert auth_res.status_code == 200
         assert "Metadata Domain (ASCII):" in auth_res.text
-        assert "chatgpt.com" in auth_res.text
+        assert re.search(r"Metadata Domain \(ASCII\):(?:[^<]|<[^>]+>)*\bchatgpt\.com\b", auth_res.text)
         assert "Declared Name (untrusted):" in auth_res.text
 
         # CIMD client must NOT enter persisted DCR clients

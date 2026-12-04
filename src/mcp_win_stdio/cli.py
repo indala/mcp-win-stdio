@@ -5,6 +5,7 @@ mcp-win-stdio CLI: Windows-optimized Model Context Protocol suite orchestrator.
 import argparse
 import getpass
 import importlib
+import io
 import json
 import logging
 import os
@@ -2662,15 +2663,31 @@ def _ensure_tunnel_provider_binary(provider: str, manager_cls: Any) -> None:
             if sys.stdin.isatty():
                 import webbrowser
 
-                print("\n🔐 ngrok requires a one-time free authtoken to start tunnels.")
-                print(f"🌐 Opening ngrok dashboard in your browser: {auth_url}")
+                print("\n============================================================")
+                print("                    NGROK AUTHENTICATION")
+                print("============================================================\n")
+                print("No ngrok authtoken was found.")
+                print("Sign in to ngrok and retrieve your authtoken.\n")
+                print(f"URL: {auth_url}\n")
                 try:
-                    webbrowser.open(auth_url)
-                except Exception:
-                    pass
-                print("   Sign in (free), copy your authtoken, and paste it below.")
+                    input("Press Enter to open this page in your browser...\n(or Ctrl+C to cancel) ")
+                except (KeyboardInterrupt, EOFError):
+                    print("\nOperation cancelled.")
+                    sys.exit(0)
+
                 try:
-                    tok = input("ngrok authtoken (or press Enter to cancel): ").strip()
+                    opened = bool(webbrowser.open(auth_url))
+                except Exception as browser_err:
+                    print(f"⚠️  Could not open browser automatically ({type(browser_err).__name__}).")
+                    print(f"   Please open this URL manually: {auth_url}")
+                else:
+                    if not opened:
+                        print("⚠️  Browser did not open automatically.")
+                        print(f"   Please open this URL manually: {auth_url}")
+
+                print("Sign in (free), copy your authtoken, and paste it below.")
+                try:
+                    tok = input("Paste your ngrok authtoken (or press Enter to cancel): ").strip()
                 except (KeyboardInterrupt, EOFError):
                     print("\nOperation cancelled.")
                     sys.exit(0)
@@ -2724,6 +2741,40 @@ def _ensure_tunnel_provider_binary(provider: str, manager_cls: Any) -> None:
             sys.exit(1)
 
 
+def _resolve_tunnel_mfa_policy(cli_policy: Optional[str], tunnel_cfg: Dict[str, Any]) -> str:
+    """Resolve tunnel MFA policy with strict precedence: CLI > config.json > pin_only."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY, normalize_mfa_policy
+
+    if cli_policy is not None:
+        if not isinstance(cli_policy, str) or not cli_policy.strip():
+            raise ValueError(
+                "Invalid --mfa-policy value. Expected one of: pin_only, pin_or_totp, totp_required, pin_and_totp."
+            )
+        return normalize_mfa_policy(cli_policy)
+
+    if "mfa_policy" in tunnel_cfg and tunnel_cfg["mfa_policy"] is not None:
+        cfg_policy = tunnel_cfg["mfa_policy"]
+        if not isinstance(cfg_policy, str) or not cfg_policy.strip():
+            raise ValueError(
+                "Invalid tunnel.mfa_policy in config.json. "
+                "Expected one of: pin_only, pin_or_totp, totp_required, pin_and_totp."
+            )
+        return normalize_mfa_policy(cfg_policy)
+
+    return MFA_POLICY_PIN_ONLY
+
+
+def _validate_mfa_policy_with_auth_mode(mfa_policy: str, auth_mode: str) -> None:
+    """Fail closed when a non-pin_only MFA policy is paired with a non-OAuth auth mode."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY
+
+    if mfa_policy != MFA_POLICY_PIN_ONLY and auth_mode != "oauth":
+        raise ValueError(
+            f"MFA policy '{mfa_policy}' requires '--auth oauth' and cannot be used with "
+            f"'--auth {auth_mode}'. Use '--auth oauth' or set '--mfa-policy pin_only'."
+        )
+
+
 def _save_tunnel_settings(
     scope_name: str,
     workspace_path: Optional[str],
@@ -2738,6 +2789,7 @@ def _save_tunnel_settings(
     ssl_certfile: Optional[str],
     ssl_keyfile: Optional[str],
     oauth_issuer: Optional[str] = None,
+    mfa_policy: Optional[str] = None,
 ) -> Path:
     """Persist tunnel configuration to workspace or global ~/.mcp-win-stdio/config.json."""
     from mcp_win_stdio.core.config import load_config, load_workspace_config, save_config
@@ -2764,6 +2816,8 @@ def _save_tunnel_settings(
         tcfg["oauth_issuer"] = oauth_issuer
     else:
         tcfg.pop("oauth_issuer", None)
+    if mfa_policy is not None:
+        tcfg["mfa_policy"] = mfa_policy
     if ssl_certfile and ssl_keyfile:
         tcfg["ssl_certfile"] = ssl_certfile
         tcfg["ssl_keyfile"] = ssl_keyfile
@@ -2882,6 +2936,12 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     ).lower().strip()
     mode = (getattr(args, "mode", None) or tunnel_cfg.get("mode") or "read_only").lower().strip()
     auth_mode = (getattr(args, "auth", None) or tunnel_cfg.get("auth_mode") or "oauth").lower().strip()
+    try:
+        mfa_policy = _resolve_tunnel_mfa_policy(getattr(args, "mfa_policy", None), tunnel_cfg)
+        _validate_mfa_policy_with_auth_mode(mfa_policy, auth_mode)
+    except ValueError as mfa_cfg_err:
+        print(f"❌ Tunnel MFA configuration error: {mfa_cfg_err}", file=sys.stderr)
+        sys.exit(1)
     port = int(getattr(args, "port", None) or tunnel_cfg.get("port") or 8080)
     token = getattr(args, "token", None) or tunnel_cfg.get("token")
     explicit_host = getattr(args, "host", None)
@@ -2972,6 +3032,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                         scope_name, workspace_path, provider, mode, auth_mode,
                         port, host, token, domain, public_url_arg, ssl_certfile, ssl_keyfile,
                         oauth_issuer=oauth_issuer,
+                        mfa_policy=mfa_policy,
                     )
                     print(f"✅ Saved settings to {saved_to}")
             except (EOFError, KeyboardInterrupt):
@@ -2998,6 +3059,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                 print(" • Auth Token:       None (Public / Unauthenticated)")
             elif auth_mode == "oauth":
                 print(" • Auth Method:      OAuth 2.0 PKCE (Dynamic Registration & Terminal PIN Verification)")
+                print(f" • MFA Policy:       {mfa_policy}")
             else:
                 print(f" • Auth Token:       {'Static / User-configured' if token else 'Ephemeral Cryptographic Token (Auto-generated)'}")
             if scope_filter:
@@ -3018,10 +3080,11 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             elif provider == "ngrok":
                 print(f" [7] 🏷️  Set ngrok Custom Domain (currently: {domain or 'Auto'})")
             print(" [8] 💾 Save current tunnel settings to config")
+            print(f" [9] 🔒 Change MFA Policy (currently: {mfa_policy})")
             print(" [Q] ❌ Cancel & Exit")
             print("------------------------------------------------------------")
             try:
-                choice = input("Select an option [1-8, Q]: ").strip().lower()
+                choice = input("Select an option [1-9, Q]: ").strip().lower()
             except (EOFError, KeyboardInterrupt):
                 print("\nOperation cancelled.")
                 sys.exit(0)
@@ -3065,12 +3128,16 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                     print("Invalid port number.")
             elif choice == "5":
                 modes = ["oauth", "bearer", "none"]
-                auth_mode = modes[(modes.index(auth_mode) + 1) % len(modes)]
-                if auth_mode == "none":
-                    mode = "read_only"
-                    print("Auth Mode set to: NONE (Security mode locked to 'read_only')")
+                next_auth_mode = modes[(modes.index(auth_mode) + 1) % len(modes)]
+                if mfa_policy != "pin_only" and next_auth_mode != "oauth":
+                    print(f"⚠️  Cannot switch auth mode to '{next_auth_mode}' while MFA policy is '{mfa_policy}'.")
                 else:
-                    print(f"Auth Mode set to: {auth_mode.upper()}")
+                    auth_mode = next_auth_mode
+                    if auth_mode == "none":
+                        mode = "read_only"
+                        print("Auth Mode set to: NONE (Security mode locked to 'read_only')")
+                    else:
+                        print(f"Auth Mode set to: {auth_mode.upper()}")
             elif choice == "6" and auth_mode == "bearer":
                 t_in = input("Enter custom bearer token (leave empty for auto-generated): ").strip()
                 token = t_in if t_in else None
@@ -3086,8 +3153,37 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                     scope_name, workspace_path, provider, mode, auth_mode,
                     port, host, token, domain, public_url_arg, ssl_certfile, ssl_keyfile,
                     oauth_issuer=oauth_issuer,
+                    mfa_policy=mfa_policy,
                 )
                 print(f"✅ Saved tunnel configuration to {saved_to}")
+            elif choice == "9":
+                if auth_mode != "oauth":
+                    print(
+                        f"⚠️  MFA policy '{mfa_policy}' cannot be changed when auth_mode is '{auth_mode}'. "
+                        "Switch Auth Mode [5] to 'oauth' first."
+                    )
+                else:
+                    print("\nSelect MFA Policy:")
+                    print("  [1] pin_only      — PIN only (default)")
+                    print("  [2] pin_or_totp   — PIN or TOTP")
+                    print("  [3] totp_required — TOTP required")
+                    print("  [4] pin_and_totp  — PIN and TOTP required")
+                    p_sel = input("Choose [1-4]: ").strip().lower()
+                    p_map = {
+                        "1": "pin_only",
+                        "pin_only": "pin_only",
+                        "2": "pin_or_totp",
+                        "pin_or_totp": "pin_or_totp",
+                        "3": "totp_required",
+                        "totp_required": "totp_required",
+                        "4": "pin_and_totp",
+                        "pin_and_totp": "pin_and_totp",
+                    }
+                    if p_sel in p_map:
+                        mfa_policy = p_map[p_sel]
+                        print(f"MFA Policy set to: {mfa_policy}")
+                    elif p_sel:
+                        print(f"⚠️  Invalid MFA policy selection: '{p_sel}'. Keeping '{mfa_policy}'.")
             elif choice in ("q", "quit", "exit"):
                 print("Tunnel start aborted.")
                 sys.exit(0)
@@ -3096,8 +3192,10 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     _ensure_tunnel_provider_binary(provider, MwsTunnelManager)
 
     # 4. Launch tunnel manager
-    print(f"\n🚀 Launching MWS StreamableHTTP bridge on {host}:{port} (provider: {provider}, mode: {mode}, auth: {auth_mode})...")
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY, MFAError
+
     try:
+        _validate_mfa_policy_with_auth_mode(mfa_policy, auth_mode)
         mgr = MwsTunnelManager(
             port=port,
             mode=mode,
@@ -3110,12 +3208,25 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             domain=domain,
             public_url=public_url_arg,
             oauth_issuer=oauth_issuer,
+            mfa_policy=mfa_policy,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
-    except (ValueError, FileNotFoundError) as cfg_err:
+    except (ValueError, FileNotFoundError, MFAError) as cfg_err:
         print(f"❌ Tunnel configuration error: {cfg_err}", file=sys.stderr)
         sys.exit(1)
+
+    if auth_mode == "oauth" and mfa_policy != MFA_POLICY_PIN_ONLY:
+        mfa_mgr = getattr(mgr.auth_provider, "mfa_manager", None)
+        if mfa_mgr is None:
+            print("❌ Tunnel MFA error: MFA manager is unavailable for the configured policy.", file=sys.stderr)
+            sys.exit(1)
+        _ensure_tunnel_mfa_ready(mfa_mgr, mfa_policy)
+
+    print(
+        f"\n🚀 Launching MWS StreamableHTTP bridge on {host}:{port} "
+        f"(provider: {provider}, mode: {mode}, auth: {auth_mode}, mfa: {mfa_policy})..."
+    )
 
     try:
         mgr.start_local_bridge()
@@ -3150,16 +3261,28 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     print(f" • Auth Mode:         {mgr.auth_mode.upper()}")
     if mgr.auth_mode == "oauth":
         as_base = oauth_issuer or public_url
-        print(" • Authorization:     OAuth 2.0 PKCE (Host-Owner PIN Protection Active)")
+        if mfa_policy == "totp_required":
+            auth_desc = "OAuth 2.0 PKCE (TOTP MFA Protection Active)"
+        elif mfa_policy in ("pin_or_totp", "pin_and_totp"):
+            auth_desc = f"OAuth 2.0 PKCE (PIN + TOTP MFA: {mfa_policy})"
+        else:
+            auth_desc = "OAuth 2.0 PKCE (Host-Owner PIN Protection Active)"
+        print(f" • Authorization:     {auth_desc}")
+        print(f" • MFA Policy:        {mfa_policy}")
         print(f" • Discovery URL:     {as_base}/.well-known/oauth-authorization-server")
     elif mgr.token:
-        print(f" • Bearer Auth Token: {mgr.token}")
+        print(" • Bearer Auth Token: <configured (redacted)>")
     else:
         print(" • Bearer Auth Token: None (Unauthenticated)")
     print(f" • Security Mode:     {mgr.mode}")
     print("------------------------------------------------------------")
     print("📋 Copy & Paste into ChatGPT / Gemini / Claude Web / Cursor:\n")
-    print(json.dumps(client_cfg, indent=2))
+    display_cfg = json.loads(json.dumps(client_cfg))
+    for srv_cfg in (display_cfg.get("mcpServers") or {}).values():
+        headers = srv_cfg.get("headers") if isinstance(srv_cfg, dict) else None
+        if isinstance(headers, dict) and "Authorization" in headers:
+            headers["Authorization"] = "Bearer <YOUR_BEARER_TOKEN>"
+    print(json.dumps(display_cfg, indent=2))
     print("\n------------------------------------------------------------")
     print("Press Ctrl+C to disconnect and close the tunnel safely.")
     print("============================================================\n", flush=True)
@@ -3205,6 +3328,344 @@ def _format_redacted_args(cmd_args: List[Any]) -> str:
                 continue
         masked.append(redact_sensitive_data(arg))
     return " ".join(masked)
+
+
+def _render_totp_qr_ascii(provisioning_uri: str) -> str:
+    """Render an otpauth:// provisioning URI as a terminal-compatible ASCII QR code."""
+    import qrcode
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=1,
+        border=2,
+    )
+    qr.add_data(provisioning_uri)
+    qr.make(fit=True)
+    buf = io.StringIO()
+    qr.print_ascii(out=buf, invert=True)
+    rendered = buf.getvalue()
+    if not rendered.strip():
+        raise ValueError("QR renderer produced empty output")
+    return rendered
+
+
+def _run_totp_enrollment(
+    mgr: Any,
+    *,
+    account_name: str = "operator",
+    issuer: str = "MWS Tunnel",
+    startup_guided: bool = False,
+) -> None:
+    """Shared interactive TOTP enrollment flow used by both standalone CLI and tunnel startup."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError
+
+    try:
+        enrollment = mgr.start_enrollment(
+            account_name=account_name,
+            issuer=issuer,
+        )
+    except MFAError as mfa_err:
+        print(f"❌ Failed to start MFA enrollment: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        qr_ascii = _render_totp_qr_ascii(enrollment["provisioning_uri"])
+    except Exception as qr_err:
+        print(
+            f"❌ Failed to render TOTP QR code ({type(qr_err).__name__}). Enrollment was not completed.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if startup_guided:
+        print("\n============================================================")
+        print("                 🔐 MWS TUNNEL MFA SETUP                    ")
+        print("============================================================")
+        print("\nTOTP authentication has not been configured yet.\n")
+        print("Before starting your tunnel, let's configure your")
+        print("authenticator application.\n")
+        print("You can scan the QR code using:")
+        print("  - Google Authenticator")
+        print("  - Microsoft Authenticator")
+        print("  - 2FAS\n")
+    else:
+        print("\n============================================================")
+        print("              🔐 MWS TUNNEL TOTP MFA ENROLLMENT             ")
+        print("============================================================")
+        print(f" • Issuer:           {enrollment['issuer']}")
+        print(f" • Account:          {enrollment['account_name']}")
+        print("\nScan this QR code using your authenticator app:\n")
+
+    print(qr_ascii, end="" if qr_ascii.endswith("\n") else "\n")
+    if startup_guided:
+        print("Alternatively, enter the Base32 secret manually:")
+    else:
+        print("Alternatively, enter this setup key manually:")
+    print(f" • Issuer:           {enrollment['issuer']}")
+    print(f" • Account:          {enrollment['account_name']}")
+    print(f" • Secret (Base32):  {enrollment['secret_b32']}")
+    print(f" • Provisioning URI: {enrollment['provisioning_uri']}")
+    print("============================================================\n")
+
+    prompt = (
+        "Enter the six-digit verification code to complete setup: "
+        if startup_guided
+        else "Enter 6-digit TOTP code to confirm enrollment: "
+    )
+    try:
+        code = input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nEnrollment cancelled; pending credential was not activated.")
+        sys.exit(1)
+
+    try:
+        recovery_codes = mgr.confirm_enrollment(code)
+    except MFAError as mfa_err:
+        print(f"❌ MFA enrollment confirmation failed: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    print("\n✅ TOTP MFA enrollment is now ACTIVE.")
+    print("============================================================")
+    print("   ⚠️  ONE-TIME RECOVERY CODES (STORE SAFELY OFFLINE) ⚠️   ")
+    print("   These codes will NOT be shown again.")
+    print("------------------------------------------------------------")
+    for rc in recovery_codes:
+        print(f"   {rc}")
+    print("============================================================\n")
+
+
+def _ensure_tunnel_mfa_ready(mfa_mgr: Any, mfa_policy: str) -> None:
+    """Enforce policy-aware TOTP enrollment readiness before starting the local bridge."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import (
+        ENFORCING_MFA_POLICIES,
+        MFA_POLICY_PIN_OR_TOTP,
+        MFAError,
+    )
+
+    try:
+        status = mfa_mgr.get_status()
+    except MFAError as mfa_err:
+        print(f"❌ Tunnel MFA readiness error: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    if not status.get("enrolled"):
+        is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+        if mfa_policy in ENFORCING_MFA_POLICIES:
+            if not is_tty:
+                print(
+                    f"❌ Tunnel MFA readiness error: MFA policy '{mfa_policy}' requires an enrolled TOTP "
+                    "credential, but no interactive terminal is available. "
+                    "Run 'mws tunnel mfa enroll' in an interactive terminal first.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            _run_totp_enrollment(mfa_mgr, startup_guided=True)
+        elif mfa_policy == MFA_POLICY_PIN_OR_TOTP and is_tty:
+            print("\nTOTP is not configured.\n")
+            print("Would you like to set up an authenticator now?\n")
+            print("[Y] Yes, configure TOTP")
+            print("[N] No, continue using PIN")
+            while True:
+                try:
+                    choice = input("\nChoice [Y/n]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nTunnel start aborted.")
+                    sys.exit(1)
+                if choice in ("", "y", "yes"):
+                    _run_totp_enrollment(mfa_mgr, startup_guided=True)
+                    break
+                if choice in ("n", "no"):
+                    print("Continuing with host-owner PIN authentication.")
+                    break
+                print("Please enter 'Y' to configure TOTP or 'N' to continue using PIN.")
+
+    try:
+        mfa_mgr.validate_policy_readiness(mfa_policy)
+    except MFAError as mfa_err:
+        print(f"❌ Tunnel MFA readiness error: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_tunnel_mfa_enroll(args: argparse.Namespace) -> None:
+    """Interactively enroll a local TOTP authenticator credential for tunnel OAuth MFA."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError, MFAStateError, TOTPManager
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "❌ 'mws tunnel mfa enroll' requires an interactive terminal (TTY) and cannot run non-interactively.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        mgr = TOTPManager()
+        status = mgr.get_status()
+    except MFAStateError as state_err:
+        print(
+            f"❌ MFA state error: {state_err}\n"
+            "   If the local MFA state is corrupted or unreadable, run: "
+            "mws tunnel mfa reset --reason corrupt_state",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except MFAError as mfa_err:
+        print(f"❌ MFA error: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    if status.get("enrolled"):
+        print("⚠️  An active TOTP credential is already enrolled.")
+        print("   Confirming a new enrollment will replace it and invalidate existing recovery codes.")
+        try:
+            proceed = input("Continue with re-enrollment? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nEnrollment cancelled.")
+            sys.exit(1)
+        if proceed not in ("y", "yes"):
+            print("Enrollment cancelled.")
+            return
+
+    _run_totp_enrollment(
+        mgr,
+        account_name=getattr(args, "account", "operator"),
+        issuer=getattr(args, "issuer", "MWS Tunnel"),
+        startup_guided=False,
+    )
+
+
+def cmd_tunnel_mfa_status(args: argparse.Namespace) -> None:
+    """Display local TOTP MFA enrollment and cooldown status."""
+    from mcp_win_stdio.core.config import get_tunnel_config
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError, TOTPManager
+
+    tunnel_cfg = get_tunnel_config()
+    configured_policy: Optional[str] = None
+    configured_policy_error: Optional[str] = None
+    try:
+        configured_policy = _resolve_tunnel_mfa_policy(None, tunnel_cfg)
+    except ValueError as cfg_err:
+        configured_policy_error = str(cfg_err)
+
+    try:
+        mgr = TOTPManager()
+        status = mgr.get_status()
+    except MFAError as mfa_err:
+        print(f"❌ MFA status error: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    payload: Dict[str, Any] = dict(status)
+    payload["configured_policy"] = configured_policy
+    if configured_policy_error is not None:
+        payload["configured_policy_error"] = configured_policy_error
+
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+        return
+
+    print("\n============================================================")
+    print("                🔐 MWS TUNNEL TOTP MFA STATUS               ")
+    print("============================================================")
+    if configured_policy is not None:
+        print(f" • Configured Policy:  {configured_policy}")
+    else:
+        print(f" • Configured Policy:  INVALID ({configured_policy_error})")
+    print(f" • Enrolled:           {'Yes' if status.get('enrolled') else 'No'}")
+    print(f" • Pending Enrollment: {'Yes' if status.get('pending_enrollment') else 'No'}")
+    print(f" • Secret Protector:   {status.get('protector_type')}")
+    if status.get("enrolled"):
+        print(f" • Account:            {status.get('account_name', 'operator')}")
+        print(f" • Issuer:             {status.get('issuer', 'MWS Tunnel')}")
+    print(f" • Recovery Codes Left:{status.get('recovery_codes_remaining', 0)}")
+    print(f" • TOTP Failed Tries:  {status.get('failed_attempts', 0)}")
+    print(f" • TOTP Cooldown (s):  {status.get('cooldown_remaining_seconds', 0.0)}")
+    print(f" • Rec. Failed Tries:  {status.get('recovery_failed_attempts', 0)}")
+    print(f" • Rec. Cooldown (s):  {status.get('recovery_cooldown_remaining_seconds', 0.0)}")
+    print("============================================================\n")
+
+
+def cmd_tunnel_mfa_regenerate_codes(_args: argparse.Namespace) -> None:
+    """Verify an active TOTP code and mint a fresh set of one-time recovery codes."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError, TOTPManager
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "❌ 'mws tunnel mfa regenerate-codes' requires an interactive terminal (TTY) and cannot run non-interactively.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        mgr = TOTPManager()
+        status = mgr.get_status()
+    except MFAError as mfa_err:
+        print(f"❌ MFA error: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    if not status.get("enrolled"):
+        print(
+            "❌ No active TOTP credential is enrolled. Run 'mws tunnel mfa enroll' first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        code = input("Enter current 6-digit TOTP code to regenerate recovery codes: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nRegeneration cancelled.")
+        sys.exit(1)
+
+    try:
+        recovery_codes = mgr.regenerate_recovery_codes(code)
+    except MFAError as mfa_err:
+        print(f"❌ Recovery code regeneration failed: {mfa_err}", file=sys.stderr)
+        sys.exit(1)
+
+    print("\n✅ Generated fresh recovery codes (previous codes are now invalid).")
+    print("============================================================")
+    print("   ⚠️  ONE-TIME RECOVERY CODES (STORE SAFELY OFFLINE) ⚠️   ")
+    print("   These codes will NOT be shown again.")
+    print("------------------------------------------------------------")
+    for rc in recovery_codes:
+        print(f"   {rc}")
+    print("============================================================\n")
+
+
+def cmd_tunnel_mfa_reset(args: argparse.Namespace) -> None:
+    """Securely remove local MFA state after interactive terminal and exact typed confirmation."""
+    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError, TOTPManager
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "❌ 'mws tunnel mfa reset' requires an interactive terminal (TTY) and cannot run non-interactively.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    print("\n⚠️  WARNING: This will delete the local encrypted TOTP secret and all recovery codes.")
+    print("   Your configured tunnel.mfa_policy in config.json will be preserved.")
+    try:
+        confirmation = input("Type 'RESET MFA' to confirm local MFA reset: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\nReset cancelled.")
+        sys.exit(1)
+
+    if confirmation != "RESET MFA":
+        print("❌ Confirmation did not match 'RESET MFA'. MFA state was not modified.", file=sys.stderr)
+        sys.exit(1)
+
+    reason = getattr(args, "reason", "operator_reset")
+    try:
+        mgr = TOTPManager()
+        existed = mgr.reset(reason=reason)
+    except (ValueError, MFAError) as err:
+        print(f"❌ MFA reset failed: {err}", file=sys.stderr)
+        sys.exit(1)
+
+    if existed:
+        print(f"✅ Local MFA state removed (reason: {reason}).")
+    else:
+        print(f"ℹ️  No local MFA state file existed (reason: {reason}).")
+    print("   Note: tunnel.mfa_policy in config.json was preserved.")
 
 
 def _test_foreign_mcp_spec(name: str, spec: Dict[str, Any]) -> bool:
@@ -4014,6 +4475,73 @@ def main() -> None:
         default=None,
         help="Comma-separated blacklist of disallowed tool names (e.g. 'excel_to_db_upsert,git_reset')",
     )
+    sub_tunnel.add_argument(
+        "--mfa-policy",
+        choices=["pin_only", "pin_or_totp", "totp_required", "pin_and_totp"],
+        default=None,
+        help="OAuth approval MFA policy (default: config tunnel.mfa_policy or 'pin_only')",
+    )
+    tunnel_subparsers = sub_tunnel.add_subparsers(
+        dest="tunnel_action",
+        metavar="<subcommand>",
+        help="Tunnel management subcommands",
+    )
+    sub_tunnel_mfa = tunnel_subparsers.add_parser(
+        "mfa",
+        help="Manage local TOTP MFA enrollment, status, recovery codes, and reset",
+    )
+    mfa_subparsers = sub_tunnel_mfa.add_subparsers(
+        dest="mfa_action",
+        metavar="<action>",
+        help="MFA management action",
+    )
+    mfa_enroll = mfa_subparsers.add_parser(
+        "enroll",
+        help="Enroll a new local TOTP authenticator credential",
+    )
+    mfa_enroll.add_argument(
+        "--account",
+        default="operator",
+        help="Account label shown in the authenticator app (default: operator)",
+    )
+    mfa_enroll.add_argument(
+        "--issuer",
+        default="MWS Tunnel",
+        help="Issuer label shown in the authenticator app (default: MWS Tunnel)",
+    )
+    mfa_enroll.set_defaults(func=cmd_tunnel_mfa_enroll)
+
+    mfa_status = mfa_subparsers.add_parser(
+        "status",
+        help="Show local TOTP MFA enrollment and cooldown status",
+    )
+    mfa_status.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Output status as JSON (never includes secrets or recovery codes)",
+    )
+    mfa_status.set_defaults(func=cmd_tunnel_mfa_status)
+
+    mfa_regen = mfa_subparsers.add_parser(
+        "regenerate-codes",
+        help="Verify a live TOTP code and generate a fresh set of recovery codes",
+    )
+    mfa_regen.set_defaults(func=cmd_tunnel_mfa_regenerate_codes)
+
+    mfa_reset = mfa_subparsers.add_parser(
+        "reset",
+        help="Remove local TOTP MFA state (requires interactive terminal confirmation)",
+    )
+    mfa_reset.add_argument(
+        "--reason",
+        choices=["operator_reset", "corrupt_state", "dpapi_unreadable"],
+        default="operator_reset",
+        help="Audit reason for local MFA reset (default: operator_reset)",
+    )
+    mfa_reset.set_defaults(func=cmd_tunnel_mfa_reset)
+
+    sub_tunnel_mfa.set_defaults(func=lambda _args: (sub_tunnel_mfa.print_help(), sys.exit(2)))
     sub_tunnel.set_defaults(func=cmd_tunnel)
 
     # 14. mcp (alias: foreign): interactive foreign MCP manager (similar to mws config)

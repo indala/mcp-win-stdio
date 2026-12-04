@@ -225,7 +225,11 @@ def create_ssh_client(
 ) -> paramiko.SSHClient:
     """Instantiate and connect a paramiko.SSHClient based on host info."""
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.load_system_host_keys()
+    known_hosts_path = SSH_USER_DIR / "known_hosts"
+    if known_hosts_path.is_file():
+        client.load_host_keys(str(known_hosts_path))
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
 
     hostname = host_info.get("hostname", "localhost")
     port = int(host_info.get("port", 22))

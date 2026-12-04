@@ -53,7 +53,7 @@ def test_discovery():
     assert servers["rag"]["tools_count"] == 11
     assert servers["excel-db"]["tools_count"] == 11
     assert servers["arch"]["tools_count"] == 5
-    assert servers["terminal"]["tools_count"] == 2
+    assert servers["terminal"]["tools_count"] == 6
     assert servers["server"]["tools_count"] == 18
     print("[PASS] Discovery test passed for all 11 child servers and the gateway.")
 
@@ -657,6 +657,98 @@ def test_package_discovery_and_clean_uninstallation(tmp_path, monkeypatch, capsy
     assert "Server package 'mcp-win-stdio-fake' is not installed" in err
     assert "mws install fake" in err
     print("[PASS] Package discovery and clean uninstallation tests passed.")
+
+
+def test_codeql_security_remediations(tmp_path, monkeypatch, capsys):
+    """Verify CodeQL security fixes: bearer redaction, fail-closed URL masking, and SSH RejectPolicy."""
+    import argparse
+    from unittest.mock import MagicMock, patch
+
+    import paramiko
+    from mcp_win_stdio.ssh import connection as ssh_conn
+
+    from mcp_win_stdio.cli import cmd_tunnel
+    from mcp_win_stdio.core.wizard import _mask_url_password, _run_ssh_test
+
+    # 1. Alert 6: _mask_url_password must mask URL-encoded passwords, query secrets, and fail closed
+    encoded_url = "postgresql://admin:p%40ss%3A123@db.example.com:5432/prod?token=tok_secret_999&sslmode=require"
+    masked_encoded = _mask_url_password(encoded_url)
+    assert "p%40ss" not in masked_encoded
+    assert "p@ss" not in masked_encoded
+    assert "tok_secret_999" not in masked_encoded
+    assert "******" in masked_encoded
+    assert "sslmode=require" in masked_encoded
+
+    assert _mask_url_password("http://[::1/bad-ipv6") == "<redacted-connection-url>"
+    assert _mask_url_password("") == "<redacted-connection-url>"
+
+    # 2. Alert 8: wizard._run_ssh_test must use RejectPolicy and load known_hosts
+    fake_client = MagicMock()
+    with patch("paramiko.SSHClient", return_value=fake_client):
+        _run_ssh_test("prod", {"hostname": "10.0.0.5", "port": 22, "user": "deploy"})
+    fake_client.load_system_host_keys.assert_called_once()
+    fake_client.set_missing_host_key_policy.assert_called_once()
+    policy_arg = fake_client.set_missing_host_key_policy.call_args[0][0]
+    assert isinstance(policy_arg, paramiko.RejectPolicy)
+
+    # 3. Alert 7: ssh.connection.create_ssh_client must use RejectPolicy and load known_hosts
+    fake_ssh_client = MagicMock()
+    with patch.object(ssh_conn.paramiko, "SSHClient", return_value=fake_ssh_client):
+        ssh_conn.create_ssh_client({"hostname": "10.0.0.6", "port": 22, "user": "ubuntu", "password": "pw"})
+    fake_ssh_client.load_system_host_keys.assert_called_once()
+    fake_ssh_client.set_missing_host_key_policy.assert_called_once()
+    conn_policy = fake_ssh_client.set_missing_host_key_policy.call_args[0][0]
+    assert isinstance(conn_policy, paramiko.RejectPolicy)
+
+    # 4. Alert 13: cmd_tunnel must never print raw bearer token to stdout
+    raw_token = "mws_raw_bearer_token_should_not_print_98765"
+    fake_mgr = MagicMock()
+    fake_mgr.auth_mode = "bearer"
+    fake_mgr.token = raw_token
+    fake_mgr.mode = "read_only"
+    fake_mgr.start_tunnel.return_value = "https://example.trycloudflare.com"
+    fake_mgr.get_client_config.return_value = {
+        "mcpServers": {
+            "mws": {
+                "url": "https://example.trycloudflare.com/mcp",
+                "headers": {"Authorization": f"Bearer {raw_token}"},
+            }
+        }
+    }
+    fake_mgr.wait.return_value = None
+
+    ns = argparse.Namespace(
+        provider="cloudflare",
+        mode="read_only",
+        auth="bearer",
+        port=8080,
+        token=raw_token,
+        host="127.0.0.1",
+        domain=None,
+        public_url=None,
+        ssl_certfile=None,
+        ssl_keyfile=None,
+        yes=True,
+        allow_sensitive_reads=False,
+        allow_servers=None,
+        disallow_servers=None,
+        allow_tools=None,
+        disallow_tools=None,
+        oauth_issuer=None,
+        no_oauth_issuer=False,
+        mfa_policy=None,
+    )
+    with patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=fake_mgr), \
+         patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"), \
+         patch("mcp_win_stdio.cli._save_tunnel_settings"), \
+         patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={"_resolved_sources": {}}), \
+         patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}):
+        cmd_tunnel(ns)
+
+    out = capsys.readouterr().out
+    assert raw_token not in out
+    assert "<configured (redacted)>" in out
+    assert "Bearer <YOUR_BEARER_TOKEN>" in out
 
 
 if __name__ == "__main__":
