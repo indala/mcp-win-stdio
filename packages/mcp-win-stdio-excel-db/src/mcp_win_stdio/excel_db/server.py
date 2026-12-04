@@ -121,7 +121,7 @@ def db_to_excel_stream(
     Args:
         sql_query: SQL SELECT query to execute on the database.
         target_excel_path: Path to the target .xlsx file.
-        connection_name_or_url: Database connection name or connection URL (uses default if omitted).
+        connection_name_or_url: Optional database connection alias or URL. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
         sheet_name: Worksheet name to write to.
         if_sheet_exists: 'replace', 'overlay', or 'new'.
         table_style: Excel table style (e.g. 'TableStyleMedium9' or None).
@@ -155,7 +155,7 @@ def excel_to_db_upsert(
     Args:
         excel_path: Path to the source Excel file.
         target_table: Destination database table name.
-        connection_name_or_url: Target database connection name or URL.
+        connection_name_or_url: Optional database connection alias or URL. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
         sheet_name: Sheet name or index (default: 0).
         if_table_exists: 'append', 'replace', or 'fail'.
         chunk_size: Batch size for chunked database insertion.
@@ -341,7 +341,7 @@ def generate_master_migration_plan(
         target_table: Destination DB table (e.g. 'props_management.materials').
         key_columns: Primary/unique key columns (e.g. ['material_number']).
         column_mapping_json: Dict or JSON mapping Excel headers to DB columns.
-        connection_name_or_url: Optional DB connection alias (e.g. 'showreel_dev') to validate live schema and resolve FKs.
+        connection_name_or_url: Optional DB connection alias (e.g. 'showreel_dev') to validate live schema and resolve FKs. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
         sheet_name: Sheet name or index (default 0).
         output_sql_path: Optional path to save the generated .sql migration script.
         on_conflict_action: 'update' (UPSERT) or 'nothing'.
@@ -511,7 +511,7 @@ def db_to_excel_template(
         sql_query: SQL query to execute.
         template_excel_path: Path to existing template .xlsx.
         output_excel_path: Destination path for populated .xlsx.
-        connection_name_or_url: Database connection name or URL.
+        connection_name_or_url: Optional database connection alias or URL. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
         sheet_name: Sheet name to write into.
         start_cell: Top-left anchor cell (e.g. 'A2', 'B5').
     """

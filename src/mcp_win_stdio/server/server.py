@@ -427,26 +427,29 @@ def manage_context(
     ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """
-    Manage scoped session context stacks (server, db_connection, ssh_host, workspace, workbook).
-    Context values are automatically injected into subsequent tool calls, eliminating argument repetition.
-    Independent stacks ensure changing a database connection never alters an SSH host or workspace.
+    Manage scoped session context stacks for this MWS gateway session.
+    Context values are automatically injected into eligible target servers when parameters are omitted,
+    eliminating argument repetition. Independent stacks ensure changing one context never alters another.
     Session identity is securely derived from the transport connection to prevent cross-agent interference.
 
     Actions:
-      - 'get':           Get active context value for a type, or snapshot of all if type is omitted.
-      - 'set':           Set or replace active value for a context type.
-      - 'push':          Push a new temporary value onto stack (preserves previous value for later pop).
-      - 'pop':           Pop active value from stack, restoring previous context.
-      - 'clear':         Clear a specific context stack or all stacks.
-      - 'session_info':  Inspect the calling client's own active session and idle duration.
+      - 'set':           Push or update the context value for context_type (requires context_type & value).
+      - 'get':           Retrieve the active value for context_type (or all active contexts if omitted).
+      - 'push':          Push a new context onto the stack (allowing temporary nested switching).
+      - 'pop':           Pop the top context from the stack and restore the previous value.
+      - 'clear':         Clear context stack for context_type (or all stacks if omitted).
+      - 'snapshot':      Return full stack state including active values and stack depths.
+      - 'session_info':  Return active session metadata (session_id, idle_seconds, is_active).
       - 'list_sessions': Alias for 'session_info' (intentionally scoped to the caller's session to prevent cross-client session enumeration).
 
-    Supported Types:
-      - 'server':        Active MCP server namespace (e.g. 'db', 'excel', 'ssh', 'git', 'arch').
-      - 'db_connection': Active database connection alias (e.g. 'postgres_prod', 'ijitest').
-      - 'ssh_host':      Active remote SSH host alias (e.g. 'hostinger-prod', 'staging').
-      - 'workspace':     Active project/workspace directory.
-      - 'workbook':      Active Excel workbook file.
+    Supported Types & Injection Scope:
+      - 'server':        Active MCP server namespace for call_tool routing (e.g. 'db', 'excel', 'ssh', 'git', 'arch').
+      - 'tool':          Active tool name for stacked call_tool fallback (e.g. 'read_query').
+      - 'db_connection': Active database connection alias (injected into 'db' and 'excel-db').
+      - 'ssh_host':      Active remote SSH host alias (injected into 'ssh').
+      - 'workspace':     Active project/workspace directory (injected only into tools with workspace/directory params, and as terminal fallback).
+      - 'workbook':      Active Excel workbook file (injected into 'excel' and 'excel-db').
+      - 'terminal':      Active terminal execution configuration (shell type, workspace, optional env overrides; injected into 'terminal').
     """
     act = action.lower().strip()
     sid = _resolve_session_id(ctx)

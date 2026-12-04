@@ -1211,7 +1211,7 @@ def test_connection(connection: Optional[str] = None, server: Optional[str] = No
     Test live connectivity and latency to a configured database connection or server.
 
     Args:
-        connection: Optional database connection alias or URL to test. Defaults to active connection.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server alias.
         timeout: Socket connection timeout in seconds (default: 3).
     """
@@ -1342,9 +1342,11 @@ def use_database(
     name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Switch active database connection. Supports connection aliases (e.g. 'showreel', 'production'),
-    database names, or sibling databases on the active/specified server.
-    Sticky connection state is guaranteed for all subsequent tool calls when connection/server is omitted.
+    Switch the active database connection (persisted in memory and configuration across calls
+    until changed, or overridden per session via manage_context(type='db_connection')).
+    Supports connection aliases (e.g. 'showreel', 'production'), database names, or sibling
+    databases on the active/specified server. Subsequent database tools inherit this connection
+    automatically when connection/server is omitted.
 
     Args:
         database: Database name to connect to, or registered connection/server alias.
@@ -1783,7 +1785,7 @@ def get_table_ddl(
         table: Alias for tableName.
         table_name: Alias for tableName.
         schema: Optional schema name (defaults to 'public' or auto-resolves in PostgreSQL).
-        connection: Optional connection or server name (defaults to active connection).
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     target_table = tableName or table or table_name
@@ -1958,7 +1960,7 @@ def schema_overview(
 
     Args:
         schema: Target schema name or 'all' (PostgreSQL). Default 'public'.
-        connection: Optional connection or server name to query.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
         max_tables: Maximum number of tables to detail (default 60, max 150).
     """
@@ -2055,7 +2057,7 @@ def compact_schema_overview(
 
     Args:
         schema: Target schema name or 'all' (PostgreSQL, default: 'public').
-        connection: Optional target database connection or server alias.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
         max_tables: Maximum number of tables to include (default: 80, max 150).
     """
@@ -2218,7 +2220,7 @@ def get_table_sample(
         limit: Number of sample rows to retrieve (default 5, max 100).
         schema: Optional schema name (PostgreSQL).
         mask_sensitive: Whether to redact sensitive columns like passwords, secrets, and tokens (default True).
-        connection: Optional target database connection or server alias.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     target_table = tableName or table or table_name
@@ -2532,7 +2534,7 @@ def read_query(
         params: Optional query parameters.
         limit: Max rows to return (default 50, max 200).
         max_cell_chars: Max characters per cell (default 2000, increase up to 50000 for large string_agg/JSON values).
-        connection: Optional target database connection or server alias.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     valid, val_err = _validate_readonly_sql(sql)
@@ -2709,7 +2711,7 @@ def execute_query(
         lockTimeoutMs: CamelCase alias for lock_timeout_ms.
         statement_timeout_ms: Statement execution timeout in milliseconds (PostgreSQL only; default 30000ms for PostgreSQL DDL).
         statementTimeoutMs: CamelCase alias for statement_timeout_ms.
-        connection: Connection name to target (defaults to active connection).
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     effective_dry_run = dry_run or (dryRun is True)
@@ -3299,7 +3301,7 @@ def execute_sql_file(
         lockTimeoutMs: CamelCase alias for lock_timeout_ms.
         statement_timeout_ms: Statement execution timeout in milliseconds (PostgreSQL only).
         statementTimeoutMs: CamelCase alias for statement_timeout_ms.
-        connection: Target database connection alias.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Alias for connection.
         encoding: File text encoding (default 'utf-8').
     """
@@ -3669,7 +3671,7 @@ def undo_query(
     Args:
         audit_id: Optional specific audit ID (e.g. 'aud_20261103_093120_1a2b'). If omitted, finds the latest undoable write for the connection.
         auditId: CamelCase alias for audit_id.
-        connection: Optional connection name (defaults to active connection).
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server alias.
         dry_run: If True, simulates and previews the restoration without committing (default False).
         dryRun: CamelCase alias for dry_run.
@@ -4712,7 +4714,7 @@ def analyze_table_indexes(
         table: Alias for tableName.
         table_name: Alias for tableName.
         schema: Target schema (Postgres). If None, auto-resolved.
-        connection: Connection name to query.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     target_table = tableName or table or table_name
@@ -5028,7 +5030,7 @@ def audit_database_health(
     Args:
         schema:     Schema to audit. Default None (or '*'/'all') audits all non-system schemas.
         detail:     If True, returns full list of all unused indexes. Default False caps at top 15 by size.
-        connection: Named connection or server alias to use; defaults to active connection.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server:     Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
@@ -5326,7 +5328,7 @@ def generate_erd(
         schema: Target schema (PostgreSQL) or database (MySQL). If None, uses active/public schema.
         tables: Optional list of table names to filter ERD scope (e.g. ['materials', 'props_inventory']).
         include_columns: If True, includes column definitions with PK/FK annotations inside table blocks.
-        connection: Optional connection name or URL (defaults to active connection).
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
@@ -5656,7 +5658,7 @@ def list_slow_queries(
     Args:
         limit: Maximum number of slow queries to return (default: 20).
         min_duration_ms: Minimum execution time threshold in milliseconds (default: 100.0).
-        connection: Optional connection name or URL.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
@@ -5806,7 +5808,7 @@ def get_locks(connection: Optional[str] = None, server: Optional[str] = None) ->
     Reveals hanging transactions, blocking PIDs, locked tables, and lock wait times.
 
     Args:
-        connection: Optional connection name or URL.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
@@ -5934,7 +5936,7 @@ def export_table(
         format: Export format: 'csv', 'json', or 'tsv' (default: 'csv').
         is_query: Set to True if table_or_query is a custom SQL SELECT statement.
         schema: Optional schema name if exporting a table in PostgreSQL.
-        connection: Optional connection name or URL.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
@@ -6072,7 +6074,7 @@ def import_csv(
         on_conflict: 'error' (fail on unique constraint violation) or 'ignore' (skip conflicting rows).
         batch_size: Batch size for chunked INSERT execution (default: 1000).
         dry_run: If True, executes the entire insert inside a transaction and rolls back (validates syntax & constraints).
-        connection: Optional connection name or URL.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None

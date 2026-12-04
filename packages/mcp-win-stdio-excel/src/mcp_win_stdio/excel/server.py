@@ -368,6 +368,9 @@ def get_workbook_info(file_path: str) -> Dict[str, Any]:
     """
     Get metadata for an Excel workbook without loading entire sheets into RAM.
     Returns sheet names, dimensions, column headers, and file size.
+
+    Args:
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -519,7 +522,7 @@ def query_rows(
     For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sheet_name: Sheet name or index.
         query: Pandas query filter expression (e.g. "Age > 30 and Status == 'Active'").
         columns: Specific column names to load.
@@ -597,7 +600,7 @@ def read_range(
     Capped to prevent context window bloat.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sheet_name: Sheet name or index.
         start_row: First row to read (1-indexed).
         end_row: Last row to read (1-indexed).
@@ -682,7 +685,7 @@ def get_column_values(
     Ideal for extracting ID lists, SAP codes, SKUs, or status values without dumping full rows into chat.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         column: Column name to extract.
         sheet_name: Sheet name or index.
         header_row: Row containing headers (0-indexed, default 0).
@@ -747,7 +750,7 @@ def compare_column_values(
     Returns match statistics, count of missing items in candidate list, and count of new items.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         column: Column name to compare.
         candidate_values: List of values to check against (e.g. IDs from database query).
         sheet_name: Sheet name or index.
@@ -2116,7 +2119,7 @@ def export_to_csv(
     Avoids consuming any LLM context window tokens while handling massive datasets (10,000+ rows).
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         output_csv_path: Destination path for the CSV.
         sheet_name: Sheet name or index.
         header_row: Row containing column headers (0-indexed, default 0).
@@ -2159,7 +2162,7 @@ def export_to_json(
     Allows LLMs and scripts to process structured JSON locally without bloating chat context window.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         output_json_path: Destination path for the exported .json file.
         sheet_name: Sheet name or index (default first sheet).
         header_row: Row containing column headers (0-indexed, default 0).
@@ -2211,7 +2214,7 @@ def profile_sheet(
     Automatically handles duplicate columns, missing headers, and detects the header row.
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sheet_name: Sheet name or index (default first sheet).
         header_row: Row containing column headers (0-indexed, default auto-detected).
     """
@@ -2292,7 +2295,7 @@ def query_excel_sql(
     The Excel table is exposed as 'sheet' (and 'data'). Column names are sanitized to valid SQL identifiers (spaces -> underscores).
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sql_query: SQL query to execute (e.g. "SELECT prefix, COUNT(*), MAX(code) FROM sheet GROUP BY prefix").
         sheet_name: Sheet name or index (default first sheet).
         header_row: Row containing headers (0-indexed, default 0).
@@ -3184,7 +3187,7 @@ def audit_formulas(
     Audit an Excel workbook for broken formulas, cell error values, and reference faults (#REF!, #VALUE!, #N/A, #DIV/0!, #NAME?, #NUM!, #NULL!).
 
     Args:
-        file_path: Path to the Excel file.
+        file_path: Path to the Excel file (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sheet_name: Optional sheet name to inspect. If omitted, checks all sheets.
         max_errors: Maximum error instances to return (default 50, max 200).
     """
@@ -3392,7 +3395,7 @@ def create_table(
     Convert a rectangular cell range (e.g. 'A1:F50') into a native styled Excel Table (ListObject) with auto-filters.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         range_address: Rectangular range address (e.g. 'A1:H25').
         table_name: Unique table identifier (e.g. 'tbl_MaterialsSummary'). Letters, numbers, and underscores only.
         sheet_name: Target sheet name (defaults to active sheet).
@@ -3466,7 +3469,7 @@ def list_tables(file_path: str, sheet_name: Optional[str] = None) -> Dict[str, A
     List all native Excel Tables (ListObjects) in a workbook, including their sheet locations, range bounds, and column names.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         sheet_name: Optional filter for a specific sheet name.
     """
     if not os.path.exists(file_path):
@@ -3526,7 +3529,7 @@ def insert_column(
     Optionally populates a header, row values, or formulas (e.g. '=B{row}*C{row}').
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         col_index: 1-indexed column position (e.g. 2 for Column B).
         col_idx: Alias for col_index.
         sheet_name: Sheet name or index.
@@ -3587,7 +3590,7 @@ def delete_column(
     Subsequent columns shift left automatically.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         col_identifier: 1-indexed column index (e.g. 3), column letter (e.g. 'C'), or header name (e.g. 'Unit Cost').
         sheet_name: Sheet name or index.
         output_path: Optional destination path.
@@ -3652,7 +3655,7 @@ def insert_rows(
     Subsequent rows are shifted down automatically.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         row_index: 1-indexed row position where rows will be inserted.
         row_idx: Alias for row_index.
         amount: Number of rows to insert (default 1).
@@ -3711,7 +3714,7 @@ def delete_rows(
     Subsequent rows shift up automatically.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         row_index: 1-indexed row number to delete.
         row_idx: Alias for row_index.
         amount: Number of consecutive rows to delete (default 1).
@@ -3760,7 +3763,7 @@ def merge_cells(
     Merge a rectangular cell range (e.g. 'A1:D1') with optional text and center/middle alignment.
 
     Args:
-        file_path: Path to Excel workbook.
+        file_path: Path to Excel workbook (in MWS gateway calls, can be omitted if manage_context(type='workbook') is set).
         range_address: Rectangular range string (e.g. 'B2:E2').
         sheet_name: Sheet name or index.
         value: Optional value to assign to the top-left merged anchor cell.

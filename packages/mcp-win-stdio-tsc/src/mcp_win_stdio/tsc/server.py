@@ -845,9 +845,8 @@ def list_projects() -> Dict[str, Any]:
 @mcp.tool()
 def use_project(project: str) -> Dict[str, Any]:
     """
-    Switch the active default TypeScript project context. All subsequent diagnostic queries
-    (get_tsc_errors, get_file_errors, get_error_summary) will target this project automatically
-    when project is not specified.
+    Switch the active default TypeScript project (persisted in memory and tsc_projects.json across
+    calls until changed) and ensure it is watched.
 
     Args:
         project: Project alias name (e.g. 'frontend', 'web') or filesystem directory path to switch to.
@@ -1095,7 +1094,7 @@ def get_tsc_errors(
     and automatic synchronization if an initial compilation pass is in progress.
 
     Args:
-        project_path: Optional filter by project directory substring.
+        project_path: Optional project directory substring filter. Omit to include all watched projects (active_project is reported in the response); passing a value filters this call only without changing active_project.
         tsconfig_path: Optional filter by specific tsconfig.json file path.
         error_code: Optional filter by TS error code (e.g. 'TS2304', 'TS2322', 'TS2339').
         limit: Maximum number of detailed error objects to return per batch (default 30, max 100).
@@ -1383,7 +1382,7 @@ def get_error_category_breakdown(
     (Missing Imports, Type Mismatches, Property Errors, Nullability, Syntax) to plan refactors.
 
     Args:
-        project: Optional project alias or path to filter errors by. Defaults to active project or all.
+        project: Optional project alias or path to filter errors by. Omit to include all watched projects (active_project is reported in the response); passing a value filters this call only without changing active_project.
     """
     active_alias = get_active_project_name()
     target_path = None
@@ -1476,7 +1475,7 @@ def get_file_errors(
 
     Args:
         file_path: Relative or absolute path to the TypeScript/JavaScript file.
-        project: Optional project alias or path filter. Defaults to active project context if set.
+        project: Optional project alias or path to filter errors by. Omit to include all watched projects (active_project is reported in the response); passing a value filters this call only without changing active_project.
         limit: Max errors to return in this batch (default 30, max 100).
         offset: Starting offset for pagination (default 0).
         max_message_chars: Maximum character length for individual error messages (default 300).
@@ -1569,7 +1568,7 @@ def get_error_summary(
     Synchronizes with background compiler passes to avoid returning inaccurate 0-error states while compiling.
 
     Args:
-        project: Optional project alias or path to filter summary. Defaults to all or active project.
+        project: Optional project alias or path to filter summary. Omit to include all watched projects (active_project is reported in the response); passing a value filters this call only without changing active_project.
         wait_if_compiling: If True, waits up to wait_timeout seconds if projects are currently compiling their initial pass (default True).
         wait_timeout: Maximum seconds to wait if a project is actively compiling (default 15.0).
     """

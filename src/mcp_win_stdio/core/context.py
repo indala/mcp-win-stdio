@@ -105,6 +105,11 @@ class SessionContext:
                 }
             return result
 
+    @staticmethod
+    def _is_missing_arg(args: Dict[str, Any], *keys: str) -> bool:
+        """Return True if none of keys are present with a non-None value."""
+        return all(k not in args or args[k] is None for k in keys)
+
     def resolve_arguments(
         self,
         server: Optional[str],
@@ -117,23 +122,24 @@ class SessionContext:
             args = dict(arguments or {})
             injected: Dict[str, Any] = {}
 
-            # 1. Database connection injection
-            if "connection" not in args and "conn" not in args:
-                is_db_tool = (server in ("db", "excel-db")) or (
-                    expected_params and any(p in ("connection", "conn") for p in expected_params)
-                )
-                if is_db_tool:
+            # 1. Database connection injection (scoped to db and excel-db)
+            if self._is_missing_arg(args, "connection", "conn"):
+                if server in ("db", "excel-db") and (
+                    not expected_params or any(p in ("connection", "conn") for p in expected_params)
+                ):
                     active_db = self.get("db_connection")
                     if active_db:
-                        args["connection"] = active_db
-                        injected["connection"] = active_db
+                        target_param = (
+                            "conn"
+                            if (expected_params and "conn" in expected_params and "connection" not in expected_params)
+                            else "connection"
+                        )
+                        args[target_param] = active_db
+                        injected[target_param] = active_db
 
-            # 2. SSH host injection
-            if "host" not in args and "ssh_host" not in args:
-                is_ssh_tool = (server == "ssh") or (
-                    expected_params and any(p in ("host", "ssh_host") for p in expected_params)
-                )
-                if is_ssh_tool:
+            # 2. SSH host injection (scoped strictly to ssh)
+            if self._is_missing_arg(args, "host"):
+                if server == "ssh" and (not expected_params or "host" in expected_params):
                     active_host = self.get("ssh_host")
                     if active_host:
                         args["host"] = active_host
@@ -143,17 +149,17 @@ class SessionContext:
             if server == "terminal" or tool_name in ("terminal_run", "terminal_configure"):
                 term_cfg = self.get("terminal")
                 is_clear = bool(args.get("clear")) if tool_name == "terminal_configure" else False
-                if not is_clear:
+                if not is_clear and tool_name in ("terminal_run", "terminal_configure"):
                     if isinstance(term_cfg, dict):
-                        if "type" not in args and term_cfg.get("type"):
+                        if self._is_missing_arg(args, "type") and term_cfg.get("type"):
                             args["type"] = term_cfg["type"]
                             injected["type"] = term_cfg["type"]
-                        if "workspace" not in args and term_cfg.get("workspace"):
+                        if self._is_missing_arg(args, "workspace") and term_cfg.get("workspace"):
                             args["workspace"] = term_cfg["workspace"]
                             injected["workspace"] = term_cfg["workspace"]
                         term_env = term_cfg.get("env")
                         if isinstance(term_env, dict) and term_env:
-                            if "env" not in args or args["env"] is None:
+                            if self._is_missing_arg(args, "env"):
                                 args["env"] = dict(term_env)
                                 injected["env_keys"] = sorted(term_env.keys())
                             elif tool_name == "terminal_run" and isinstance(args["env"], dict):
@@ -161,37 +167,41 @@ class SessionContext:
                                 merged_env.update(args["env"])
                                 args["env"] = merged_env
                                 injected["env_keys"] = sorted(merged_env.keys())
-                    if tool_name == "terminal_run" and "workspace" not in args:
+                    if tool_name == "terminal_run" and self._is_missing_arg(args, "workspace"):
                         active_ws = self.get("workspace")
                         if active_ws:
                             args["workspace"] = active_ws
                             injected["workspace"] = active_ws
 
-            # 4. Workspace injection
-            if not any(k in args for k in ("workspace", "workspace_root", "directory", "project_root")):
-                if expected_params and any(p in ("workspace", "workspace_root", "directory", "project_root") for p in expected_params):
+            # 4. Workspace injection (only for tools that expose a workspace-like parameter)
+            if self._is_missing_arg(args, "workspace", "workspace_root", "directory", "project_root"):
+                if expected_params and any(
+                    p in ("workspace", "workspace_root", "directory", "project_root") for p in expected_params
+                ):
                     active_ws = self.get("workspace")
                     if active_ws:
                         target_param = next(
-                            (p for p in expected_params if p in ("workspace", "workspace_root", "directory", "project_root")),
-                            "workspace",
+                            p for p in ("workspace", "workspace_root", "directory", "project_root")
+                            if p in expected_params
                         )
                         args[target_param] = active_ws
                         injected[target_param] = active_ws
 
-            # 4. Excel workbook injection
-            if not any(k in args for k in ("workbook", "workbook_path", "file_path")):
-                if server in ("excel", "excel-db") or (
-                    expected_params and any(p in ("workbook", "workbook_path", "file_path") for p in expected_params)
+            # 5. Excel workbook injection (scoped to excel and excel-db)
+            if self._is_missing_arg(args, "workbook", "workbook_path", "file_path"):
+                if server in ("excel", "excel-db") and (
+                    not expected_params or any(p in ("workbook", "workbook_path", "file_path") for p in expected_params)
                 ):
                     active_wb = self.get("workbook")
                     if active_wb:
-                        target_param = "file_path"
+                        target_param = "workbook"
                         if expected_params:
-                            for candidate in ("file_path", "workbook_path", "workbook"):
-                                if candidate in expected_params:
-                                    target_param = candidate
+                            for cand in ("file_path", "workbook_path", "workbook"):
+                                if cand in expected_params:
+                                    target_param = cand
                                     break
+                        elif server == "excel":
+                            target_param = "file_path"
                         args[target_param] = active_wb
                         injected[target_param] = active_wb
 

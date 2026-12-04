@@ -218,8 +218,9 @@ def list_hosts() -> Dict[str, Any]:
 @mcp.tool()
 def use_host(host: str) -> Dict[str, Any]:
     """
-    Switch the active default SSH host context. All subsequent SSH, SFTP, and diagnostic tool calls
-    will target this host automatically when host is not specified.
+    Switch the active default SSH host context (persisted in memory and ssh_hosts.json across
+    calls until changed, or overridden per session via manage_context(type='ssh_host')).
+    All subsequent SSH, SFTP, and diagnostic tool calls inherit this host when 'host' is omitted.
 
     Args:
         host: Host alias, hostname, or user@hostname:port to switch to.
@@ -345,7 +346,7 @@ def test_host(host: Optional[str] = None) -> Dict[str, Any]:
     Test SSH connectivity, authentication, latency, and retrieve remote OS info.
 
     Args:
-        host: Host alias, hostname, or user@hostname:port (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -417,7 +418,7 @@ def ssh_exec(
     Args:
         command: The shell command line string to run (or alias 'cmd').
         cmd: Alias for command.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
         cwd: Remote working directory to cd into before executing.
         timeout: Execution timeout in seconds (default: 60).
         env: Optional environment variables dictionary to export.
@@ -448,7 +449,7 @@ def ssh_exec_sudo(
     Args:
         command: Command to execute with sudo (e.g. 'systemctl restart nginx', 'apt update').
         sudo_password: Password for sudo prompt (if omitted, uses host password or passwordless sudo).
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
         timeout: Execution timeout in seconds (default: 60).
     """
     try:
@@ -511,7 +512,7 @@ def ssh_exec_script(
         content: Alias for script_content.
         interpreter: Interpreter to run script with ('bash', 'sh', 'python3', 'node', 'pwsh') (or alias 'shell').
         shell: Alias for interpreter.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
         timeout: Execution timeout in seconds (default: 120).
     """
     actual_script = script_content or script or content
@@ -567,7 +568,7 @@ def ssh_exec_background(
     Args:
         command: Long-running command (e.g. 'npm run start', 'python train.py', 'backup.sh').
         job_name: Optional label for the job.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
         log_file: Path to redirect output logs (defaults to /tmp/mcp_bg_<job_name>.log).
     """
     try:
@@ -607,7 +608,7 @@ def ssh_check_job(job_id_or_pid: Union[int, str], host: Optional[str] = None) ->
 
     Args:
         job_id_or_pid: The PID or job name to check.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -645,7 +646,7 @@ def ssh_kill_job(pid: int, signal: str = "SIGTERM", host: Optional[str] = None) 
     Args:
         pid: Remote process ID.
         signal: Signal name ('SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGINT').
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -683,7 +684,7 @@ def ssh_pty_start(
 
     Args:
         session_name: Unique identifier for this terminal session (e.g. 'wizard', 'python-repl').
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
         term: Terminal type emulation (default: 'xterm-256color').
     """
     try:
@@ -760,7 +761,7 @@ def ssh_system_overview(host: Optional[str] = None) -> Dict[str, Any]:
     load averages, uptime, and disk usage (df -h).
 
     Args:
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -829,7 +830,7 @@ def ssh_list_packages(
         filter: Optional keyword or pattern filter on package name or description.
         limit: Maximum number of packages to return in this batch (default 50, max 200).
         offset: Starting offset for pagination (default 0).
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -984,7 +985,7 @@ def ssh_list_services(
         filter: Optional keyword or pattern filter.
         limit: Max services to return per batch (default 50, max 150).
         offset: Starting offset for pagination (default 0).
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -1050,7 +1051,7 @@ def ssh_service_action(
         service_name: Name of the service unit (e.g. 'nginx', 'postgresql', 'my-container').
         action: Lifecycle action to take.
         service_type: Service framework ('systemd', 'docker', 'pm2').
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -1096,7 +1097,7 @@ def ssh_tail_logs(
         target: Log file path (e.g. '/var/log/syslog') or systemd service unit name if is_journal=True.
         lines: Number of trailing lines to return (default: 50, max: 200).
         is_journal: If True, uses 'journalctl -u <target> -n <lines> --no-pager'.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -1139,7 +1140,7 @@ def ssh_list_processes(
         sort_by: Sort metric ('cpu' or 'mem').
         limit: Max number of processes to return (default: 30, max: 100).
         offset: Starting offset for pagination (default 0).
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         host_info = resolve_host_info(host)
@@ -1211,7 +1212,7 @@ def sftp_list_dir(
         limit: Max items to return per batch (default 100, max 250).
         offset: Starting offset for pagination (default 0).
         filter: Optional filename substring filter.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return list_remote_directory(remote_path=remote_path, limit=limit, offset=offset, filter=filter, host=host)
@@ -1233,7 +1234,7 @@ def sftp_read_file(
         remote_path: Remote file path.
         max_chars: Maximum characters to return (default: 15,000).
         offset_lines: Starting line offset (0-indexed).
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return read_remote_text_file(
@@ -1260,7 +1261,7 @@ def sftp_write_file(
         remote_path: Remote destination path.
         content: Text content to write.
         mode: 'write' (overwrite) or 'append'.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return write_remote_text_file(
@@ -1283,7 +1284,7 @@ def sftp_stat(
 
     Args:
         remote_path: Remote file or directory path.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return stat_remote_path(remote_path=remote_path, host=host)
@@ -1303,7 +1304,7 @@ def sftp_upload(
     Args:
         local_path: Local path on machine (file or folder).
         remote_path: Remote destination path.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return upload_path(local_path=local_path, remote_path=remote_path, host=host)
@@ -1323,7 +1324,7 @@ def sftp_download(
     Args:
         remote_path: Remote source path.
         local_path: Local destination path.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return download_path(remote_path=remote_path, local_path=local_path, host=host)
@@ -1343,7 +1344,7 @@ def sftp_remove(
     Args:
         remote_path: Remote path to remove.
         recursive: If True, recursively deletes non-empty directories.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return remove_remote_path(remote_path=remote_path, recursive=recursive, host=host)
@@ -1373,7 +1374,7 @@ def ssh_tunnel_open(
         remote_port: Remote target port on the server (e.g. 5432, 3306, 80).
         remote_host: Remote host to bind to from SSH server perspective (default: 'localhost').
         tunnel_name: Optional custom name for the tunnel.
-        host: Target SSH host (defaults to active host).
+        host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
         return open_local_tunnel(

@@ -316,3 +316,304 @@ def test_transport_session_release_recovers_full_capacity():
     assert len(reg._sessions) == 100
 
 
+def test_explicit_null_inherits_while_empty_values_are_preserved():
+    """Explicit None/null inherits session context, whereas empty string or {} does not."""
+    ctx = SessionContext()
+    ctx.set("db_connection", "pg_main")
+    ctx.set("ssh_host", "prod_box")
+    ctx.set("workspace", "/repo/app")
+    ctx.set("workbook", "/data/report.xlsx")
+    ctx.set("terminal", {"type": "pwsh", "workspace": "/repo/app", "env": {"FOO": "bar"}})
+
+    db_args, _ = ctx.resolve_arguments("db", "read_query", {"connection": None}, ["connection"])
+    assert db_args["connection"] == "pg_main"
+
+    ssh_args, _ = ctx.resolve_arguments("ssh", "ssh_exec", {"host": None}, ["host"])
+    assert ssh_args["host"] == "prod_box"
+
+    ws_args, _ = ctx.resolve_arguments("explorer", "scan", {"workspace_root": None}, ["workspace_root"])
+    assert ws_args["workspace_root"] == "/repo/app"
+
+    wb_args, _ = ctx.resolve_arguments("excel", "get_workbook_info", {"file_path": None}, ["file_path"])
+    assert wb_args["file_path"] == "/data/report.xlsx"
+
+    run_args, _ = ctx.resolve_arguments(
+        "terminal",
+        "terminal_run",
+        {"command": "echo", "type": None, "workspace": None, "env": None},
+    )
+    assert run_args["type"] == "pwsh"
+    assert run_args["workspace"] == "/repo/app"
+    assert run_args["env"] == {"FOO": "bar"}
+
+    # Empty string must NOT be silently replaced with session defaults
+    empty_type_args, _ = ctx.resolve_arguments("terminal", "terminal_run", {"command": "echo", "type": ""})
+    assert empty_type_args["type"] == ""
+
+    empty_conn_args, _ = ctx.resolve_arguments("db", "read_query", {"connection": ""}, ["connection"])
+    assert empty_conn_args["connection"] == ""
+
+    # Empty dict env on terminal_configure clears rather than inheriting
+    clear_env_args, _ = ctx.resolve_arguments("terminal", "terminal_configure", {"env": {}})
+    assert clear_env_args["env"] == {}
+
+
+def test_cross_server_context_injection_scoping():
+    """Workbook, ssh_host, and db_connection must not leak into unrelated servers with generic param names."""
+    ctx = SessionContext()
+    ctx.set("db_connection", "pg_main")
+    ctx.set("ssh_host", "prod_box")
+    ctx.set("workbook", "/data/report.xlsx")
+
+    # Word and Explorer use 'file_path' - must NOT receive Excel workbook
+    word_args, word_inj = ctx.resolve_arguments("word", "get_document_layout", {}, ["file_path"])
+    assert "file_path" not in word_args
+    assert word_inj == {}
+
+    exp_args, exp_inj = ctx.resolve_arguments("explorer", "read_file", {}, ["file_path"])
+    assert "file_path" not in exp_args
+    assert exp_inj == {}
+
+    # DB add_connection uses 'host' - must NOT receive ssh_host
+    db_add_args, db_add_inj = ctx.resolve_arguments("db", "add_connection", {}, ["name", "host", "port"])
+    assert "host" not in db_add_args
+    assert db_add_inj == {}
+
+    # Non-DB server with 'connection' param must NOT receive db_connection
+    other_args, other_inj = ctx.resolve_arguments("git", "some_tool", {}, ["connection"])
+    assert "connection" not in other_args
+    assert other_inj == {}
+
+    # Eligible servers DO receive their scoped contexts
+    excel_db_args, excel_db_inj = ctx.resolve_arguments(
+        "excel-db", "import_sheet", {}, ["file_path", "connection"]
+    )
+    assert excel_db_args["file_path"] == "/data/report.xlsx"
+    assert excel_db_args["connection"] == "pg_main"
+    assert excel_db_inj == {"file_path": "/data/report.xlsx", "connection": "pg_main"}
+
+
+
+def test_context_injection_server_scoping_prevents_cross_server_leakage():
+    """Verify workbook, ssh_host, and db_connection only inject into eligible servers."""
+    ctx = SessionContext()
+    ctx.set("workbook", "C:/reports/sales.xlsx")
+    ctx.set("ssh_host", "prod-ssh")
+    ctx.set("db_connection", "prod-pg")
+
+    # workbook must NOT inject into word or explorer even though both use file_path
+    word_args, word_inj = ctx.resolve_arguments(
+        server="word",
+        tool_name="get_document_layout",
+        arguments={},
+        expected_params=["file_path"],
+    )
+    assert "file_path" not in word_args
+    assert word_inj == {}
+
+    explorer_args, explorer_inj = ctx.resolve_arguments(
+        server="explorer",
+        tool_name="read_file",
+        arguments={},
+        expected_params=["file_path"],
+    )
+    assert "file_path" not in explorer_args
+    assert explorer_inj == {}
+
+    # workbook DOES inject into excel and excel-db
+    excel_args, excel_inj = ctx.resolve_arguments(
+        server="excel",
+        tool_name="get_workbook_info",
+        arguments={},
+        expected_params=["file_path"],
+    )
+    assert excel_args["file_path"] == "C:/reports/sales.xlsx"
+    assert excel_inj == {"file_path": "C:/reports/sales.xlsx"}
+
+    # ssh_host must NOT inject into db tools that accept a 'host' parameter
+    db_add_args, db_add_inj = ctx.resolve_arguments(
+        server="db",
+        tool_name="add_connection",
+        arguments={"name": "local"},
+        expected_params=["name", "host", "port"],
+    )
+    assert "host" not in db_add_args
+    assert db_add_inj == {}
+
+    # db_connection must NOT inject into unrelated servers with a 'connection' param
+    other_args, other_inj = ctx.resolve_arguments(
+        server="git",
+        tool_name="custom_tool",
+        arguments={},
+        expected_params=["connection"],
+    )
+    assert "connection" not in other_args
+    assert other_inj == {}
+
+
+def test_explicit_null_inherits_while_empty_string_is_preserved():
+    """Explicit None triggers context inheritance; empty string is preserved without fallback."""
+    ctx = SessionContext()
+    ctx.set("db_connection", "pg_main")
+    ctx.set("ssh_host", "host_main")
+    ctx.set("workbook", "C:/data/book.xlsx")
+    ctx.set("workspace", "C:/repo")
+    ctx.set("terminal", {"type": "pwsh", "workspace": "C:/repo", "env": {"A": "1"}})
+
+    # Explicit None inherits across all context types
+    db_args, _ = ctx.resolve_arguments(
+        server="db", tool_name="read_query", arguments={"connection": None}, expected_params=["connection"]
+    )
+    assert db_args["connection"] == "pg_main"
+
+    ssh_args, _ = ctx.resolve_arguments(
+        server="ssh", tool_name="ssh_exec", arguments={"host": None}, expected_params=["host"]
+    )
+    assert ssh_args["host"] == "host_main"
+
+    wb_args, _ = ctx.resolve_arguments(
+        server="excel", tool_name="get_workbook_info", arguments={"file_path": None}, expected_params=["file_path"]
+    )
+    assert wb_args["file_path"] == "C:/data/book.xlsx"
+
+    ws_args, _ = ctx.resolve_arguments(
+        server="explorer", tool_name="get_workspace_info", arguments={"workspace_root": None}, expected_params=["workspace_root"]
+    )
+    assert ws_args["workspace_root"] == "C:/repo"
+
+    term_null_args, _ = ctx.resolve_arguments(
+        server="terminal", tool_name="terminal_run", arguments={"type": None, "workspace": None, "command": "pwd"}
+    )
+    assert term_null_args["type"] == "pwsh"
+    assert term_null_args["workspace"] == "C:/repo"
+
+    # Empty string is NOT overwritten with session default
+    term_empty_args, _ = ctx.resolve_arguments(
+        server="terminal", tool_name="terminal_run", arguments={"type": "", "command": "pwd"}
+    )
+    assert term_empty_args["type"] == ""
+
+
+
+
+
+def test_resolve_arguments_explicit_null_inherits_and_empty_string_does_not():
+    ctx = SessionContext()
+    ctx.set("db_connection", "pg_prod")
+    ctx.set("ssh_host", "prod_box")
+    ctx.set("workspace", "/projects/app")
+    ctx.set("workbook", "/data/report.xlsx")
+    ctx.set("terminal", {"type": "pwsh", "workspace": "/projects/term", "env": {"TOKEN": "abc"}})
+
+    # Explicit None behaves identically to omission across all 5 context types
+    db_args, db_inj = ctx.resolve_arguments(
+        server="db",
+        tool_name="read_query",
+        arguments={"connection": None, "query": "SELECT 1"},
+        expected_params=["query", "connection"],
+    )
+    assert db_args["connection"] == "pg_prod"
+    assert db_inj == {"connection": "pg_prod"}
+
+    ssh_args, ssh_inj = ctx.resolve_arguments(
+        server="ssh",
+        tool_name="ssh_exec",
+        arguments={"host": None, "command": "uptime"},
+        expected_params=["host", "command"],
+    )
+    assert ssh_args["host"] == "prod_box"
+    assert ssh_inj == {"host": "prod_box"}
+
+    term_args, term_inj = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_run",
+        arguments={"type": None, "workspace": None, "env": None, "command": "git"},
+    )
+    assert term_args["type"] == "pwsh"
+    assert term_args["workspace"] == "/projects/term"
+    assert term_args["env"] == {"TOKEN": "abc"}
+    assert term_inj["type"] == "pwsh"
+
+    arch_args, arch_inj = ctx.resolve_arguments(
+        server="arch",
+        tool_name="analyze_dependencies",
+        arguments={"workspace_root": None},
+        expected_params=["workspace_root"],
+    )
+    assert arch_args["workspace_root"] == "/projects/app"
+    assert arch_inj == {"workspace_root": "/projects/app"}
+
+    xl_args, xl_inj = ctx.resolve_arguments(
+        server="excel",
+        tool_name="get_workbook_info",
+        arguments={"file_path": None},
+        expected_params=["file_path"],
+    )
+    assert xl_args["file_path"] == "/data/report.xlsx"
+    assert xl_inj == {"file_path": "/data/report.xlsx"}
+
+    # Explicit empty string is preserved (not treated as missing/None)
+    term_empty, term_empty_inj = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_run",
+        arguments={"type": "", "command": "git"},
+    )
+    assert term_empty["type"] == ""
+    assert "type" not in term_empty_inj
+
+
+def test_resolve_arguments_prevents_cross_server_context_leakage():
+    ctx = SessionContext()
+    ctx.set("db_connection", "pg_prod")
+    ctx.set("ssh_host", "prod_box")
+    ctx.set("workbook", "/data/sales.xlsx")
+
+    # workbook must NOT leak into word or explorer file_path
+    word_args, word_inj = ctx.resolve_arguments(
+        server="word",
+        tool_name="get_document_layout",
+        arguments={},
+        expected_params=["file_path"],
+    )
+    assert "file_path" not in word_args
+    assert word_inj == {}
+
+    explorer_args, explorer_inj = ctx.resolve_arguments(
+        server="explorer",
+        tool_name="read_file_lines",
+        arguments={"file_path": None},
+        expected_params=["file_path"],
+    )
+    assert explorer_args["file_path"] is None
+    assert explorer_inj == {}
+
+    # ssh_host must NOT leak into db tools that accept a 'host' parameter
+    db_add_args, db_add_inj = ctx.resolve_arguments(
+        server="db",
+        tool_name="add_connection",
+        arguments={"name": "local"},
+        expected_params=["name", "host", "port"],
+    )
+    assert "host" not in db_add_args
+    assert db_add_inj == {}
+
+    # db_connection must NOT leak into non-db servers
+    ssh_conn_args, ssh_conn_inj = ctx.resolve_arguments(
+        server="ssh",
+        tool_name="some_tool",
+        arguments={},
+        expected_params=["connection"],
+    )
+    assert "connection" not in ssh_conn_args
+    assert ssh_conn_inj == {}
+
+    # excel-db remains eligible for both workbook and db_connection
+    xldb_args, xldb_inj = ctx.resolve_arguments(
+        server="excel-db",
+        tool_name="import_excel_to_db",
+        arguments={},
+        expected_params=["file_path", "connection"],
+    )
+    assert xldb_args["file_path"] == "/data/sales.xlsx"
+    assert xldb_args["connection"] == "pg_prod"
+    assert xldb_inj == {"file_path": "/data/sales.xlsx", "connection": "pg_prod"}

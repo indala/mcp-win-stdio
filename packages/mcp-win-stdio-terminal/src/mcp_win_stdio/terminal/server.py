@@ -6,7 +6,9 @@ Active terminal configuration (shell type, workspace, env) is owned by the MWS g
 SessionContext and injected per call—never stored in process-global state.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict
+
+from pydantic import Field
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -16,6 +18,8 @@ except (ImportError, ModuleNotFoundError):
 from .executor import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_ALLOWED_OUTPUT_BYTES,
+    MAX_TIMEOUT_SECONDS,
     StepSpec,
     execute_steps,
 )
@@ -27,6 +31,18 @@ from .shells import (
 )
 
 mcp = FastMCP("terminal-mcp")
+
+ShellType = Literal["powershell", "pwsh", "cmd", "bash", "wsl"]
+
+
+class _TerminalStepRequired(TypedDict):
+    command: str
+
+
+class TerminalStep(_TerminalStepRequired, total=False):
+    args: Optional[List[str]]
+    shell: bool
+    timeout_seconds: Annotated[float, Field(gt=0, le=MAX_TIMEOUT_SECONDS)]
 
 
 def _normalize_args_list(raw_args: Any) -> List[str]:
@@ -48,22 +64,23 @@ def _normalize_args_list(raw_args: Any) -> List[str]:
 
 @mcp.tool()
 def terminal_configure(
-    type: Optional[str] = None,
+    type: Optional[ShellType] = None,
     workspace: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
     clear: bool = False,
 ) -> Dict[str, Any]:
     """
-    Validate and establish or update the active terminal execution configuration for this session.
-    The MWS gateway associates this configuration with your authenticated session so subsequent
-    terminal_run calls inherit type, workspace, and env automatically.
+    Establish or update the session-persistent terminal configuration for this MWS gateway session.
+    Once configured, subsequent terminal_run calls in the same session automatically inherit type,
+    workspace, and env until changed or cleared (clear=True). Standalone calls without the MWS
+    gateway validate inputs only and do not persist state.
 
     Args:
         type: Shell runtime ('powershell', 'pwsh', 'cmd', 'bash', 'wsl'). Defaults to platform default.
         workspace: Active workspace directory path (validated to exist and be a directory).
         env: Optional environment variable overrides. Omit to keep existing values; provide a dictionary
-            to replace them, or an empty dictionary to clear them. Values from secret-like variable names
-            are redacted from captured output; inherited process environment values are not identified.
+            to replace them, or an empty dictionary ({}) to clear them. Values from secret-like variable
+            names are redacted from captured output.
         clear: If True, clears the active terminal configuration for this session.
     """
     if clear:
@@ -104,32 +121,45 @@ def terminal_configure(
 def terminal_run(
     command: Optional[str] = None,
     args: Optional[List[str]] = None,
-    steps: Optional[List[Dict[str, Any]]] = None,
-    type: Optional[str] = None,
+    steps: Optional[List[TerminalStep]] = None,
+    type: Optional[ShellType] = None,
     workspace: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
     continue_on_error: bool = False,
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-    max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+    timeout_seconds: Annotated[float, Field(gt=0, le=MAX_TIMEOUT_SECONDS)] = DEFAULT_TIMEOUT_SECONDS,
+    max_output_bytes: Annotated[int, Field(ge=1, le=MAX_ALLOWED_OUTPUT_BYTES)] = DEFAULT_MAX_OUTPUT_BYTES,
     shell: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute a single command or a sequential list of command steps in the session's workspace.
-    Uses direct process execution with argument arrays by default; set shell=True only when
-    shell-specific syntax (pipes, redirection, shell builtins) is required.
+
+    Session Persistence & Overrides:
+    - Shell runtime (type), workspace, and env configured via terminal_configure persist for the
+      current MWS gateway session and are inherited automatically when omitted. Do not repeat them
+      on every call.
+    - Supplying type, workspace, or env on terminal_run overrides that setting for this invocation
+      only (env merges on top of session env) and never mutates the session's saved configuration.
+
+    Execution Rules:
+    - Provide either 'command' or 'steps' (not both).
+    - Each call runs in a fresh foreground process ('cd' and shell variables do not persist across
+      separate terminal_run calls; use 'steps' for sequential commands or 'workspace' for directory).
+    - Uses direct process execution with 'args' by default; set shell=True only when shell syntax
+      (pipes, redirection, shell builtins) is required.
 
     Args:
         command: Executable or command name for single-command execution (e.g. 'pytest', 'git', 'ruff').
         args: Argument array for single-command execution (preserves argument boundaries).
-        steps: Sequential list of step objects: [{'command': '...', 'args': [...], 'shell': false, 'timeout_seconds': 120}].
-        type: Optional shell type override (normally injected from session configuration).
-        workspace: Optional workspace directory override (normally injected from session configuration).
-        env: Optional environment variable overrides (merged with session env if configured). Values from
-            secret-like variable names are redacted from captured output; inherited process environment
-            values are not identified.
+        steps: Non-empty sequential list of step objects: [{'command': '...', 'args': [...], 'shell': false, 'timeout_seconds': 120}].
+        type: Per-call shell runtime override ('powershell', 'pwsh', 'cmd', 'bash', 'wsl'). Omit to use
+            the session's configured shell; does not change the session default.
+        workspace: Per-call workspace override (absolute directory path). Omit to use the active
+            session workspace; does not change it.
+        env: Per-call environment variable overrides (merged on top of session env). Omit to inherit
+            session env as-is. Values from secret-like variable names are redacted from output.
         continue_on_error: If False (default), stops on the first failed step and marks remaining steps skipped.
         timeout_seconds: Per-step execution timeout in seconds (default: 120, max: 600).
-        max_output_bytes: Maximum captured bytes per stream (default: 65536).
+        max_output_bytes: Maximum captured bytes per stream (default: 65536, max: 1048576 / 1 MiB).
         shell: If True, interpret 'command' through the configured shell adapter instead of direct exec.
     """
     try:

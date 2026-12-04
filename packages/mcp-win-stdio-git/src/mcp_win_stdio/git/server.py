@@ -338,8 +338,9 @@ def get_remote_github_info(cwd: Path) -> Optional[Dict[str, str]]:
 @mcp.tool()
 def use_repo(repo_path: Optional[str] = None) -> Dict[str, Any]:
     """
-    Switch or display the active Git repository workspace.
-    Supports directory paths or registered bookmark aliases (e.g. 'backend', 'C:/dev/project').
+    Switch or display the active Git repository (persisted in memory and git_repos.json across calls
+    until changed). Subsequent Git and GitHub tools automatically inherit this repository when
+    repo_path is omitted. Supports directory paths or registered bookmark aliases (e.g. 'backend').
     If repo_path is not specified, auto-detects from the current working directory.
 
     Args:
@@ -575,7 +576,7 @@ def repo_overview(repo_path: Optional[str] = None) -> Dict[str, Any]:
     Gracefully degrades if GitHub CLI ('gh') is not installed or not logged in.
 
     Args:
-        repo_path: Optional path to repository workspace or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -683,7 +684,7 @@ def pr_quickstart(
         branch: Optional branch name to create/checkout.
         files: Optional list of specific files (relative or absolute) to stage.
         draft: Create Pull Request as draft (default False).
-        repo_path: Optional repository path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -762,7 +763,7 @@ def issue_start_work(
     Args:
         issue_number: GitHub issue number (e.g. 42).
         branch_prefix: Branch category prefix (default 'feature').
-        repo_path: Optional repository path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -808,7 +809,7 @@ def git_status(repo_path: Optional[str] = None) -> Dict[str, Any]:
     Structured git status showing staged, unstaged, untracked files, and in-progress states.
 
     Args:
-        repo_path: Optional repository path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -869,7 +870,7 @@ def git_diff(
         files: Optional list of file paths (relative or absolute) to diff.
         offset_lines: Starting line index for chunked diff inspection of large diffs (default 0).
         max_lines: Maximum number of diff lines to return in this chunk (default 250).
-        repo_path: Optional repository path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -947,7 +948,7 @@ def git_log(
         max_count: Maximum number of commits to retrieve (default 20, max 100).
         branch: Optional branch name or revision range (e.g. 'main', 'feature..main').
         path: Optional file path filter to trace history of a specific file.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -999,7 +1000,7 @@ def git_commit(
         files: Optional explicit list of file paths (relative to repo root or absolute) to stage and commit.
         all_modified: If True, stages all modified and deleted tracked files (git add -u).
         include_untracked: If True, stages all tracked and untracked files in the working tree (git add -A).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1073,7 +1074,7 @@ def git_branch(
         start_point: Optional commit/branch to branch off from (for 'create').
         delete: Deprecated flag. Prefer action='delete'.
         force: If True with action='delete', force deletes unmerged branch (-D).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1129,7 +1130,7 @@ def git_stash(
         action: Stash action ('list', 'save', 'pop', 'drop', 'clear').
         message: Optional description message when saving stash.
         index: Stash index integer for pop/drop (default 0 for stash@{0}).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1180,7 +1181,7 @@ def git_sync(
         remote: Remote repository name (default 'origin').
         branch: Optional remote branch name to target.
         set_upstream: If True when pushing, sets upstream tracking (-u).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1238,7 +1239,7 @@ def git_blame(
         file_path: Relative or absolute path to the file.
         start_line: Optional starting line number (1-indexed).
         end_line: Optional ending line number (1-indexed).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1276,7 +1277,7 @@ def git_restore(
         files: List of file paths (relative to repo root or absolute) to restore.
         staged: If True, unstage files from the index (--staged). If False, discard working tree changes.
         source: Optional commit hash or branch to restore files from (e.g. 'HEAD~1', 'main').
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1326,7 +1327,7 @@ def git_reset(
         target: Target commit (e.g. 'HEAD~1', 'origin/main'). Defaults to 'HEAD~1' for soft/mixed, 'HEAD' for hard.
         files: Specific files to restore (used when mode='restore').
         confirm_destructive: Safety guard required to execute destructive mode='hard'.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1382,7 +1383,7 @@ def git_tag(
         tag_name: Name of the tag to create or delete (e.g. 'v1.0.0').
         message: Optional annotation message when creating tag.
         delete: Deprecated flag. Prefer action='delete'.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1427,7 +1428,7 @@ def git_remote(
         action: Remote action ('list', 'add', 'set-url', 'remove', 'get-url').
         name: Remote name (default 'origin').
         url: Remote repository URL (required for 'add' and 'set-url').
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1500,7 +1501,7 @@ def git_grep(
         path_spec: Optional glob path filter (e.g. '*.py', 'src/').
         ignore_case: Case-insensitive search (default True).
         max_results: Maximum matching lines to return (default 50).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1550,7 +1551,7 @@ def git_worktree(
         action: Worktree action ('list', 'add', 'remove', 'prune').
         path: Worktree directory path (required for 'add' and 'remove').
         branch: Branch to checkout in the new worktree (for 'add').
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1612,7 +1613,7 @@ def git_config(
         key: Git configuration key (e.g. 'user.name', 'core.autocrlf').
         value: Value to set (required for 'set').
         scope: Configuration scope ('global', 'local', 'system').
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1659,7 +1660,7 @@ def git_conflict_resolve(
     Args:
         action: Conflict action ('status', 'abort', 'continue').
         mode: Optional operation override ('merge', 'rebase', 'cherry-pick').
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1704,7 +1705,7 @@ def git_cherry_pick(commit_hash: str, no_commit: bool = False, repo_path: Option
     Args:
         commit_hash: The SHA-1 hash or reference of the commit to cherry-pick.
         no_commit: Apply changes to working tree and index without creating a commit (default False).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1748,7 +1749,7 @@ def git_clean_untracked(
     Args:
         dry_run: If True (default), only lists files that WOULD be removed without deleting anything.
         remove_directories: Also remove untracked directories (-d flag).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_git_installed():
         return get_git_missing_guidance()
@@ -1826,7 +1827,7 @@ def gh_pr_list(
     Args:
         state: Pull request state ('open', 'closed', 'merged', 'all').
         limit: Maximum number of PRs to return (default 20, max 50).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -1864,7 +1865,7 @@ def gh_pr_view(pr_number: int, repo_path: Optional[str] = None) -> Dict[str, Any
 
     Args:
         pr_number: Pull request number.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -1899,7 +1900,7 @@ def gh_pr_diff(pr_number: int, max_lines: int = 250, repo_path: Optional[str] = 
     Args:
         pr_number: Pull request number.
         max_lines: Maximum diff lines to return (default 250).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -1926,7 +1927,7 @@ def gh_pr_checkout(pr_number: int, repo_path: Optional[str] = None) -> Dict[str,
 
     Args:
         pr_number: Pull request number to checkout locally.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -1950,7 +1951,7 @@ def gh_pr_action(
         pr_number: Pull request number.
         action: Lifecycle action ('approve', 'merge', 'close', 'reopen').
         comment: Optional review or closure comment.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -1991,7 +1992,7 @@ def gh_pr_checks(pr_number: int, watch: bool = False, repo_path: Optional[str] =
     Args:
         pr_number: Pull request number.
         watch: If True, waits for checks to finish before returning (timeout 30s).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2045,7 +2046,7 @@ def gh_issue_list(
         limit: Maximum number of issues to return (default 20, max 50).
         assignee: Optional GitHub username filter.
         labels: Optional list of label names to filter by.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2085,7 +2086,7 @@ def gh_issue_view(issue_number: int, repo_path: Optional[str] = None) -> Dict[st
 
     Args:
         issue_number: GitHub issue number.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2122,7 +2123,7 @@ def gh_issue_create(
         body: Issue description body.
         labels: Optional list of label strings to attach.
         assignees: Optional list of GitHub usernames to assign.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2151,7 +2152,7 @@ def gh_issue_comment(issue_number: int, comment: str, repo_path: Optional[str] =
     Args:
         issue_number: GitHub issue or PR number.
         comment: Markdown comment content.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2168,7 +2169,7 @@ def gh_run_status(limit: int = 10, repo_path: Optional[str] = None) -> Dict[str,
 
     Args:
         limit: Maximum number of workflow runs to retrieve (default 10, max 20).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2244,7 +2245,7 @@ def gh_search(
         kind: Search entity ('issues', 'prs', 'code', 'repos').
         query: Search keywords or query string.
         limit: Maximum results to return (default 15, max 30).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2266,7 +2267,7 @@ def gh_release_list(limit: int = 10, repo_path: Optional[str] = None) -> Dict[st
 
     Args:
         limit: Maximum number of releases to return (default 10, max 30).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2309,7 +2310,7 @@ def gh_release_create(
         draft: If True, creates the release as a draft.
         prerelease: If True, marks the release as a pre-release.
         assets: Optional list of local file paths (binaries, wheels, tarballs) to upload to the release.
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2350,7 +2351,7 @@ def gh_pr_review_comments(pr_number: int, limit: int = 30, repo_path: Optional[s
     Args:
         pr_number: Pull request number.
         limit: Maximum number of review comments to return (default 30, max 60).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()
@@ -2413,7 +2414,7 @@ def gh_api(
         method: HTTP method (default 'GET').
         fields: Optional dictionary of query/body parameters.
         max_chars: Maximum character limit on response payload to preserve context (default 15000).
-        repo_path: Optional repository workspace path or bookmark alias.
+        repo_path: Optional repository path or bookmark alias. Omit to use the active repository from use_repo; passing a value overrides it for this call only without changing the active repository.
     """
     if not is_gh_installed():
         return get_gh_missing_guidance()

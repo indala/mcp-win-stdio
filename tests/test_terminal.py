@@ -458,3 +458,31 @@ class TestTerminalSecurityAndDiscovery:
         tool_names = [t["name"] if isinstance(t, dict) else t for t in activated["tools"]]
         assert "terminal_configure" in tool_names
         assert "terminal_run" in tool_names
+
+class TestPass1TerminalContextAndManageContext:
+    def test_terminal_run_with_explicit_null_type_inherits_session_type(self, tmp_path: Path):
+        ctx = _make_tunnel_ctx("null-type-inherit")
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            call_tool(
+                server="terminal",
+                name="terminal_configure",
+                arguments={"type": "cmd", "workspace": str(tmp_path)},
+                ctx=ctx,
+            )
+            res = _unwrap_mcp(
+                call_tool(
+                    server="terminal",
+                    name="terminal_run",
+                    arguments={"type": None, "command": "echo", "args": ["ok"], "shell": True},
+                    ctx=ctx,
+                )
+            )
+            assert res["success"] is True
+            assert res["shell_type"] == "cmd"
+
+    def test_manage_context_docstring_lists_all_supported_types(self):
+        from mcp_win_stdio.core.context import SUPPORTED_CONTEXT_TYPES
+
+        doc = manage_context.__doc__ or ""
+        for ctx_type in SUPPORTED_CONTEXT_TYPES:
+            assert f"'{ctx_type}'" in doc
