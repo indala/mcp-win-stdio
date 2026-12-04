@@ -214,10 +214,47 @@ def resolve_project_info(target: Optional[str] = None) -> Optional[Dict[str, Any
     return None
 
 
+def _stop_watcher_entry(data: Dict[str, Any], wait_timeout: float = 1.0) -> None:
+    """Terminate a watcher entry's process, close its stdout pipe, and join its thread.
+    Must be called WITHOUT holding CACHE_LOCK to avoid deadlocking with _watcher_loop.
+    """
+    stop_ev = data.get("stop_event")
+    if stop_ev is not None:
+        stop_ev.set()
+
+    proc = data.get("process")
+    if proc is not None:
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=wait_timeout)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            if getattr(proc, "stdout", None):
+                proc.stdout.close()
+        except Exception:
+            pass
+
+    thread = data.get("thread")
+    if thread is not None and thread is not threading.current_thread():
+        try:
+            thread.join(timeout=2.0)
+        except Exception:
+            pass
+
+
 def stop_watching_project(target_dir_or_config: str) -> List[str]:
     """Terminate and unregister background watchers for a given project directory or tsconfig path."""
     norm_target = normalize_path(target_dir_or_config).lower()
-    stopped = []
+    stopped: List[str] = []
+    entries_to_stop: List[Dict[str, Any]] = []
     with CACHE_LOCK:
         for cfg_path, data in list(WATCHED_PROJECTS.items()):
             p_dir = data.get("project_dir", "").lower()
@@ -228,18 +265,13 @@ def stop_watching_project(target_dir_or_config: str) -> List[str]:
                 or p_dir.startswith(norm_target + "/")
                 or norm_target.startswith(p_dir + "/")
             ):
-                proc = data.get("process")
-                if proc:
-                    try:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=1.0)
-                        except Exception:
-                            proc.kill()
-                    except Exception:
-                        pass
                 stopped.append(cfg_path)
-                WATCHED_PROJECTS.pop(cfg_path, None)
+                entry = WATCHED_PROJECTS.pop(cfg_path, None)
+                if entry is not None:
+                    entries_to_stop.append(entry)
+
+    for entry in entries_to_stop:
+        _stop_watcher_entry(entry)
     return stopped
 
 
@@ -483,7 +515,12 @@ def parse_tsc_line(line: str, project_dir: str, root_dir: str) -> Optional[Dict[
     }
 
 
-def _watcher_loop(tsconfig_path: str, root_dir: str, cmd_base: Optional[List[str]] = None) -> None:
+def _watcher_loop(
+    tsconfig_path: str,
+    root_dir: str,
+    cmd_base: Optional[List[str]] = None,
+    stop_event: Optional[threading.Event] = None,
+) -> None:
     """Worker thread running tsc --noEmit --watch in background."""
     project_dir = os.path.dirname(tsconfig_path)
     if not cmd_base:
@@ -500,8 +537,12 @@ def _watcher_loop(tsconfig_path: str, root_dir: str, cmd_base: Optional[List[str
         return
 
     full_cmd = cmd_base + ["--noEmit", "--watch", "--preserveWatchOutput", "-p", tsconfig_path]
+    proc = None
 
     try:
+        if stop_event is not None and stop_event.is_set():
+            return
+
         # Create background process without opening visible window
         startupinfo = None
         if os.name == "nt":
@@ -519,16 +560,34 @@ def _watcher_loop(tsconfig_path: str, root_dir: str, cmd_base: Optional[List[str
             startupinfo=startupinfo,
         )
 
+        should_abort = False
         with CACHE_LOCK:
-            if tsconfig_path in WATCHED_PROJECTS:
+            if tsconfig_path not in WATCHED_PROJECTS or (stop_event is not None and stop_event.is_set()):
+                should_abort = True
+            else:
                 WATCHED_PROJECTS[tsconfig_path]["process"] = proc
                 WATCHED_PROJECTS[tsconfig_path]["status"] = "compiling"
                 WATCHED_PROJECTS[tsconfig_path]["start_time"] = time.time()
+                if stop_event is None:
+                    stop_event = WATCHED_PROJECTS[tsconfig_path].get("stop_event")
+
+        if should_abort:
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    proc.kill()
+            except Exception:
+                pass
+            return
 
         pending_errors: List[Dict[str, Any]] = []
 
         if proc.stdout:
             for raw_line in proc.stdout:
+                if stop_event is not None and stop_event.is_set():
+                    break
                 line = raw_line.rstrip()
                 if not line:
                     continue
@@ -568,8 +627,16 @@ def _watcher_loop(tsconfig_path: str, root_dir: str, cmd_base: Optional[List[str
                 if ready_ev:
                     ready_ev.set()
     finally:
+        if proc is not None:
+            try:
+                if getattr(proc, "stdout", None):
+                    proc.stdout.close()
+            except Exception:
+                pass
         with CACHE_LOCK:
             if tsconfig_path in WATCHED_PROJECTS:
+                if WATCHED_PROJECTS[tsconfig_path].get("process") is proc:
+                    WATCHED_PROJECTS[tsconfig_path]["process"] = None
                 ready_ev = WATCHED_PROJECTS[tsconfig_path].get("ready_event")
                 if ready_ev and not ready_ev.is_set():
                     ready_ev.set()
@@ -623,10 +690,21 @@ def start_watching_project(target_dir: str, cmd_base: Optional[List[str]] = None
             rel_cfg = os.path.basename(cfg)
 
         with CACHE_LOCK:
-            if norm_cfg in WATCHED_PROJECTS and WATCHED_PROJECTS[norm_cfg].get("process"):
+            existing = WATCHED_PROJECTS.get(norm_cfg)
+            if existing and (
+                existing.get("process")
+                or (existing.get("thread") is not None and existing["thread"].is_alive())
+            ):
                 # Already watching
                 continue
 
+            stop_ev = threading.Event()
+            t = threading.Thread(
+                target=_watcher_loop,
+                args=(norm_cfg, abs_root, cmd_base, stop_ev),
+                name=f"tsc-watcher-{os.path.basename(os.path.dirname(norm_cfg))}",
+                daemon=True,
+            )
             WATCHED_PROJECTS[norm_cfg] = {
                 "project_dir": normalize_path(os.path.dirname(cfg)),
                 "tsconfig_path": norm_cfg,
@@ -635,13 +713,14 @@ def start_watching_project(target_dir: str, cmd_base: Optional[List[str]] = None
                 "status": "compiling",
                 "last_updated": datetime.now(timezone.utc).isoformat(),
                 "process": None,
+                "thread": t,
+                "stop_event": stop_ev,
                 "cmd_base": cmd_base,
                 "ready_event": threading.Event(),
                 "start_time": time.time(),
                 "compile_duration_s": None,
             }
 
-        t = threading.Thread(target=_watcher_loop, args=(norm_cfg, abs_root, cmd_base), daemon=True)
         t.start()
 
     return configs
@@ -649,14 +728,15 @@ def start_watching_project(target_dir: str, cmd_base: Optional[List[str]] = None
 
 # Cleanup processes on exit
 def _cleanup_watchers():
+    entries_to_stop: List[Dict[str, Any]] = []
     with CACHE_LOCK:
-        for srv in WATCHED_PROJECTS.values():
-            proc = srv.get("process")
-            if proc:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+        for cfg_path in list(WATCHED_PROJECTS.keys()):
+            entry = WATCHED_PROJECTS.pop(cfg_path, None)
+            if entry is not None:
+                entries_to_stop.append(entry)
+
+    for entry in entries_to_stop:
+        _stop_watcher_entry(entry)
 
 
 atexit.register(_cleanup_watchers)
