@@ -50,7 +50,7 @@ CIMD_SUPPORTED_RESPONSE_TYPES = ("code",)
 CIMD_SUPPORTED_AUTH_METHODS = ("none", "private_key_jwt")
 SYMMETRIC_AUTH_METHODS = frozenset({"client_secret_basic", "client_secret_post", "client_secret_jwt"})
 
-# Explicit Python-version-independent IANA special-purpose IP deny lists (3.10 - 3.14).
+# Explicit Python-version-independent IANA special-purpose IP deny lists (3.11 - 3.15).
 PROHIBITED_IPV4_NETWORKS: Tuple[ipaddress.IPv4Network, ...] = (
     ipaddress.ip_network("0.0.0.0/8"),       # Unspecified / "This host"
     ipaddress.ip_network("10.0.0.0/8"),      # RFC 1918 private

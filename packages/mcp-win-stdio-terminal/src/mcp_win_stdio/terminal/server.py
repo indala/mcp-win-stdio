@@ -6,9 +6,10 @@ Active terminal configuration (shell type, workspace, env) is owned by the MWS g
 SessionContext and injected per call—never stored in process-global state.
 """
 
-from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import Field
+from typing_extensions import TypedDict
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP

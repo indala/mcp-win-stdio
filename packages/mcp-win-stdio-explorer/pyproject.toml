@@ -7,7 +7,7 @@ name = "mcp-win-stdio-explorer"
 version = "0.5.7"
 description = "Lightweight Model Context Protocol (MCP) server for token-safe workspace exploration & targeted editing: 16 tools for collapsible directory trees, .gitignore resolution, in-file grep, RapidFuzz fuzzy search, AST code outlines, and safe file authoring."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [
     { name = "Mohan Kumar Indala" }
@@ -20,11 +20,11 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Libraries",
 ]
 

@@ -946,7 +946,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     # 1. Python Check
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    py_status = "OK" if sys.version_info >= (3, 10) else "FAIL (Requires Python 3.10+)"
+    py_status = "OK" if sys.version_info >= (3, 11) else "FAIL (Requires Python 3.11+)"
     print(f"[{py_status}] Python Runtime: {py_ver} ({sys.executable})")
 
     # 1b. Scripts & PATH Check

@@ -409,13 +409,7 @@ def test_project_status_reports_installed_config_and_env(tmp_path, monkeypatch, 
 
 
 def test_codex_project_init_and_remove_preserve_other_toml(tmp_path):
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        try:
-            import tomli as tomllib
-        except ModuleNotFoundError:
-            tomllib = None
+    import tomllib
 
     from mcp_win_stdio.cli import _remove_codex_project_servers, _update_codex_project_config
 

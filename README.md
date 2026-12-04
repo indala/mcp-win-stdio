@@ -3,7 +3,7 @@
 **A unified, on-demand MCP gateway for managing and using multiple MCP servers across AI development environments.**
 
 [![PyPI Version](https://img.shields.io/pypi/v/mcp-win-stdio.svg)](https://pypi.org/project/mcp-win-stdio/)
-[![Python: 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![Python: 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-blue.svg)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/indala/mcp-win-stdio/blob/main/LICENSE)
 
@@ -74,7 +74,7 @@ MWS separates **gateway orchestration** from **child-server execution**. Your AI
 ### Prerequisites
 
 - **OS:** Windows 10 / 11 (primary target; selected servers such as Terminal also support POSIX shells)
-- **Python:** 3.10 or newer (tested through Python 3.14)
+- **Python:** 3.11 or newer (tested through Python 3.15)
 - **Optional external tools depending on servers used:** Microsoft Excel / Word (for Office COM features), `git` / `gh` (for Git & GitHub), OpenSSH client (for SSH), Node.js / `tsc` (for TypeScript watcher), `cloudflared` or `ngrok` (for remote tunnels)
 
 ### Install MWS
