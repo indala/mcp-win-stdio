@@ -751,17 +751,6 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
     try:
         f = _open_lock_file_nofollow(path_obj)
         _reject_symlink_or_junction(path_obj, "Lock file")
-        if sys.platform == "win32":
-            try:
-                secure_file(path_obj)
-            except Exception:
-                pass
-
-        # Ensure at least 1 byte exists in file for byte-range locking
-        f.seek(0, os.SEEK_END)
-        if f.tell() == 0:
-            f.write(b"\x00")
-            f.flush()
         fd = f.fileno()
 
         locked = False
@@ -790,6 +779,24 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
             raise TimeoutError(f"Timed out after {timeout:.1f}s acquiring lockfile '{path_obj}'")
 
         try:
+            # Serialize lock-file hardening and first-byte initialization. On
+            # Windows, concurrent DACL updates / writes before acquiring the
+            # byte-range lock can race when several processes initialize a new
+            # empty lock file at once.
+            _reject_symlink_or_junction(path_obj, "Lock file")
+            if sys.platform == "win32":
+                try:
+                    secure_file(path_obj)
+                except Exception:
+                    pass
+
+            # Windows byte-range locks can cover byte 0 even while the file is
+            # empty. Initialize it only after owning the lock.
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"\x00")
+                f.flush()
+
             yield
         finally:
             if sys.platform == "win32":
