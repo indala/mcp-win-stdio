@@ -162,9 +162,12 @@ class ProcessSupervisor:
                             if sval:
                                 resolved_secrets.append(sval)
                         except Exception as sec_err:
+                            safe_secret_name = "".join(
+                                ch for ch in str(sk) if ch.isalnum() or ch in ("_", "-")
+                            ) or "secret"
                             logger.warning(
                                 "Could not resolve secret '%s' (%s).",
-                                sk,
+                                safe_secret_name,
                                 type(sec_err).__name__,
                             )
                 except Exception as e:

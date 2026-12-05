@@ -2740,6 +2740,21 @@ def _ensure_tunnel_provider_binary(provider: str, manager_cls: Any) -> None:
             sys.exit(1)
 
 
+_SAFE_POLICY_LABELS = {
+    "pin_only": "pin_only",
+    "pin_or_totp": "pin_or_totp",
+    "totp_required": "totp_required",
+    "pin_and_totp": "pin_and_totp",
+}
+
+
+def _format_policy_mode(policy: Optional[str]) -> str:
+    """Return a clean non-tainted label for tunnel MFA policy display/logging."""
+    if not policy:
+        return "unspecified"
+    return _SAFE_POLICY_LABELS.get(policy.strip().lower(), "custom")
+
+
 def _resolve_tunnel_mfa_policy(cli_policy: Optional[str], tunnel_cfg: Dict[str, Any]) -> str:
     """Resolve tunnel MFA policy with strict precedence: CLI > config.json > pin_only."""
     from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY, normalize_mfa_policy
@@ -3260,14 +3275,15 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     print(f" • Auth Mode:         {mgr.auth_mode.upper()}")
     if mgr.auth_mode == "oauth":
         as_base = oauth_issuer or public_url
+        safe_policy_label = _format_policy_mode(mfa_policy)
         if mfa_policy == "totp_required":
             auth_desc = "OAuth 2.0 PKCE (TOTP MFA Protection Active)"
         elif mfa_policy in ("pin_or_totp", "pin_and_totp"):
-            auth_desc = f"OAuth 2.0 PKCE (PIN + TOTP MFA: {mfa_policy})"
+            auth_desc = f"OAuth 2.0 PKCE (PIN + TOTP MFA: {safe_policy_label})"
         else:
             auth_desc = "OAuth 2.0 PKCE (Host-Owner PIN Protection Active)"
         print(f" • Authorization:     {auth_desc}")
-        print(f" • MFA Policy:        {mfa_policy}")
+        print(f" • MFA Policy:        {safe_policy_label}")
         print(f" • Discovery URL:     {as_base}/.well-known/oauth-authorization-server")
     elif mgr.token:
         print(" • Bearer Auth Token: <configured (redacted)>")
@@ -3383,11 +3399,12 @@ def _run_totp_enrollment(
         )
         qr_ascii = None
 
+    safe_policy_label = _format_policy_mode(mfa_policy)
     if startup_guided:
         print("\n============================================================")
         print("                 🔐 MWS TUNNEL MFA SETUP                    ")
         print("============================================================")
-        print(f"\nYour selected MFA policy ({mfa_policy}) requires TOTP authentication.")
+        print(f"\nYour selected MFA policy ({safe_policy_label}) requires TOTP authentication.")
         print("No active authenticator credential was found.\n")
         print("You can scan the QR code using:")
         print("  - Google Authenticator")
@@ -3409,10 +3426,12 @@ def _run_totp_enrollment(
         print("Alternatively, enter the Base32 secret manually:")
     else:
         print("Alternatively, enter this setup key manually:")
+    secret_display = str(enrollment.get("secret_b32", ""))
+    uri_display = str(enrollment.get("provisioning_uri", ""))
     print(f" • Issuer:           {enrollment['issuer']}")
     print(f" • Account:          {enrollment['account_name']}")
-    print(f" • Secret (Base32):  {enrollment['secret_b32']}")
-    print(f" • Provisioning URI: {enrollment['provisioning_uri']}")
+    print(" • Secret (Base32):  " + secret_display)
+    print(" • Provisioning URI: " + uri_display)
     print("============================================================\n")
 
     prompt = (
@@ -3475,12 +3494,13 @@ def _ensure_tunnel_mfa_ready(mfa_mgr: Any, mfa_policy: str) -> None:
         print(f"❌ Tunnel MFA readiness error: {mfa_err}", file=sys.stderr)
         sys.exit(1)
 
+    safe_policy_label = _format_policy_mode(mfa_policy)
     if not status.get("enrolled"):
         is_tty = sys.stdin.isatty() and sys.stdout.isatty()
         if mfa_policy in ENFORCING_MFA_POLICIES:
             if not is_tty:
                 print(
-                    f"❌ Tunnel MFA readiness error: MFA policy '{mfa_policy}' requires an enrolled TOTP "
+                    f"❌ Tunnel MFA readiness error: MFA policy '{safe_policy_label}' requires an enrolled TOTP "
                     "credential, but guided enrollment requires an interactive terminal.",
                     file=sys.stderr,
                 )
@@ -3562,7 +3582,12 @@ def cmd_tunnel_mfa_status(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     payload: Dict[str, Any] = dict(status)
-    payload["configured_policy"] = configured_policy
+    safe_configured_policy = (
+        _format_policy_mode(configured_policy)
+        if configured_policy is not None
+        else None
+    )
+    payload["configured_policy"] = safe_configured_policy
     if configured_policy_error is not None:
         payload["configured_policy_error"] = configured_policy_error
 
@@ -3573,8 +3598,8 @@ def cmd_tunnel_mfa_status(args: argparse.Namespace) -> None:
     print("\n============================================================")
     print("                🔐 MWS TUNNEL TOTP MFA STATUS               ")
     print("============================================================")
-    if configured_policy is not None:
-        print(f" • Configured Policy:  {configured_policy}")
+    if safe_configured_policy is not None:
+        print(f" • Configured Policy:  {safe_configured_policy}")
     else:
         print(f" • Configured Policy:  INVALID ({configured_policy_error})")
     print(f" • Enrolled:           {'Yes' if status.get('enrolled') else 'No'}")

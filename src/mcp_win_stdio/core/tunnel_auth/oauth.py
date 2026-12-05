@@ -1521,8 +1521,13 @@ class OAuthProvider(AuthProvider):
 
         # Fail-closed MFA readiness check for non-pin_only policies before creating any transaction
         if self.mfa_policy != MFA_POLICY_PIN_ONLY:
+            safe_policy = (
+                self.mfa_policy
+                if self.mfa_policy in SUPPORTED_MFA_POLICIES
+                else "configured"
+            )
             if self._mfa_manager is None:
-                logger.error("OAuth authorization blocked: MFA manager is unavailable for policy '%s'.", self.mfa_policy)
+                logger.error("OAuth authorization blocked: MFA manager is unavailable for policy '%s'.", safe_policy)
                 return HTMLResponse(
                     "<h2>503 Service Unavailable: MFA Not Ready</h2>"
                     "<p>Operator multi-factor authentication is currently unavailable. "
@@ -1534,7 +1539,7 @@ class OAuthProvider(AuthProvider):
             except MFAError as exc:
                 logger.warning(
                     "OAuth authorization blocked by MFA readiness check (policy=%s, error=%s).",
-                    self.mfa_policy,
+                    safe_policy,
                     type(exc).__name__,
                 )
                 return HTMLResponse(
@@ -1751,9 +1756,10 @@ class OAuthProvider(AuthProvider):
                 headers={"Retry-After": str(retry_after)},
             )
         except MFAError as exc:
+            safe_tx_policy = tx_policy if tx_policy in SUPPORTED_MFA_POLICIES else "configured"
             logger.warning(
                 "OAuth approval blocked by MFA error (policy=%s, error=%s).",
-                tx_policy,
+                safe_tx_policy,
                 type(exc).__name__,
             )
             return HTMLResponse(
@@ -1772,8 +1778,9 @@ class OAuthProvider(AuthProvider):
         return None
 
     def _check_mfa_readiness_for_approval(self, tx_policy: str) -> Optional[HTMLResponse]:
+        safe_tx_policy = tx_policy if tx_policy in SUPPORTED_MFA_POLICIES else "configured"
         if self._mfa_manager is None:
-            logger.error("OAuth approval blocked: MFA manager is unavailable for policy '%s'.", tx_policy)
+            logger.error("OAuth approval blocked: MFA manager is unavailable for policy '%s'.", safe_tx_policy)
             return HTMLResponse(
                 "<h2>503 Service Unavailable: MFA Unavailable</h2>"
                 "<p>Operator multi-factor authentication is currently unavailable. "
@@ -1785,7 +1792,7 @@ class OAuthProvider(AuthProvider):
         except MFAError as exc:
             logger.warning(
                 "OAuth approval blocked by MFA readiness check (policy=%s, error=%s).",
-                tx_policy,
+                safe_tx_policy,
                 type(exc).__name__,
             )
             return HTMLResponse(
