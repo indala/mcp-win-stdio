@@ -296,6 +296,21 @@ def verify_pkce(code_verifier: str, code_challenge: str) -> bool:
     return secrets.compare_digest(computed, code_challenge)
 
 
+def _safe_oauth_policy_label(policy: Optional[str]) -> str:
+    if not isinstance(policy, str) or not policy.strip():
+        return "configured"
+    normalized = policy.strip().lower()
+    if normalized == MFA_POLICY_PIN_ONLY:
+        return MFA_POLICY_PIN_ONLY
+    if normalized == MFA_POLICY_PIN_OR_TOTP:
+        return MFA_POLICY_PIN_OR_TOTP
+    if normalized == MFA_POLICY_TOTP_REQUIRED:
+        return MFA_POLICY_TOTP_REQUIRED
+    if normalized == MFA_POLICY_PIN_AND_TOTP:
+        return MFA_POLICY_PIN_AND_TOTP
+    return "configured"
+
+
 class OAuthProvider(AuthProvider):
     """
     Complete OAuth 2.0 PKCE Authorization Server and Resource Server Provider.
@@ -1521,11 +1536,7 @@ class OAuthProvider(AuthProvider):
 
         # Fail-closed MFA readiness check for non-pin_only policies before creating any transaction
         if self.mfa_policy != MFA_POLICY_PIN_ONLY:
-            safe_policy = (
-                self.mfa_policy
-                if self.mfa_policy in SUPPORTED_MFA_POLICIES
-                else "configured"
-            )
+            safe_policy = _safe_oauth_policy_label(self.mfa_policy)
             if self._mfa_manager is None:
                 logger.error("OAuth authorization blocked: MFA manager is unavailable for policy '%s'.", safe_policy)
                 return HTMLResponse(

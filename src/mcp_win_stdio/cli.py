@@ -2750,9 +2750,18 @@ _SAFE_POLICY_LABELS = {
 
 def _format_policy_mode(policy: Optional[str]) -> str:
     """Return a clean non-tainted label for tunnel MFA policy display/logging."""
-    if not policy:
+    if not isinstance(policy, str) or not policy.strip():
         return "unspecified"
-    return _SAFE_POLICY_LABELS.get(policy.strip().lower(), "custom")
+    normalized = policy.strip().lower()
+    if normalized == "pin_only":
+        return "pin_only"
+    if normalized == "pin_or_totp":
+        return "pin_or_totp"
+    if normalized == "totp_required":
+        return "totp_required"
+    if normalized == "pin_and_totp":
+        return "pin_and_totp"
+    return "custom"
 
 
 def _resolve_tunnel_mfa_policy(cli_policy: Optional[str], tunnel_cfg: Dict[str, Any]) -> str:

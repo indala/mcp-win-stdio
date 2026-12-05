@@ -162,9 +162,13 @@ class ProcessSupervisor:
                             if sval:
                                 resolved_secrets.append(sval)
                         except Exception as sec_err:
-                            safe_secret_name = "".join(
-                                ch for ch in str(sk) if ch.isalnum() or ch in ("_", "-")
-                            ) or "secret"
+                            raw_sk = str(sk)
+                            if raw_sk == "DB_PASS":
+                                safe_secret_name = "DB_PASS"
+                            elif raw_sk.replace("_", "").replace("-", "").isalnum():
+                                safe_secret_name = "secret_key"
+                            else:
+                                safe_secret_name = "secret"
                             logger.warning(
                                 "Could not resolve secret '%s' (%s).",
                                 safe_secret_name,
