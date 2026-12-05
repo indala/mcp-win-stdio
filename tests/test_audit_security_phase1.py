@@ -5,7 +5,7 @@ Covers:
 1. ContextVar permission isolation across concurrent tunnels and local stdio.
 2. Tunnel B stopping while Tunnel A runs (Tunnel A remains protected).
 3. Fail-closed server-qualified tool allowlist (SAFE_READ_TOOLS).
-4. Automated completeness test verifying all 251 registered runtime tools.
+4. Automated completeness test verifying all 263 registered runtime tools.
 5. Unknown tools and unclassified newly registered tools fail closed.
 6. Same tool name on two different servers independently classified.
 7. Direct gateway tools (delete_workflow, stop_server, save_workflow) guarded.
@@ -168,12 +168,12 @@ def test_local_stdio_unaffected_by_tunnel():
 
 
 # ---------------------------------------------------------------------------
-# 2. Server-Qualified Fail-Closed Allowlist & 251 Tool Completeness (SEC-02)
+# 2. Server-Qualified Fail-Closed Allowlist & 263 Tool Completeness (SEC-02)
 # ---------------------------------------------------------------------------
 
-def test_automated_251_tool_completeness_audit():
+def test_automated_263_tool_completeness_audit():
     """
-    Automated check of all 251 registered tools across all 10 servers and the gateway
+    Automated check of all 263 registered tools across all 10 servers and the gateway
     against the SAFE_READ_TOOLS allowlist.
     Ensures every tool is accounted for and no new tool silently inherits read-only access.
     """
@@ -204,7 +204,7 @@ def test_automated_251_tool_completeness_audit():
     tools_by_server["gateway"] = sorted(gw_tools)
 
     total_runtime_tools = sum(len(t) for t in tools_by_server.values())
-    assert total_runtime_tools == 261, f"Expected 261 tools, found {total_runtime_tools}"
+    assert total_runtime_tools == 263, f"Expected 263 tools, found {total_runtime_tools}"
 
     safe_count = 0
     mutating_count = 0
@@ -223,8 +223,8 @@ def test_automated_251_tool_completeness_audit():
                 assert "Permission Denied" in err
 
     assert safe_count == 130
-    assert mutating_count == 131
-    assert safe_count + mutating_count == 261
+    assert mutating_count == 133
+    assert safe_count + mutating_count == 263
 
 
 def test_unknown_and_unclassified_tools_fail_closed():

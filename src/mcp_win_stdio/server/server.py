@@ -50,6 +50,8 @@ from .catalog import (
     search_tools as catalog_search_tools,
 )
 from .config import canonicalize_server_name
+from .engineering import plan_engineering_task as build_engineering_plan
+from .engineering_report import create_engineering_report as build_engineering_report
 from .process_pool import GLOBAL_POOL
 
 _MAX_DESC_CHARS = 140
@@ -111,9 +113,11 @@ def build_gateway_instructions() -> str:
             "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call.",
             "",
             "Quick workflow:",
-            "1. Discover tools: `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
-            "2. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-            "3. Execute: `call_tool(server=..., name=..., arguments=...)` or chain steps with `save_workflow` / `run_workflow`.",
+            "1. For engineering audits, investigations, or feature planning, start with `plan_engineering_task(task=..., project_path=...)` (planning only; it does not execute child tools).",
+            "2. Discover exact tools with `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
+            "3. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
+            "4. Execute one child operation with `call_server(server=..., tool=..., arguments=...)`; use `save_workflow` / `run_workflow` for approved repeatable chains.",
+            "5. After investigation, submit source references, findings, test outcomes, and unresolved questions to `create_engineering_report(...)` for a durable evidence-linked report.",
         ]
     )
 
@@ -545,6 +549,78 @@ def manage_context(
             "status": "error",
             "error": f"Unknown action '{action}'. Supported actions: 'get', 'set', 'push', 'pop', 'clear', 'session_info', 'list_sessions'.",
         }
+
+
+@mcp.tool()
+def plan_engineering_task(
+    task: str,
+    project_path: Optional[str] = None,
+    max_tools_per_stage: int = 4,
+) -> Dict[str, Any]:
+    """
+    Convert a natural-language engineering objective into a transparent, multi-server investigation plan.
+
+    Classifies the task, maps stages to installed MCP capabilities, and recommends matching child tools.
+    Planning only: this tool does not execute child tools, run commands, change files, or access databases.
+    Review the returned plan before taking any execution action.
+
+    Args:
+        task: Engineering objective, e.g. "Audit the author submission lifecycle end to end".
+        project_path: Optional project/repository path to record as the intended scope. This does not
+            configure workspace context or cause project files to be read.
+        max_tools_per_stage: Maximum matching tool recommendations per stage (1-10, default 4).
+    """
+    return build_engineering_plan(
+        task=task,
+        project_path=project_path,
+        max_tools_per_stage=max_tools_per_stage,
+    )
+
+
+@mcp.tool()
+def create_engineering_report(
+    task: str,
+    project_path: str,
+    intent: str = "",
+    plan_id: str = "",
+    planned_stage_ids: Optional[List[str]] = None,
+    evidence: Optional[List[Dict[str, Any]]] = None,
+    findings: Optional[List[Dict[str, Any]]] = None,
+    test_results: Optional[List[Dict[str, Any]]] = None,
+    unresolved_questions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Validate agent-collected engineering evidence and write a durable JSON + Markdown report.
+
+    Evidence records identify the stage, source MCP server/tool, status, and factual summary.
+    Optional source_refs must point to existing project-relative files and valid line ranges.
+    Findings link to evidence IDs (E001, E002, ...); test results are recorded separately.
+
+    Writes only beneath <project_path>/.mws/reports/engineering/. It does not execute child
+    tools, run tests, access databases, or independently verify submitted claims.
+
+    Args:
+        task: Engineering objective described in the report.
+        project_path: Existing absolute project directory; report output stays inside it.
+        intent: Intent returned by plan_engineering_task.
+        plan_id: Plan ID returned by plan_engineering_task, if available.
+        planned_stage_ids: Stage IDs from the plan; evidence records must use one of these IDs when supplied.
+        evidence: Up to 100 records with stage_id, server, tool, status, summary, source_refs.
+        findings: Up to 100 findings with title, severity, status, description, evidence_ids.
+        test_results: Up to 100 test summaries with suite, status, summary, and optional counts.
+        unresolved_questions: Questions that remain unanswered after investigation.
+    """
+    return build_engineering_report(
+        task=task,
+        project_path=project_path,
+        intent=intent,
+        plan_id=plan_id,
+        planned_stage_ids=planned_stage_ids,
+        evidence=evidence,
+        findings=findings,
+        test_results=test_results,
+        unresolved_questions=unresolved_questions,
+    )
 
 
 @mcp.tool()

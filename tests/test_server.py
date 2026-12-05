@@ -24,6 +24,7 @@ from mcp_win_stdio.server.discovery import discover_available_servers
 from mcp_win_stdio.server.process_pool import GLOBAL_POOL, MCPProcess, ProcessPool
 from mcp_win_stdio.server.server import (
     call_tool,
+    create_engineering_report,
     delete_workflow,
     describe_tool,
     get_active_sessions,
@@ -33,6 +34,7 @@ from mcp_win_stdio.server.server import (
     list_server_resources,
     list_servers,
     list_workflows,
+    plan_engineering_task,
     read_server_resource,
     run_workflow,
     save_workflow,
@@ -74,6 +76,61 @@ def test_server_catalog():
     tsc_entry = catalog["servers"]["tsc"]
     assert tsc_entry["tool_count"] == 12
     assert "list_projects" in tsc_entry["tools"]
+
+
+def test_plan_engineering_task_gateway_delegates_without_executing(monkeypatch):
+    """Verify the MCP gateway tool delegates to the planning-only implementation."""
+    import mcp_win_stdio.server.server as gateway_module
+
+    expected = {"status": "plan_ready", "execution_started": False}
+    captured = {}
+
+    def fake_planner(**kwargs):
+        captured.update(kwargs)
+        return expected
+
+    monkeypatch.setattr(gateway_module, "build_engineering_plan", fake_planner)
+    result = plan_engineering_task(
+        task="Audit the author submission lifecycle",
+        project_path="E:/projects/ijitest",
+        max_tools_per_stage=2,
+    )
+
+    assert result is expected
+    assert captured == {
+        "task": "Audit the author submission lifecycle",
+        "project_path": "E:/projects/ijitest",
+        "max_tools_per_stage": 2,
+    }
+
+
+def test_create_engineering_report_gateway_delegates_to_validator(monkeypatch):
+    """Verify report creation is delegated to the validating report writer."""
+    import mcp_win_stdio.server.server as gateway_module
+
+    expected = {"status": "created", "report_id": "eng-test"}
+    captured = {}
+
+    def fake_report_writer(**kwargs):
+        captured.update(kwargs)
+        return expected
+
+    monkeypatch.setattr(gateway_module, "build_engineering_report", fake_report_writer)
+    result = create_engineering_report(
+        task="Audit the author submission lifecycle",
+        project_path="E:/projects/ijitest",
+        intent="engineering_audit",
+        plan_id="plan-abc",
+        planned_stage_ids=["trace"],
+        evidence=[{"stage_id": "trace", "server": "explorer", "tool": "read_file"}],
+    )
+
+    assert result is expected
+    assert captured["task"] == "Audit the author submission lifecycle"
+    assert captured["project_path"] == "E:/projects/ijitest"
+    assert captured["plan_id"] == "plan-abc"
+    assert captured["planned_stage_ids"] == ["trace"]
+    assert len(captured["evidence"]) == 1
 
 
 def test_search_tools():
@@ -347,6 +404,8 @@ def test_mcp_capability_gateway_tools_are_registered():
         "read_server_resource",
         "list_server_prompts",
         "get_server_prompt",
+        "plan_engineering_task",
+        "create_engineering_report",
     }.issubset(tool_names)
 
 
@@ -900,7 +959,7 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
 
     tools_map = srv_mod.mcp._tool_manager._tools
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
-    assert len(tools_map) == 18
+    assert len(tools_map) == 20
     for tool_name in ("search_tools", "call_tool", "call_server"):
         assert "Installed servers available via mws:" not in tools_map[tool_name].description
 
