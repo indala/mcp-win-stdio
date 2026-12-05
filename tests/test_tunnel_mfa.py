@@ -120,9 +120,10 @@ def test_enrollment_works_before_enforcement_and_preserves_policy(tmp_path):
     state_file = tmp_path / "tunnel_mfa_state.json"
     mgr = TOTPManager(state_path=state_file, protector=_TestSecretProtector(), now_fn=clock)
 
-    # Enforcing policies fail closed before enrollment
+    # Only pin_only can start before enrollment.
     mgr.validate_policy_readiness(MFA_POLICY_PIN_ONLY)
-    mgr.validate_policy_readiness(MFA_POLICY_PIN_OR_TOTP)
+    with pytest.raises(MFAPolicyError):
+        mgr.validate_policy_readiness(MFA_POLICY_PIN_OR_TOTP)
     with pytest.raises(MFAPolicyError):
         mgr.validate_policy_readiness(MFA_POLICY_TOTP_REQUIRED)
     with pytest.raises(MFAPolicyError):
@@ -151,6 +152,7 @@ def test_enrollment_works_before_enforcement_and_preserves_policy(tmp_path):
     assert status["recovery_codes_remaining"] == 10
 
     # Now enforcing policies pass readiness
+    mgr.validate_policy_readiness(MFA_POLICY_PIN_OR_TOTP)
     mgr.validate_policy_readiness(MFA_POLICY_TOTP_REQUIRED)
     mgr.validate_policy_readiness(MFA_POLICY_PIN_AND_TOTP)
 
@@ -160,6 +162,61 @@ def test_enrollment_works_before_enforcement_and_preserves_policy(tmp_path):
     for c in codes:
         assert c not in raw_disk
         assert c.replace("-", "") not in raw_disk
+
+
+def test_cancel_enrollment_discards_only_pending_credential(tmp_path):
+    clock = _FakeClock()
+    mgr = TOTPManager(
+        state_path=tmp_path / "tunnel_mfa_state.json",
+        protector=_TestSecretProtector(),
+        now_fn=clock,
+    )
+    pending = mgr.start_enrollment()
+
+    mgr.cancel_enrollment()
+
+    status = mgr.get_status()
+    assert status["pending_enrollment"] is False
+    assert status["enrolled"] is False
+    assert pending["secret_b32"]
+
+
+def test_automatic_enrollment_cannot_replace_active_credential(tmp_path):
+    clock = _FakeClock()
+    mgr = TOTPManager(
+        state_path=tmp_path / "tunnel_mfa_state.json",
+        protector=_TestSecretProtector(),
+        now_fn=clock,
+    )
+    original = mgr.start_enrollment(account_name="original")
+    original_secret = decode_base32_secret(original["secret_b32"])
+    original_code = compute_totp(original_secret, int(clock()) // TOTP_PERIOD_SECONDS)
+    mgr.confirm_enrollment(original_code)
+
+    with pytest.raises(MFAError, match="will not replace"):
+        mgr.start_enrollment(account_name="replacement")
+
+    replacement = mgr.start_enrollment(
+        account_name="replacement",
+        allow_active_replacement=True,
+    )
+    with pytest.raises(MFAError, match="not permitted to replace"):
+        mgr.confirm_enrollment(
+            compute_totp(
+                decode_base32_secret(replacement["secret_b32"]),
+                int(clock()) // TOTP_PERIOD_SECONDS,
+            )
+        )
+
+    replacement_codes = mgr.confirm_enrollment(
+        compute_totp(
+            decode_base32_secret(replacement["secret_b32"]),
+            int(clock()) // TOTP_PERIOD_SECONDS,
+        ),
+        allow_active_replacement=True,
+    )
+    assert mgr.get_status()["account_name"] == "replacement"
+    assert mgr.get_status()["recovery_codes_remaining"] == len(replacement_codes)
 
 
 def test_totp_skew_and_atomic_replay_protection(tmp_path):
@@ -321,7 +378,8 @@ def test_inaccessible_state_and_symlink_fail_closed(tmp_path, monkeypatch):
 
     # Genuine missing file
     assert mgr.get_status()["enrolled"] is False
-    mgr.validate_policy_readiness(MFA_POLICY_PIN_OR_TOTP)
+    with pytest.raises(MFAPolicyError):
+        mgr.validate_policy_readiness(MFA_POLICY_PIN_OR_TOTP)
     assert mgr.reset(reason="operator_reset") is False
 
     # Enroll so a real state file exists

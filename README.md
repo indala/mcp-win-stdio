@@ -305,12 +305,12 @@ Full threat model and implementation details live in [Security Architecture & De
 - **Granular scope filtering:** `ToolScopeFilter` (`--allow-servers`, `--disallow-servers`, `--allow-tools`, `--disallow-tools`) restricts exposed servers and tools on both `mws server` and `mws tunnel`.
 - **Session isolation:** `SessionContext` isolates active database/SSH/workbook/Terminal settings and Workspace Aliases per transport session ID.
 - **Environment & secret handling:** Configured Terminal `env` values, OAuth signing keys, TOTP secrets, and recovery codes are masked from context snapshots/summaries and audit logs (`~/.mcp-win-stdio/logs/audit.jsonl`). TOTP secrets are sealed with Windows DPAPI on Windows.
-- **Tunnel authentication & MFA:** Supports OAuth 2.0 PKCE (`S256`) with terminal 6-digit Host-Owner Approval PIN, optional TOTP MFA policies (`pin_only` default, `pin_or_totp`, `totp_required`, `pin_and_totp` managed via `mws tunnel mfa` or the interactive tunnel menu), persistent DCR/signing state (`tunnel_oauth_state.json`), and bearer tokens.
+- **Tunnel authentication & MFA:** Supports OAuth 2.0 PKCE (`S256`) with terminal 6-digit Host-Owner Approval PIN and four MFA policies (`pin_only` default, `pin_or_totp`, `totp_required`, `pin_and_totp`). The three TOTP policies require an enrolled credential; `mws tunnel` guides first-time enrollment before starting the bridge. Enrollment, status, recovery-code regeneration, and reset are managed with `mws tunnel mfa`.
 
 ### Implementation Status & Honest Guarantees
 
 - **Implemented & tested:** Gateway routing, lazy process pooling, Windows Job Object cleanup, `read_only` / `read_write` permission enforcement, `ToolScopeFilter`, `SessionContext` isolation, Terminal Workspace Aliases + `MWS_TERMINAL_ALLOWED_ROOTS`, OAuth 2.0 PKCE + PIN + TOTP MFA, and DCR state persistence across process restarts.
-- **Requires configuration / environment:** `MWS_TERMINAL_ALLOWED_ROOTS` must be set by the administrator to restrict Terminal paths; Office COM tools require local Excel/Word; `cloudflare`/`ngrok` tunnels require the corresponding tunnel binary; TOTP MFA requires interactive enrollment (`mws tunnel mfa enroll`).
+- **Requires configuration / environment:** `MWS_TERMINAL_ALLOWED_ROOTS` must be set by the administrator to restrict Terminal paths; Office COM tools require local Excel/Word; `cloudflare`/`ngrok` tunnels require the corresponding tunnel binary; first-time TOTP enrollment requires an interactive terminal and compatible authenticator app.
 - **What MWS does NOT guarantee:**
   - MWS is **not** a kernel sandbox or VM: when `read_write` is enabled, local tools (`terminal_run`, `write_file`, `ssh_exec`) execute with the host user's OS privileges.
   - Secret redaction masks configured secret-named env vars and structured token patterns (`Bearer ...`, `KEY=val`, URI credentials); it does **not** guarantee detection of arbitrary unprefixed secrets printed to stdout.

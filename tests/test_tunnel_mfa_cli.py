@@ -21,6 +21,7 @@ from mcp_win_stdio.core.tunnel_auth.mfa import (
     MFA_POLICY_PIN_OR_TOTP,
     MFA_POLICY_TOTP_REQUIRED,
     TOTP_PERIOD_SECONDS,
+    MFAPolicyError,
     TOTPManager,
     compute_totp,
     decode_base32_secret,
@@ -190,6 +191,32 @@ def test_cmd_tunnel_auth_none_default_pin_only_still_works(
     assert "UNAUTHENTICATED PUBLIC TUNNEL" in capsys.readouterr().out
 
 
+def test_mfa_readiness_failure_at_provider_start_stops_started_local_bridge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_mgr = MagicMock()
+    mock_mgr.auth_mode = "bearer"
+    mock_mgr.mode = "read_only"
+    mock_mgr.token = "test-token"
+    mock_mgr.start_tunnel.side_effect = MFAPolicyError("MFA state changed before provider startup")
+
+    with (
+        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "bearer", "--yes"]),
+        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
+        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
+        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
+        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+
+    assert exc.value.code == 1
+    mock_mgr.start_local_bridge.assert_called_once()
+    mock_mgr.start_tunnel.assert_called_once()
+    mock_mgr.stop.assert_called_once()
+    assert "Failed to establish cloudflare tunnel" in capsys.readouterr().err
+
+
 def test_cmd_tunnel_totp_required_fails_before_bridge_when_not_enrolled(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -284,6 +311,26 @@ def test_cmd_tunnel_totp_required_starts_when_enrolled(
     assert "totp_required" in out
 
 
+def test_tunnel_manager_guards_bridge_and_provider_startup_without_ready_mfa(
+    tmp_path: Path,
+) -> None:
+    from mcp_win_stdio.core.tunnel import MwsTunnelManager
+
+    mfa_mgr = _make_manager(tmp_path)
+    manager = MwsTunnelManager(
+        auth_mode="oauth",
+        mfa_policy=MFA_POLICY_PIN_OR_TOTP,
+        mfa_manager=mfa_mgr,
+    )
+
+    with pytest.raises(MFAPolicyError):
+        manager.start_local_bridge()
+    with pytest.raises(MFAPolicyError):
+        manager.start_direct_tunnel()
+
+    assert manager._uvicorn_server is None
+
+
 # ---------------------------------------------------------------------------
 # `mws tunnel mfa` subcommands
 # ---------------------------------------------------------------------------
@@ -341,7 +388,7 @@ def test_cli_mfa_enroll_and_status_json_never_exposes_secrets(
         assert forbidden_key not in parsed
 
 
-def test_cli_mfa_enroll_invalid_code_fails_without_activating(
+def test_cli_mfa_enroll_invalid_code_retries_and_cancellation_discards_pending_state(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -351,14 +398,17 @@ def test_cli_mfa_enroll_invalid_code_fails_without_activating(
         patch.object(sys.stdin, "isatty", return_value=True),
         patch.object(sys.stdout, "isatty", return_value=True),
         patch("mcp_win_stdio.core.tunnel_auth.mfa.TOTPManager", return_value=mfa_mgr),
-        patch("builtins.input", return_value="000000"),
+        patch("builtins.input", side_effect=["000000", KeyboardInterrupt]),
     ):
         with pytest.raises(SystemExit) as exc:
             cli.main()
 
     assert exc.value.code == 1
-    assert "confirmation failed" in capsys.readouterr().err.lower()
+    captured = capsys.readouterr()
+    assert "Please try again" in captured.out
+    assert "pending credential was discarded" in captured.out
     assert mfa_mgr.get_status()["enrolled"] is False
+    assert mfa_mgr.get_status()["pending_enrollment"] is False
 
 
 def test_render_totp_qr_ascii_outputs_scannable_blocks() -> None:
@@ -369,7 +419,7 @@ def test_render_totp_qr_ascii_outputs_scannable_blocks() -> None:
     rendered = cli._render_totp_qr_ascii(synthetic_uri)
     lines = [line for line in rendered.splitlines() if line]
     assert len(lines) >= 15
-    assert any(ch in rendered for ch in ("█", "▄", "▀"))
+    assert set(rendered) <= set("# \n")
 
 
 def test_cli_mfa_enroll_renders_qr_for_exact_provisioning_uri_and_never_logs_or_writes_qr(
@@ -411,7 +461,7 @@ def test_cli_mfa_enroll_renders_qr_for_exact_provisioning_uri_and_never_logs_or_
     pre_prompt_out = observed["pre_prompt_out"]
     mock_qr.assert_called_once_with(observed["provisioning_uri"])
     assert "Scan this QR code using your authenticator app:" in pre_prompt_out
-    assert any(ch in pre_prompt_out for ch in ("█", "▄", "▀"))
+    assert "##" in pre_prompt_out
     assert "Secret (Base32):" in pre_prompt_out
     assert "Issuer:" in pre_prompt_out and "MyMWS" in pre_prompt_out
     assert "Account:" in pre_prompt_out and "alice" in pre_prompt_out
@@ -427,12 +477,21 @@ def test_cli_mfa_enroll_renders_qr_for_exact_provisioning_uri_and_never_logs_or_
     ]
 
 
-def test_cli_mfa_enroll_qr_render_error_fails_explicitly_without_activating(
+def test_cli_mfa_enroll_qr_render_error_offers_manual_setup(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    mfa_mgr = _make_manager(tmp_path)
+    now_val = 1_700_000_000.0
+    mfa_mgr = _make_manager(tmp_path, now_val=now_val)
+    observed_output: list[str] = []
+
+    def _manual_code(_prompt: str) -> str:
+        output = capsys.readouterr().out
+        observed_output.append(output)
+        secret_b32 = _extract_secret_b32(output)
+        return compute_totp(decode_base32_secret(secret_b32), int(now_val) // TOTP_PERIOD_SECONDS)
+
     with (
         caplog.at_level(logging.DEBUG),
         patch.object(sys, "argv", ["mws", "tunnel", "mfa", "enroll"]),
@@ -440,18 +499,20 @@ def test_cli_mfa_enroll_qr_render_error_fails_explicitly_without_activating(
         patch.object(sys.stdout, "isatty", return_value=True),
         patch("mcp_win_stdio.core.tunnel_auth.mfa.TOTPManager", return_value=mfa_mgr),
         patch("mcp_win_stdio.cli._render_totp_qr_ascii", side_effect=RuntimeError("qr render boom")),
-        patch("builtins.input") as mock_input,
+        patch("builtins.input", side_effect=_manual_code) as mock_input,
     ):
-        with pytest.raises(SystemExit) as exc:
-            cli.main()
+        cli.main()
 
-    assert exc.value.code == 1
     captured = capsys.readouterr()
-    assert "failed to render totp qr code" in captured.err.lower()
+    enrollment_output = "".join(observed_output) + captured.out
+    assert "QR rendering is unavailable" in enrollment_output
+    assert "Set up your authenticator manually" in enrollment_output
+    assert "Provisioning URI:" in enrollment_output
     assert "otpauth://" not in captured.err
     assert "otpauth://" not in caplog.text
-    mock_input.assert_not_called()
-    assert mfa_mgr.get_status()["enrolled"] is False
+    mock_input.assert_called_once()
+    assert mfa_mgr.get_status()["enrolled"] is True
+    assert mfa_mgr.get_status()["pending_enrollment"] is False
 
 
 def test_cli_mfa_enroll_rejects_non_tty_before_start_enrollment(
@@ -888,7 +949,62 @@ def test_startup_pin_or_totp_yes_enrolls_then_starts_tunnel(
     assert "MWS REMOTE MCP TUNNEL IS LIVE" in out
 
 
-def test_startup_pin_or_totp_no_skips_and_continues_with_pin(
+def test_interactive_preflight_enrolls_before_starting_with_saved_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now_val = 1_700_000_000.0
+    mfa_mgr = _make_manager(tmp_path, now_val=now_val)
+    mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
+    order: list[str] = []
+    observed_output: list[str] = []
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps({"tunnel": {"provider": "ngrok", "auth_mode": "oauth", "mfa_policy": "pin_or_totp"}}),
+        encoding="utf-8",
+    )
+
+    def _track_bridge() -> None:
+        assert mfa_mgr.get_status()["enrolled"] is True
+        order.append("bridge")
+
+    def _track_tunnel(**_kwargs: Any) -> str:
+        order.append("tunnel")
+        return "https://example.ngrok.app"
+
+    mock_mgr.start_local_bridge.side_effect = _track_bridge
+    mock_mgr.start_tunnel.side_effect = _track_tunnel
+
+    def _interactive_input(prompt: str = "") -> str:
+        if prompt.startswith("Select an option"):
+            return "1"
+        output = capsys.readouterr().out
+        observed_output.append(output)
+        order.append("enrollment")
+        secret_b32 = _extract_secret_b32(output)
+        return compute_totp(decode_base32_secret(secret_b32), int(now_val) // TOTP_PERIOD_SECONDS)
+
+    monkeypatch.chdir(tmp_path)
+    with (
+        patch.object(sys, "argv", ["mws", "tunnel"]),
+        patch.object(sys.stdin, "isatty", return_value=True),
+        patch.object(sys.stdout, "isatty", return_value=True),
+        patch("mcp_win_stdio.core.config.CONFIG_FILE", config_file),
+        patch("mcp_win_stdio.core.config.get_workspace_config_path", return_value=(None, False)),
+        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
+        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
+        patch("builtins.input", side_effect=_interactive_input),
+        patch("time.sleep", side_effect=KeyboardInterrupt),
+    ):
+        cli.main()
+
+    assert order == ["enrollment", "bridge", "tunnel"]
+    assert mfa_mgr.get_status()["enrolled"] is True
+    assert "MFA Policy:       pin_or_totp" in "".join(observed_output)
+
+
+def test_startup_pin_or_totp_cannot_skip_required_enrollment(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -903,21 +1019,23 @@ def test_startup_pin_or_totp_no_skips_and_continues_with_pin(
         patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
         patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", return_value="n"),
+        patch("builtins.input", side_effect=KeyboardInterrupt),
         patch("time.sleep", side_effect=KeyboardInterrupt),
     ):
-        cli.main()
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
 
+    assert exc.value.code == 1
     assert mfa_mgr.get_status()["enrolled"] is False
-    mock_mgr.start_local_bridge.assert_called_once()
-    mock_mgr.start_tunnel.assert_called_once()
+    assert mfa_mgr.get_status()["pending_enrollment"] is False
+    mock_mgr.start_local_bridge.assert_not_called()
+    mock_mgr.start_tunnel.assert_not_called()
     out = capsys.readouterr().out
-    assert "Would you like to set up an authenticator now?" in out
-    assert "Continuing with host-owner PIN authentication." in out
-    assert "MWS REMOTE MCP TUNNEL IS LIVE" in out
+    assert "requires TOTP authentication" in out
+    assert "Continuing with host-owner PIN authentication." not in out
 
 
-@pytest.mark.parametrize("policy", [MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
+@pytest.mark.parametrize("policy", [MFA_POLICY_PIN_OR_TOTP, MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
 def test_startup_mandatory_policies_trigger_enrollment_before_bridge_and_continue(
     policy: str,
     tmp_path: Path,
@@ -969,16 +1087,31 @@ def test_startup_mandatory_policies_trigger_enrollment_before_bridge_and_continu
     assert "MWS REMOTE MCP TUNNEL IS LIVE" in out
 
 
-@pytest.mark.parametrize("policy", [MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
+@pytest.mark.parametrize("policy", [MFA_POLICY_PIN_OR_TOTP, MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
 def test_startup_mandatory_invalid_code_or_cancel_prevents_tunnel_startup(
     policy: str,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mfa_mgr = _make_manager(tmp_path)
+    now_val = 1_700_000_000.0
+    mfa_mgr = _make_manager(tmp_path, now_val=now_val)
     mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
 
-    # Invalid 6-digit code
+    # A bad code is reported and retried; only a verified code allows startup.
+    secret_b32: list[str] = []
+    entered_codes = 0
+
+    def _invalid_then_valid(_prompt: str = "") -> str:
+        nonlocal entered_codes
+        entered_codes += 1
+        if entered_codes == 1:
+            secret_b32.append(_extract_secret_b32(capsys.readouterr().out))
+            return "000000"
+        return compute_totp(
+            decode_base32_secret(secret_b32[0]),
+            int(now_val) // TOTP_PERIOD_SECONDS,
+        )
+
     with (
         patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
         patch.object(sys.stdin, "isatty", return_value=True),
@@ -987,18 +1120,20 @@ def test_startup_mandatory_invalid_code_or_cancel_prevents_tunnel_startup(
         patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
         patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
         patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", return_value="000000"),
+        patch("builtins.input", side_effect=_invalid_then_valid),
+        patch("time.sleep", side_effect=KeyboardInterrupt),
     ):
-        with pytest.raises(SystemExit) as exc:
-            cli.main()
+        cli.main()
 
-    assert exc.value.code == 1
-    assert "confirmation failed" in capsys.readouterr().err.lower()
-    assert mfa_mgr.get_status()["enrolled"] is False
-    mock_mgr.start_local_bridge.assert_not_called()
-    mock_mgr.start_tunnel.assert_not_called()
+    assert entered_codes == 2
+    assert mfa_mgr.get_status()["enrolled"] is True
+    mock_mgr.start_local_bridge.assert_called_once()
+    mock_mgr.start_tunnel.assert_called_once()
+    assert "Please try again" in capsys.readouterr().out
 
     # Cancelled (KeyboardInterrupt)
+    cancelled_mfa_mgr = _make_manager(tmp_path / "cancelled")
+    cancelled_mgr = _make_mock_tunnel_mgr(cancelled_mfa_mgr)
     with (
         patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
         patch.object(sys.stdin, "isatty", return_value=True),
@@ -1006,16 +1141,17 @@ def test_startup_mandatory_invalid_code_or_cancel_prevents_tunnel_startup(
         patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
         patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
         patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
+        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=cancelled_mgr),
         patch("builtins.input", side_effect=KeyboardInterrupt),
     ):
         with pytest.raises(SystemExit) as exc2:
             cli.main()
 
     assert exc2.value.code == 1
-    assert mfa_mgr.get_status()["enrolled"] is False
-    mock_mgr.start_local_bridge.assert_not_called()
-    mock_mgr.start_tunnel.assert_not_called()
+    assert cancelled_mfa_mgr.get_status()["enrolled"] is False
+    assert cancelled_mfa_mgr.get_status()["pending_enrollment"] is False
+    cancelled_mgr.start_local_bridge.assert_not_called()
+    cancelled_mgr.start_tunnel.assert_not_called()
 
 
 @pytest.mark.parametrize("policy", [MFA_POLICY_PIN_OR_TOTP, MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
@@ -1051,7 +1187,7 @@ def test_startup_already_enrolled_does_not_prompt_or_overwrite_state(
     assert (tmp_path / "tunnel_mfa_state.json").read_text(encoding="utf-8") == state_before
 
 
-@pytest.mark.parametrize("policy", [MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
+@pytest.mark.parametrize("policy", [MFA_POLICY_PIN_OR_TOTP, MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP])
 def test_startup_non_interactive_mandatory_exits_safely_before_bridge(
     policy: str,
     tmp_path: Path,
@@ -1075,6 +1211,6 @@ def test_startup_non_interactive_mandatory_exits_safely_before_bridge(
     assert exc.value.code == 1
     err = capsys.readouterr().err
     assert "requires an enrolled TOTP credential" in err
-    assert "mws tunnel mfa enroll" in err
+    assert "interactive terminal" in err
     mock_mgr.start_local_bridge.assert_not_called()
     mock_mgr.start_tunnel.assert_not_called()

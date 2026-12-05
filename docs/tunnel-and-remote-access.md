@@ -34,6 +34,8 @@ To start the tunnel with OAuth 2.0 PKCE authentication in read-only mode:
 mws tunnel
 ```
 
+For OAuth MFA, `pin_or_totp`, `totp_required`, and `pin_and_totp` all require an active TOTP credential. If one is missing, `mws tunnel` pauses before starting the local bridge and guides you through enrollment in the same terminal session. Enrollment cancellation or failure aborts startup; the selected policy is never downgraded. `pin_only` does not require TOTP enrollment.
+
 When launched:
 1. `mws` runs an interactive pre-flight review displaying active safety limits.
 2. It provisions your selected endpoint (`cloudflare`, `ngrok`, or `direct` HTTPS) and displays your public URL:
@@ -128,7 +130,7 @@ mws tunnel --type direct
 | **SSL Cert** | `--ssl-certfile <PATH>` | Path to TLS certificate (`.pem`/`.crt`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_cert.pem` |
 | **SSL Key** | `--ssl-keyfile <PATH>` | Path to TLS private key (`.pem`/`.key`) for `direct` HTTPS mode. | `~/.mcp-win-stdio/certs/direct_key.pem` |
 | **Auth Mode** | `--auth, -a {oauth,bearer,none}` | Authentication mechanism required by the tunnel bridge (`--auth` > `tunnel.auth_mode` > `oauth`). | `bearer` (via `config.json`) |
-| **MFA Policy** | `--mfa-policy {pin_only,pin_or_totp,totp_required,pin_and_totp}` | OAuth approval MFA policy (`pin_only` default; non-`pin_only` requires `--auth oauth`). | `pin_only` (or `tunnel.mfa_policy`) |
+| **MFA Policy** | `--mfa-policy {pin_only,pin_or_totp,totp_required,pin_and_totp}` | OAuth approval policy (`pin_only` needs no TOTP; all other policies require an active TOTP credential and automatically guide enrollment during interactive startup). | `pin_only` (or `tunnel.mfa_policy`) |
 | **Access Mode** | `--mode, -m {read_only,read_write}` | Global permission ceiling for tool execution. | `read_only` |
 | **Port** | `--port, -p <PORT>` | Local bridge port for the internal Streamable HTTP server. | `8080` |
 | **Token** | `--token, -t <TOKEN>` | Custom Bearer token (when `--auth bearer` is active). | Auto-generated |
@@ -217,9 +219,11 @@ Remote OAuth approvals (`mws tunnel --auth oauth`) support local TOTP (RFC 6238)
 | Policy | Behavior at `/oauth/authorize` & `/oauth/approve` |
 | :--- | :--- |
 | `pin_only` (default) | Host-owner 6-digit terminal PIN only (existing default behavior). |
-| `pin_or_totp` | Generates a terminal PIN; operator may approve with **either** the PIN **or** a TOTP/recovery code (no PIN fallback if an invalid MFA code is submitted). |
+| `pin_or_totp` | Requires an enrolled TOTP credential. Generates a terminal PIN; operator may approve with **either** the PIN **or** a TOTP/recovery code (no PIN fallback if an invalid MFA code is submitted). |
 | `totp_required` | **No terminal PIN is generated.** Operator must approve using a live 6-digit TOTP code or one-time recovery code. |
 | `pin_and_totp` | Requires **both** the 6-digit terminal PIN **and** a live TOTP/recovery code. PIN is verified before any MFA check or cooldown state update. |
+
+`totp_required` and `pin_and_totp` also require enrollment before startup. When any of these three policies is selected without an active credential, the interactive pre-flight and direct `mws tunnel` startup use the same guided enrollment flow before creating the local bridge or exposing a tunnel. If no interactive terminal is available, startup fails closed; run the command interactively rather than weakening the policy.
 
 Configuration precedence is strictly:
 1. Explicit CLI flag (`--mfa-policy`)
@@ -234,7 +238,7 @@ Invalid configured values fail explicitly at startup instead of silently falling
   ```powershell
   mws tunnel mfa enroll
   ```
-  Renders a scannable QR code directly in your interactive terminal (generated locally from the `otpauth://` provisioning URI without external services) for compatible authenticator apps such as Google Authenticator, Microsoft Authenticator, or 2FAS. The Base32 secret and provisioning URI are also displayed for manual setup. The command then verifies a live 6-digit code from your authenticator app, activates enrollment, and prints one-time recovery codes **once**. Store those recovery codes securely offline—they are not shown again and are required for emergency recovery if you lose access to your authenticator device.
+  Renders a scannable ASCII QR code directly in your interactive terminal (generated locally from the `otpauth://` provisioning URI without external services) for compatible authenticator apps such as Google Authenticator, Microsoft Authenticator, or 2FAS. The Base32 secret and provisioning URI are also displayed for manual setup. If QR rendering is unavailable, the command clearly falls back to those manual setup details. It verifies a live 6-digit code, activates enrollment, and prints one-time recovery codes **once**. Store those recovery codes securely offline—they are not shown again and are required for emergency recovery if you lose access to your authenticator device.
 * **Check MFA status:**
   ```powershell
   mws tunnel mfa status
@@ -252,7 +256,7 @@ Invalid configured values fail explicitly at startup instead of silently falling
   mws tunnel mfa reset --reason corrupt_state
   mws tunnel mfa reset --reason dpapi_unreadable
   ```
-  Requires an interactive terminal (TTY) and exact typed confirmation (`RESET MFA`). Removes `~/.mcp-win-stdio/tunnel_mfa_state.json` while **preserving** `tunnel.mfa_policy` in `config.json`. If an enforcing policy (`totp_required` or `pin_and_totp`) is configured, re-run `mws tunnel mfa enroll` before starting the tunnel.
+  Requires an interactive terminal (TTY) and exact typed confirmation (`RESET MFA`). Removes `~/.mcp-win-stdio/tunnel_mfa_state.json` while **preserving** `tunnel.mfa_policy` in `config.json`. If `pin_or_totp`, `totp_required`, or `pin_and_totp` is configured, tunnel startup automatically guides enrollment in an interactive terminal.
 
 ### Client ID Metadata Documents (CIMD) & `private_key_jwt`
 

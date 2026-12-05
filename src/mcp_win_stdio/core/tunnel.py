@@ -638,6 +638,8 @@ class MwsTunnelManager:
         """Launch uvicorn StreamableHTTP server with configured auth provider in a worker thread."""
         from mcp.server.transport_security import TransportSecuritySettings
 
+        self._validate_mfa_readiness()
+
         if self.provider == "direct":
             allowed_hosts: List[str] = ["localhost:*", "127.0.0.1:*", "[::1]:*"]
             if self.configured_public_url:
@@ -721,6 +723,7 @@ class MwsTunnelManager:
         """
         Spawn cloudflared quick tunnel and parse the generated public trycloudflare.com URL.
         """
+        self._validate_mfa_readiness()
         if not self.is_cloudflared_installed():
             raise FileNotFoundError(
                 "cloudflared binary not found in PATH. "
@@ -815,6 +818,7 @@ class MwsTunnelManager:
         """
         Spawn ngrok HTTP tunnel and parse the generated public HTTPS URL from JSON logs.
         """
+        self._validate_mfa_readiness()
         if not self.is_ngrok_installed():
             raise FileNotFoundError(
                 "ngrok binary not found in PATH. "
@@ -942,6 +946,7 @@ class MwsTunnelManager:
         """
         Configure direct HTTP/HTTPS exposure without a third-party tunnel binary.
         """
+        self._validate_mfa_readiness()
         explicit = (public_url or self.configured_public_url or "").strip().rstrip("/")
         if explicit:
             resolved_url = explicit
@@ -962,6 +967,24 @@ class MwsTunnelManager:
         if self.provider == "direct":
             return self.start_direct_tunnel()
         return self.start_cloudflare_tunnel(timeout=timeout)
+
+    def _validate_mfa_readiness(self) -> None:
+        """Fail closed before creating a local bridge or exposing a tunnel."""
+        if self.auth_mode != "oauth":
+            return
+
+        from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY, MFAPolicyError
+
+        policy = getattr(self.auth_provider, "mfa_policy", None)
+        if policy is None:
+            raise MFAPolicyError("OAuth provider MFA policy is unavailable.")
+        if policy == MFA_POLICY_PIN_ONLY:
+            return
+
+        mfa_manager = getattr(self.auth_provider, "mfa_manager", None)
+        if mfa_manager is None:
+            raise MFAPolicyError(f"MFA manager is unavailable for policy '{policy}'.")
+        mfa_manager.validate_policy_readiness(policy)
 
     def get_client_config(self) -> Dict[str, Any]:
         """Generate ready-to-paste client JSON configurations for ChatGPT, Gemini, Claude, Cursor."""

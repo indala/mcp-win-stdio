@@ -252,7 +252,7 @@ def test_authorize_pin_only_preserves_existing_behavior(tmp_path: Path, capsys):
 
 
 def test_authorize_pin_or_totp_generates_pin_and_normalized_policy(tmp_path: Path, capsys):
-    mgr = TOTPManager(state_path=tmp_path / "mfa_absent.json", protector=_DummyProtector())
+    mgr = _enroll_manager(tmp_path)
     provider = OAuthProvider(
         state_path=tmp_path / "oauth.json",
         public_url="https://tunnel.example.com",

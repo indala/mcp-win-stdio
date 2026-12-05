@@ -5,7 +5,6 @@ mcp-win-stdio CLI: Windows-optimized Model Context Protocol suite orchestrator.
 import argparse
 import getpass
 import importlib
-import io
 import json
 import logging
 import os
@@ -3337,14 +3336,14 @@ def _render_totp_qr_ascii(provisioning_uri: str) -> str:
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
-        box_size=1,
-        border=2,
+        border=4,
     )
     qr.add_data(provisioning_uri)
     qr.make(fit=True)
-    buf = io.StringIO()
-    qr.print_ascii(out=buf, invert=True)
-    rendered = buf.getvalue()
+    rendered = "\n".join(
+        "".join("##" if module else "  " for module in row)
+        for row in qr.get_matrix()
+    ) + "\n"
     if not rendered.strip():
         raise ValueError("QR renderer produced empty output")
     return rendered
@@ -3356,14 +3355,20 @@ def _run_totp_enrollment(
     account_name: str = "operator",
     issuer: str = "MWS Tunnel",
     startup_guided: bool = False,
+    mfa_policy: Optional[str] = None,
+    allow_active_replacement: bool = False,
 ) -> None:
     """Shared interactive TOTP enrollment flow used by both standalone CLI and tunnel startup."""
-    from mcp_win_stdio.core.tunnel_auth.mfa import MFAError
+    from mcp_win_stdio.core.tunnel_auth.mfa import (
+        MFAError,
+        MFAInvalidEnrollmentCodeError,
+    )
 
     try:
         enrollment = mgr.start_enrollment(
             account_name=account_name,
             issuer=issuer,
+            allow_active_replacement=allow_active_replacement,
         )
     except MFAError as mfa_err:
         print(f"❌ Failed to start MFA enrollment: {mfa_err}", file=sys.stderr)
@@ -3373,18 +3378,17 @@ def _run_totp_enrollment(
         qr_ascii = _render_totp_qr_ascii(enrollment["provisioning_uri"])
     except Exception as qr_err:
         print(
-            f"❌ Failed to render TOTP QR code ({type(qr_err).__name__}). Enrollment was not completed.",
-            file=sys.stderr,
+            f"⚠️  QR rendering is unavailable ({type(qr_err).__name__}); "
+            "continue with the manual setup details below."
         )
-        sys.exit(1)
+        qr_ascii = None
 
     if startup_guided:
         print("\n============================================================")
         print("                 🔐 MWS TUNNEL MFA SETUP                    ")
         print("============================================================")
-        print("\nTOTP authentication has not been configured yet.\n")
-        print("Before starting your tunnel, let's configure your")
-        print("authenticator application.\n")
+        print(f"\nYour selected MFA policy ({mfa_policy}) requires TOTP authentication.")
+        print("No active authenticator credential was found.\n")
         print("You can scan the QR code using:")
         print("  - Google Authenticator")
         print("  - Microsoft Authenticator")
@@ -3397,7 +3401,10 @@ def _run_totp_enrollment(
         print(f" • Account:          {enrollment['account_name']}")
         print("\nScan this QR code using your authenticator app:\n")
 
-    print(qr_ascii, end="" if qr_ascii.endswith("\n") else "\n")
+    if qr_ascii is not None:
+        print(qr_ascii, end="")
+    else:
+        print("Set up your authenticator manually using the Base32 secret or provisioning URI.")
     if startup_guided:
         print("Alternatively, enter the Base32 secret manually:")
     else:
@@ -3413,17 +3420,37 @@ def _run_totp_enrollment(
         if startup_guided
         else "Enter 6-digit TOTP code to confirm enrollment: "
     )
-    try:
-        code = input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nEnrollment cancelled; pending credential was not activated.")
-        sys.exit(1)
+    while True:
+        try:
+            code = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            try:
+                mgr.cancel_enrollment()
+            except MFAError as cleanup_err:
+                print(f"\n❌ Enrollment cancelled, but pending state cleanup failed: {cleanup_err}", file=sys.stderr)
+            else:
+                print("\nEnrollment cancelled; pending credential was discarded.")
+            sys.exit(1)
 
-    try:
-        recovery_codes = mgr.confirm_enrollment(code)
-    except MFAError as mfa_err:
-        print(f"❌ MFA enrollment confirmation failed: {mfa_err}", file=sys.stderr)
-        sys.exit(1)
+        try:
+            recovery_codes = mgr.confirm_enrollment(
+                code,
+                allow_active_replacement=allow_active_replacement,
+            )
+            break
+        except MFAInvalidEnrollmentCodeError as code_err:
+            print(f"❌ {code_err} Please try again.")
+        except MFAError as mfa_err:
+            try:
+                mgr.cancel_enrollment()
+            except MFAError as cleanup_err:
+                print(
+                    f"❌ MFA enrollment failed: {mfa_err}; pending state cleanup also failed: {cleanup_err}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"❌ MFA enrollment failed: {mfa_err}", file=sys.stderr)
+            sys.exit(1)
 
     print("\n✅ TOTP MFA enrollment is now ACTIVE.")
     print("============================================================")
@@ -3439,7 +3466,6 @@ def _ensure_tunnel_mfa_ready(mfa_mgr: Any, mfa_policy: str) -> None:
     """Enforce policy-aware TOTP enrollment readiness before starting the local bridge."""
     from mcp_win_stdio.core.tunnel_auth.mfa import (
         ENFORCING_MFA_POLICIES,
-        MFA_POLICY_PIN_OR_TOTP,
         MFAError,
     )
 
@@ -3455,30 +3481,11 @@ def _ensure_tunnel_mfa_ready(mfa_mgr: Any, mfa_policy: str) -> None:
             if not is_tty:
                 print(
                     f"❌ Tunnel MFA readiness error: MFA policy '{mfa_policy}' requires an enrolled TOTP "
-                    "credential, but no interactive terminal is available. "
-                    "Run 'mws tunnel mfa enroll' in an interactive terminal first.",
+                    "credential, but guided enrollment requires an interactive terminal.",
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            _run_totp_enrollment(mfa_mgr, startup_guided=True)
-        elif mfa_policy == MFA_POLICY_PIN_OR_TOTP and is_tty:
-            print("\nTOTP is not configured.\n")
-            print("Would you like to set up an authenticator now?\n")
-            print("[Y] Yes, configure TOTP")
-            print("[N] No, continue using PIN")
-            while True:
-                try:
-                    choice = input("\nChoice [Y/n]: ").strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    print("\nTunnel start aborted.")
-                    sys.exit(1)
-                if choice in ("", "y", "yes"):
-                    _run_totp_enrollment(mfa_mgr, startup_guided=True)
-                    break
-                if choice in ("n", "no"):
-                    print("Continuing with host-owner PIN authentication.")
-                    break
-                print("Please enter 'Y' to configure TOTP or 'N' to continue using PIN.")
+            _run_totp_enrollment(mfa_mgr, startup_guided=True, mfa_policy=mfa_policy)
 
     try:
         mfa_mgr.validate_policy_readiness(mfa_policy)
@@ -3530,6 +3537,7 @@ def cmd_tunnel_mfa_enroll(args: argparse.Namespace) -> None:
         account_name=getattr(args, "account", "operator"),
         issuer=getattr(args, "issuer", "MWS Tunnel"),
         startup_guided=False,
+        allow_active_replacement=bool(status.get("enrolled")),
     )
 
 
@@ -4479,7 +4487,7 @@ def main() -> None:
         "--mfa-policy",
         choices=["pin_only", "pin_or_totp", "totp_required", "pin_and_totp"],
         default=None,
-        help="OAuth approval MFA policy (default: config tunnel.mfa_policy or 'pin_only')",
+        help="OAuth approval MFA policy; TOTP policies enroll during interactive startup when needed",
     )
     tunnel_subparsers = sub_tunnel.add_subparsers(
         dest="tunnel_action",

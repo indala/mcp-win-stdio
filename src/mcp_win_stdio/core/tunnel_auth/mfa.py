@@ -46,7 +46,11 @@ SUPPORTED_MFA_POLICIES = {
     MFA_POLICY_TOTP_REQUIRED,
     MFA_POLICY_PIN_AND_TOTP,
 }
-ENFORCING_MFA_POLICIES = {MFA_POLICY_TOTP_REQUIRED, MFA_POLICY_PIN_AND_TOTP}
+ENFORCING_MFA_POLICIES = {
+    MFA_POLICY_PIN_OR_TOTP,
+    MFA_POLICY_TOTP_REQUIRED,
+    MFA_POLICY_PIN_AND_TOTP,
+}
 
 # RFC 6238 TOTP parameters
 TOTP_DIGITS = 6
@@ -75,6 +79,10 @@ COOLDOWN_SCHEDULE: Tuple[Tuple[int, int], ...] = (
 
 class MFAError(RuntimeError):
     """Base error for tunnel MFA operations."""
+
+
+class MFAInvalidEnrollmentCodeError(MFAError):
+    """Raised when an enrollment verification code is invalid."""
 
 
 class MFAStateError(MFAError):
@@ -538,20 +546,21 @@ class TOTPManager:
         """
         Fail-closed readiness check for tunnel startup and OAuth authorization.
         - Corrupt/unusable state file ALWAYS raises MFAStateError (even under pin_or_totp).
-        - Enforcing policies (totp_required, pin_and_totp) require an active enrolled credential.
+        - Every non-pin_only policy requires an active enrolled credential.
         """
         norm_policy = normalize_mfa_policy(policy)
         status = self.get_status()
         if norm_policy in ENFORCING_MFA_POLICIES and not status["enrolled"]:
             raise MFAPolicyError(
                 f"MFA policy '{norm_policy}' requires an enrolled TOTP credential, but none is active. "
-                "Run 'mws tunnel mfa enroll' first."
+                "Complete the guided TOTP enrollment before starting the tunnel."
             )
 
     def start_enrollment(
         self,
         account_name: str = "operator",
         issuer: str = "MWS Tunnel",
+        allow_active_replacement: bool = False,
     ) -> Dict[str, Any]:
         """
         Begin TOTP enrollment by generating a pending secret (sealed with the platform protector).
@@ -562,6 +571,10 @@ class TOTPManager:
             state = self._read_and_validate_state_unlocked()
             if state is None:
                 state = self._empty_state()
+            elif state.get("active_secret_enc") and not allow_active_replacement:
+                raise MFAError(
+                    "An active TOTP credential already exists; automatic enrollment will not replace it."
+                )
 
             secret = generate_totp_secret()
             state["pending_secret_enc"] = self._protector.protect(secret)
@@ -581,19 +594,23 @@ class TOTPManager:
                 "issuer": state["issuer"],
             }
 
-    def confirm_enrollment(self, code: str) -> List[str]:
+    def confirm_enrollment(self, code: str, allow_active_replacement: bool = False) -> List[str]:
         """
         Verify a live TOTP code against the pending secret to activate MFA and mint recovery codes.
         Records the matched step atomically to prevent immediate replay.
         """
         cleaned = "".join(str(code or "").split())
         if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
-            raise MFAError(f"TOTP code must be {TOTP_DIGITS} digits.")
+            raise MFAInvalidEnrollmentCodeError(f"TOTP code must be {TOTP_DIGITS} digits.")
 
         with self._thread_lock, self._lock_context():
             state = self._read_and_validate_state_unlocked()
             if state is None or not state.get("pending_secret_enc"):
                 raise MFAError("No pending MFA enrollment found. Run start_enrollment() first.")
+            if state.get("active_secret_enc") and not allow_active_replacement:
+                raise MFAError(
+                    "An active TOTP credential exists; this enrollment is not permitted to replace it."
+                )
 
             pending_secret = self._protector.unprotect(state["pending_secret_enc"])
             current_step = int(self._now_fn()) // TOTP_PERIOD_SECONDS
@@ -608,7 +625,9 @@ class TOTPManager:
 
             if matched_step is None:
                 self._audit("mfa_enroll_failed", status="error", error="invalid_totp_code")
-                raise MFAError("Verification code is invalid. Enrollment was not activated.")
+                raise MFAInvalidEnrollmentCodeError(
+                    "Verification code is invalid. Enrollment was not activated."
+                )
 
             plaintext_codes, code_records = generate_recovery_codes()
             state["active_secret_enc"] = state["pending_secret_enc"]
@@ -623,6 +642,16 @@ class TOTPManager:
 
             self._audit("mfa_enrolled", status="success")
             return plaintext_codes
+
+    def cancel_enrollment(self) -> None:
+        """Discard a pending enrollment without changing an active credential."""
+        with self._thread_lock, self._lock_context():
+            state = self._read_and_validate_state_unlocked()
+            if state is None or state.get("pending_secret_enc") is None:
+                return
+            state["pending_secret_enc"] = None
+            self._persist_state_unlocked(state)
+            self._audit("mfa_enroll_cancelled", status="success")
 
     def verify_totp(self, code: str) -> bool:
         """
