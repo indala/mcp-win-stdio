@@ -1,5 +1,7 @@
 # mcp-win-stdio
 
+mcp-name: io.github.indala/mcp-win-stdio
+
 **A unified, on-demand MCP gateway for managing and using multiple MCP servers across AI development environments.**
 
 [![PyPI Version](https://img.shields.io/pypi/v/mcp-win-stdio.svg)](https://pypi.org/project/mcp-win-stdio/)
