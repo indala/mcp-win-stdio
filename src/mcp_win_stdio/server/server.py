@@ -4,6 +4,7 @@ Universal Dynamic On-Demand MCP Gateway & Tool Router.
 """
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -34,6 +35,9 @@ from mcp_win_stdio.core.workflows import (
 )
 from mcp_win_stdio.core.workflows import (
     save_workflow as core_save_workflow,
+)
+from mcp_win_stdio.core.workflows import (
+    validate_workflow_preflight,
 )
 
 from .catalog import (
@@ -116,7 +120,7 @@ def build_gateway_instructions() -> str:
             "1. For engineering audits, investigations, or feature planning, start with `plan_engineering_task(task=..., project_path=...)` (planning only; it does not execute child tools).",
             "2. Discover exact tools with `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
             "3. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-            "4. Execute one child operation with `call_server(server=..., tool=..., arguments=...)`; use `save_workflow` / `run_workflow` for approved repeatable chains.",
+            "4. Use `parallel_execute(calls=[...])` for bounded batches; independent cross-server calls can overlap, same-server calls remain serialized. Use `save_workflow` / `run_workflow` for reusable chains.",
             "5. After investigation, submit source references, findings, test outcomes, and unresolved questions to `create_engineering_report(...)` for a durable evidence-linked report.",
         ]
     )
@@ -1234,6 +1238,155 @@ def save_workflow(
             "tool": "save_workflow",
         }
     return core_save_workflow(name=name, definition=definition, scope=scope)
+
+
+@mcp.tool()
+def parallel_execute(
+    calls: List[Dict[str, Any]],
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """
+    Execute a bounded batch of independent or dependency-linked child tool calls.
+
+    Calls run through the existing workflow DAG scheduler. Cross-server calls may
+    overlap; calls targeting the same child server remain serialized. Every child
+    call is dispatched through call_tool so permissions, scopes, and session context
+    are checked independently.
+
+    Args:
+        calls: Ordered call declarations with id, server, tool, optional arguments,
+               and optional depends_on list of earlier call IDs. Maximum 32 calls.
+    """
+    if not isinstance(calls, list) or not calls:
+        return {"status": "error", "error": "'calls' must be a non-empty list."}
+    if len(calls) > 32:
+        return {"status": "error", "error": "A parallel_execute batch is limited to 32 calls."}
+
+    available_servers = discover_available_servers()
+    steps: List[Dict[str, Any]] = []
+    seen_ids = set()
+    allowed_fields = {"id", "server", "tool", "arguments", "depends_on"}
+
+    for index, item in enumerate(calls, start=1):
+        if not isinstance(item, dict):
+            return {"status": "error", "error": f"Call {index} must be an object."}
+        unknown_fields = sorted(set(item) - allowed_fields)
+        if unknown_fields:
+            return {
+                "status": "error",
+                "error": f"Call {index} contains unsupported fields: {unknown_fields}.",
+            }
+
+        call_id = item.get("id")
+        if not isinstance(call_id, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", call_id):
+            return {
+                "status": "error",
+                "error": f"Call {index} requires an id matching [A-Za-z][A-Za-z0-9_-]{{0,63}}.",
+            }
+        if call_id in seen_ids:
+            return {"status": "error", "error": f"Duplicate call id '{call_id}'."}
+        seen_ids.add(call_id)
+
+        raw_server = item.get("server")
+        raw_tool = item.get("tool")
+        if not isinstance(raw_server, str) or not raw_server.strip():
+            return {"status": "error", "error": f"Call '{call_id}' requires a server name."}
+        if not isinstance(raw_tool, str) or not raw_tool.strip():
+            return {"status": "error", "error": f"Call '{call_id}' requires a tool name."}
+
+        server_name = canonicalize_server_name(raw_server)
+        tool_name = raw_tool.strip()
+        if server_name not in available_servers:
+            return {"status": "error", "error": f"Unknown or unavailable server '{server_name}' in call '{call_id}'."}
+        if not catalog_describe_tool(server_name, tool_name):
+            return {"status": "error", "error": f"Unknown tool '{server_name}.{tool_name}' in call '{call_id}'."}
+
+        arguments = item.get("arguments", {})
+        if not isinstance(arguments, dict):
+            return {"status": "error", "error": f"Arguments for call '{call_id}' must be an object."}
+        dependencies = item.get("depends_on", [])
+        if not isinstance(dependencies, list) or any(not isinstance(dep, str) for dep in dependencies):
+            return {"status": "error", "error": f"depends_on for call '{call_id}' must be a list of call IDs."}
+
+        steps.append({
+            "id": call_id,
+            "server": server_name,
+            "tool": tool_name,
+            "arguments": arguments,
+            "depends_on": list(dependencies),
+            "halt_on_failure": False,
+            "continue_on_error": True,
+        })
+
+    workflow = {
+        "name": f"parallel_batch_{uuid.uuid4().hex[:12]}",
+        "execution_mode": "dag",
+        "steps": steps,
+    }
+    preflight_errors = validate_workflow_preflight(
+        workflow,
+        catalog_describe_fn=catalog_describe_tool,
+        validate_required_arguments=False,
+    )
+    if preflight_errors:
+        return {
+            "status": "preflight_failed",
+            "total_errors": len(preflight_errors),
+            "errors": preflight_errors,
+        }
+
+    def _call_fn(server_name: str, tool_name: str, arguments: Dict[str, Any]) -> Any:
+        if ctx is not None:
+            return call_tool(name=tool_name, arguments=arguments, server=server_name, ctx=ctx)
+        return call_tool(name=tool_name, arguments=arguments, server=server_name)
+
+    execution = core_run_workflow(
+        name_or_def=workflow,
+        call_tool_fn=_call_fn,
+    )
+    trace_by_id = {
+        record.get("step_id"): record
+        for record in execution.get("trace", [])
+        if isinstance(record, dict)
+    }
+    results = []
+    for index, step in enumerate(steps, start=1):
+        record = trace_by_id.get(step["id"], {})
+        results.append({
+            "id": step["id"],
+            "index": index,
+            "server": step["server"],
+            "tool": step["tool"],
+            "depends_on": step["depends_on"],
+            "status": record.get("status", "skipped"),
+            "duration_ms": record.get("duration_ms", 0),
+            "result": record.get("output"),
+        })
+
+    succeeded = sum(1 for item in results if item["status"] == "success")
+    failed = sum(1 for item in results if item["status"] == "error")
+    skipped = sum(1 for item in results if item["status"] == "skipped")
+    if failed == 0 and skipped == 0:
+        status = "success"
+    elif succeeded == 0:
+        status = "failed"
+    else:
+        status = "partial"
+
+    return {
+        "execution_id": workflow["name"],
+        "execution_mode": "dag",
+        "same_server_policy": "serialized",
+        "status": status,
+        "summary": {
+            "total": len(results),
+            "succeeded": succeeded,
+            "failed": failed,
+            "skipped": skipped,
+        },
+        "duration_ms": execution.get("duration_ms", 0),
+        "results": results,
+    }
 
 
 @mcp.tool()

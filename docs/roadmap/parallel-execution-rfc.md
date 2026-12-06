@@ -1,7 +1,7 @@
-﻿# RFC: MWS Parallel Tool Execution
+# RFC: MWS Parallel Tool Execution
 
-**Status:** Draft for review — no implementation authorized by this document alone  
-**Date:** 2026-12-05  
+**Status:** Phase B implementation in progress — Phase A baseline verified
+**Date:** 2026-12-06
 **Parent goal:** [Agent and Workspace Capabilities Roadmap](2026-agent-workspace-capabilities.md)  
 **Research:** [Research Notes](2026-agent-workspace-capabilities-research.md)
 
@@ -23,7 +23,7 @@ The target is one gateway invocation that executes a declared set of calls concu
 
 ## 3. Proposed interface
 
-Introduce an ephemeral gateway operation (working name: `parallel_execute`) accepting a bounded list of calls. Each call has:
+Introduce the ephemeral gateway operation `parallel_execute`, accepting a bounded list of calls (v1 maximum: 32). Each call has:
 
 - `id`: unique stable ID within the batch.
 - `server`: explicit child server name.
@@ -31,19 +31,16 @@ Introduce an ephemeral gateway operation (working name: `parallel_execute`) acce
 - `arguments`: JSON object.
 - `depends_on`: optional list of call IDs that must succeed first.
 
-The initial API should not depend on a saved workflow file. The implementation should reuse/refactor the existing DAG scheduler and its dependency resolution rather than create a second scheduler.
+The v1 API does not depend on a saved workflow file. It reuses the existing DAG scheduler and dependency resolution rather than creating a second scheduler. An explicit `execution_mode: "dag"` switch allows independent calls with no dependency edges to run concurrently.
 
-Before dispatch, validate the entire batch: maximum call count, unique IDs, server/tool existence, argument shape, dependency references, acyclic graph, concurrency policy, and permission/scope eligibility. Each call must still pass the normal gateway authorization and normalization path at execution time.
+Before dispatch, validate the entire batch: maximum call count, unique IDs, server/tool existence, argument shape, dependency references, and dependency ordering. Each call must then pass the normal gateway permission, scope, argument-normalization, and session-context path immediately before execution.
 
 ## 4. Scheduling and concurrency policy
 
-Use three limits:
+Phase B v1 currently enforces a 32-call batch limit, a global four-worker scheduler limit, and one in-flight call per child server. Per-tool concurrency declarations and resource-key locks are deferred until the first-party tool audit is complete. Calls on different servers are treated as independent unless the caller declares a dependency; callers must declare ordering for operations that share a resource.
 
-1. Global in-flight call limit.
-2. Per-server in-flight call limit.
-3. Per-tool concurrency policy, where needed.
 
-A tool/server must explicitly declare whether concurrent invocations are safe and its maximum in-flight count. Unknown or unaudited tools remain serialized. Do not infer concurrency safety just because the MCP transport can multiplex requests.
+Same-server calls remain serialized regardless of tool. Cross-server calls can overlap under the caller-declared independence model. This is a bounded first step, not proof that arbitrary tools are globally race-free; per-tool safety declarations and resource keys remain required before relaxing same-server serialization.
 
 Independent calls across different servers should run concurrently immediately, subject to the global limit. Same-server parallelism is enabled only after the transport and tool concurrency contracts are implemented and tested.
 
@@ -107,18 +104,22 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 
 ## 10. Rollout plan
 
-### Phase A — Baseline and tests
+### Phase A — Baseline and tests (verified 2026-12-06)
 
-- Add latency tests demonstrating current cross-server concurrency and same-server serialization.
-- Audit all first-party child servers for shared mutable state and safe concurrent tool execution.
-- Add request/response transport tests for out-of-order responses, notifications, child exit, timeout, and late response handling.
+- Added regression tests for same-server DAG serialization and Hub transport out-of-order response correlation.
+- Audited the default gateway transport separately from the Hub ProcessSupervisor transport.
+- Recorded a preliminary first-party shared-state risk scan in the research notes.
+- Targeted baseline: 85 tests passed; Ruff and diff checks passed.
 
-### Phase B — Batch API using existing safe behavior
+### Phase B — Batch API using existing safe behavior (implementation underway)
 
-- Add ephemeral batch invocation using the current DAG engine.
-- Keep per-server serialization in place.
-- Add deterministic aggregation, partial-result preservation, and structured timing.
-- Validate cross-server parallel speedup.
+- Added the `parallel_execute` gateway tool with a 32-call bound.
+- Added explicit DAG mode so independent calls with no dependency edges can run concurrently.
+- Retained same-server serialization and the existing four-worker global cap.
+- Added strict IDs, server/tool existence, argument shape, dependency, and workflow preflight checks.
+- Dispatches every child call through `call_tool`, preserving per-call permission, scope, and session-context checks.
+- Returns declaration-order results with per-call status/duration and aggregate success/partial/failed counts.
+- Regression tests and full Phase B verification remain in progress.
 
 ### Phase C — Same-server multiplexing
 

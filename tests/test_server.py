@@ -34,6 +34,7 @@ from mcp_win_stdio.server.server import (
     list_server_resources,
     list_servers,
     list_workflows,
+    parallel_execute,
     plan_engineering_task,
     read_server_resource,
     run_workflow,
@@ -131,6 +132,156 @@ def test_create_engineering_report_gateway_delegates_to_validator(monkeypatch):
     assert captured["plan_id"] == "plan-abc"
     assert captured["planned_stage_ids"] == ["trace"]
     assert len(captured["evidence"]) == 1
+
+
+def test_parallel_execute_delegates_to_dag_scheduler_and_call_tool(monkeypatch):
+    """Batch calls use strict preflight and the normal per-call gateway dispatch path."""
+    import mcp_win_stdio.server.server as gateway_module
+
+    captured = {}
+    ctx = object()
+    expected = {
+        "status": "success",
+        "duration_ms": 12.5,
+        "trace": [
+            {"step_id": "db_read", "status": "success", "duration_ms": 5.0, "output": {"rows": []}},
+            {"step_id": "git_status", "status": "success", "duration_ms": 7.5, "output": {"branch": "main"}},
+        ],
+    }
+
+    monkeypatch.setattr(gateway_module, "discover_available_servers", lambda: {"db": {}, "git": {}})
+    monkeypatch.setattr(
+        gateway_module,
+        "catalog_describe_tool",
+        lambda server, tool: {"parameters": {"type": "object", "properties": {}, "required": []}},
+    )
+
+    def fake_call_tool(**kwargs):
+        captured.setdefault("calls", []).append(kwargs)
+        return {"status": "success"}
+
+    def fake_run_workflow(*, name_or_def, call_tool_fn):
+        captured["workflow"] = name_or_def
+        call_tool_fn("db", "read_query", {"query": "SELECT 1"})
+        call_tool_fn("git", "git_status", {})
+        return dict(expected)
+
+    monkeypatch.setattr(gateway_module, "call_tool", fake_call_tool)
+    monkeypatch.setattr(gateway_module, "core_run_workflow", fake_run_workflow)
+
+    result = parallel_execute(
+        calls=[
+            {"id": "db_read", "server": "db", "tool": "read_query", "arguments": {"query": "SELECT 1"}},
+            {"id": "git_status", "server": "git", "tool": "git_status", "arguments": {}},
+        ],
+        ctx=ctx,
+    )
+
+    assert result["status"] == "success"
+    assert result["execution_mode"] == "dag"
+    assert result["same_server_policy"] == "serialized"
+    assert result["summary"] == {"total": 2, "succeeded": 2, "failed": 0, "skipped": 0}
+    assert [item["id"] for item in result["results"]] == ["db_read", "git_status"]
+    assert result["results"][1]["result"] == {"branch": "main"}
+    assert captured["workflow"]["execution_mode"] == "dag"
+    assert [step["id"] for step in captured["workflow"]["steps"]] == ["db_read", "git_status"]
+    assert captured["workflow"]["steps"][0]["halt_on_failure"] is False
+    assert captured["workflow"]["steps"][0]["continue_on_error"] is True
+    assert captured["calls"] == [
+        {"name": "read_query", "arguments": {"query": "SELECT 1"}, "server": "db", "ctx": ctx},
+        {"name": "git_status", "arguments": {}, "server": "git", "ctx": ctx},
+    ]
+
+
+def test_parallel_execute_enforces_child_permissions_in_read_only(monkeypatch):
+    import mcp_win_stdio.server.server as gateway_module
+    from mcp_win_stdio.core.config import CURRENT_PERMISSION_MODE
+
+    monkeypatch.setattr(gateway_module, "discover_available_servers", lambda: {"db": {}})
+    monkeypatch.setattr(
+        gateway_module,
+        "catalog_describe_tool",
+        lambda server, tool: {
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            }
+        },
+    )
+    monkeypatch.setattr(gateway_module, "validate_workflow_preflight", lambda workflow, catalog_describe_fn, validate_required_arguments=True: [])
+    monkeypatch.setattr(
+        gateway_module.GLOBAL_POOL,
+        "get_or_spawn",
+        lambda server: (_ for _ in ()).throw(AssertionError("Denied call must not spawn child process")),
+    )
+
+    token = CURRENT_PERMISSION_MODE.set("read_only")
+    try:
+        result = parallel_execute(calls=[
+            {"id": "write_query", "server": "db", "tool": "execute_query", "arguments": {"query": "DELETE FROM records"}},
+        ])
+    finally:
+        CURRENT_PERMISSION_MODE.reset(token)
+
+    assert result["status"] == "failed"
+    assert result["summary"]["failed"] == 1
+    assert "Permission Denied" in result["results"][0]["result"]["error"]
+
+
+def test_parallel_execute_preserves_partial_results(monkeypatch):
+    import mcp_win_stdio.server.server as gateway_module
+
+    monkeypatch.setattr(gateway_module, "discover_available_servers", lambda: {"db": {}, "git": {}, "excel": {}})
+    monkeypatch.setattr(
+        gateway_module,
+        "catalog_describe_tool",
+        lambda server, tool: {"parameters": {"type": "object", "properties": {}, "required": []}},
+    )
+    monkeypatch.setattr(
+        gateway_module,
+        "core_run_workflow",
+        lambda **kwargs: {
+            "duration_ms": 19,
+            "trace": [
+                {"step_id": "ok", "status": "success", "duration_ms": 5, "output": {"value": 1}},
+                {"step_id": "bad", "status": "error", "duration_ms": 7, "output": {"isError": True, "error": "denied"}},
+                {"step_id": "downstream", "status": "skipped", "output": None},
+            ],
+        },
+    )
+
+    result = parallel_execute(calls=[
+        {"id": "ok", "server": "db", "tool": "read_query"},
+        {"id": "bad", "server": "git", "tool": "git_status"},
+        {"id": "downstream", "server": "excel", "tool": "preview_sheet", "depends_on": ["bad"]},
+    ])
+
+    assert result["status"] == "partial"
+    assert result["summary"] == {"total": 3, "succeeded": 1, "failed": 1, "skipped": 1}
+    assert [item["id"] for item in result["results"]] == ["ok", "bad", "downstream"]
+    assert result["results"][1]["result"]["error"] == "denied"
+    assert result["results"][2]["status"] == "skipped"
+
+
+def test_parallel_execute_rejects_invalid_batches_before_execution(monkeypatch):
+    import mcp_win_stdio.server.server as gateway_module
+
+    monkeypatch.setattr(gateway_module, "discover_available_servers", lambda: {"db": {}})
+    monkeypatch.setattr(
+        gateway_module,
+        "catalog_describe_tool",
+        lambda server, tool: None if tool == "missing_tool" else {"parameters": {"type": "object", "properties": {}, "required": []}},
+    )
+
+    assert parallel_execute(calls=[])["status"] == "error"
+    assert parallel_execute(calls=[{"id": "same", "server": "db", "tool": "read_query"},
+                                   {"id": "same", "server": "db", "tool": "read_query"}])["status"] == "error"
+    assert parallel_execute(calls=[{"id": "bad", "server": "unknown", "tool": "read_query"}])["status"] == "error"
+    assert parallel_execute(calls=[{"id": "bad", "server": "db", "tool": "read_query", "arguments": []}])["status"] == "error"
+    assert parallel_execute(calls=[{"id": "bad", "server": "db", "tool": "missing_tool"}])["status"] == "error"
+    assert parallel_execute(calls=[{"id": f"call_{index}", "server": "db", "tool": "read_query"} for index in range(33)])["status"] == "error"
+    assert parallel_execute(calls=[{"id": "bad", "server": "db", "tool": "read_query", "depends_on": ["missing"]}])["status"] == "preflight_failed"
 
 
 def test_search_tools():
@@ -406,6 +557,7 @@ def test_mcp_capability_gateway_tools_are_registered():
         "get_server_prompt",
         "plan_engineering_task",
         "create_engineering_report",
+        "parallel_execute",
     }.issubset(tool_names)
 
 
@@ -959,7 +1111,7 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
 
     tools_map = srv_mod.mcp._tool_manager._tools
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
-    assert len(tools_map) == 20
+    assert len(tools_map) == 21
     for tool_name in ("search_tools", "call_tool", "call_server"):
         assert "Installed servers available via mws:" not in tools_map[tool_name].description
 

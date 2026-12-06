@@ -27,17 +27,23 @@ Core Gateway Tools:
    - Writes paired Markdown and JSON reports under <project>/.mws/reports/engineering/.
    - Does not execute tools or independently verify submitted evidence.
 
-3. list_servers
+3. parallel_execute
+   - Executes up to 32 independent or dependency-linked calls in one invocation.
+   - Cross-server calls can overlap; calls to the same child server remain serialized.
+   - Every child call passes through normal permission, scope, and session-context checks.
+   - Args: calls (ordered list of {id, server, tool, arguments?, depends_on?})
+
+4. list_servers
    - Dynamically lists all installed and available MCP servers without hardcoding.
    - Shows running status ('active' / 'idle'), dynamic live tool counts, and summaries.
    - Args: include_tools (bool, default: False), refresh (bool, default: False)
 
-4. search_tools
+5. search_tools
    - Search for tools across all servers using natural language keywords.
    - Returns compact signatures by default; request detail=True for full schemas.
    - Args: query (str), server (optional str), limit (int, default: 10)
 
-5. describe_tool
+6. describe_tool
    - Fetches the complete parameter schema, types, and docstring for a specific tool.
    - Args: server (str), tool_name (str)
 

@@ -51,11 +51,13 @@ def extract_template_references(val: Any) -> List[str]:
 def validate_workflow_preflight(
     definition: Dict[str, Any],
     catalog_describe_fn: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
+    validate_required_arguments: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Schema-Aware Workflow Preflight Validator.
     Validates step ordering, template reference shapes, tool existence, and JSON parameter schemas.
     Template-aware: skips strict type validation on arguments containing dynamic {{ steps... }} expressions.
+    Required-argument checks can be deferred when runtime session context injects parameters.
     Collects and returns ALL errors so the agent or caller can fix them in a single roundtrip.
     """
     errors: List[Dict[str, Any]] = []
@@ -218,17 +220,18 @@ def validate_workflow_preflight(
 
                     # Check required fields that are completely omitted (even in templates or aliases)
                     req_fields = schema.get("required", [])
-                    for rf in req_fields:
-                        if rf not in norm_args:
-                            errors.append({
-                                "type": "missing_required_argument",
-                                "step_id": step_id,
-                                "step_index": step_num,
-                                "server": server,
-                                "tool": tool,
-                                "field": rf,
-                                "message": f"Step '{step_id}' ({server}.{tool}) is missing required parameter '{rf}'.",
-                            })
+                    if validate_required_arguments:
+                        for rf in req_fields:
+                            if rf not in norm_args:
+                                errors.append({
+                                    "type": "missing_required_argument",
+                                    "step_id": step_id,
+                                    "step_index": step_num,
+                                    "server": server,
+                                    "tool": tool,
+                                    "field": rf,
+                                    "message": f"Step '{step_id}' ({server}.{tool}) is missing required parameter '{rf}'.",
+                                })
 
                     # Validate static arguments against schema properties
                     for err in validator.iter_errors(static_args):
@@ -619,7 +622,7 @@ def run_workflow(
         caller = call_tool_fn
 
     # 4. Check if workflow enables DAG execution (opt-in via any explicit depends_on declaration)
-    has_explicit_dag = any(bool(s.get("depends_on")) for s in steps)
+    has_explicit_dag = wf.get("execution_mode") == "dag" or any(bool(s.get("depends_on")) for s in steps)
 
     if not has_explicit_dag:
         # Serial execution engine
