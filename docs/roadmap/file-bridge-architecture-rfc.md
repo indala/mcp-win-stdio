@@ -1,0 +1,291 @@
+# MWS File Bridge — Architecture and Security RFC
+
+**Status:** A1 design draft complete; A2 SDK feasibility, core NTFS primitives, and test-only process-termination/staging-recovery prototype passed; real-client conformance, protected staging DACL implementation, reparse coverage, and durability remain open; no production implementation authorized  
+**Owner:** MWS core / tunnel  
+**Public agent-facing capability:** `transfer_file`  
+**Placement:** Existing MWS gateway and MWS Tunnel; no separate MCP server
+
+## 1. Objective
+
+Move the actual bytes of an agent-accessible file into an explicitly authorized local workspace. A URL, pathname, or metadata-only response is not a successful transfer.
+
+The same conceptual operation must support:
+- Local agents that can reach the MWS process directly.
+- Cloud agents that reach the user's MWS process through the already-authenticated MWS Tunnel.
+- Arbitrary file formats; the bridge treats payloads as opaque bytes and does not parse them.
+
+The transfer result must be suitable for immediate hand-off to Explorer.
+
+## 2. Current MWS architecture findings
+
+The repository already has the control-plane pieces this feature should reuse:
+
+- `core/tunnel.py` starts the Streamable HTTP MCP app and installs `TunnelAuthMiddleware` around it.
+- The middleware authenticates each non-health request, derives request-scoped permission/auth/scope ContextVars, and revokes the cloned `ToolScopeFilter` after response completion.
+- `core/permissions.py` uses a fail-closed `SAFE_READ_TOOLS` allowlist. Tools not explicitly listed are mutating and blocked in read-only mode.
+- `ToolScopeFilter` supports server and tool allow/deny rules, with deny taking precedence.
+- `server/server.py` hosts the public gateway MCP tools and enforces tool scope and permission checks before dispatch.
+- `core/hub/security.py` contains Windows DACL/security-descriptor helpers for protected MWS metadata. It already has reparse-point-aware file opening, symlink/junction ancestor checks, and an atomic metadata-write pattern. These are useful implementation precedents, but their current contracts are for protected metadata/lock files; do not reuse them as a transfer implementation without reviewing their file-handle, directory-race, and large-stream requirements.
+- `core/artifacts.py` stores gateway artifacts; that storage is not a substitute for writing user files into authorized workspace roots.
+
+The feature should therefore be implemented as a gateway capability backed by a tunnel transfer service, reusing the existing auth and permission model. It should not be added as an unrestricted Explorer write operation or a new child MCP server.
+
+## 3. Naming and public surface
+
+Expose one agent-facing MCP tool:
+
+```text
+transfer_file
+```
+
+The public tool is the stable abstraction. Transfer-session creation, streamed request-body ingestion, checksum verification, and finalization are service/protocol operations—not separate public MCP tools by default.
+
+Do not expose `begin_file_transfer`, `write_file_chunk`, and `complete_file_transfer` as three additional MCP tools unless a later client-compatibility spike proves a single-tool interface cannot carry the required bytes. Avoid making every agent understand internal transport details.
+
+### Contract requirements
+
+The public contract must identify:
+- A caller-provided filename (treated as untrusted display metadata).
+- An explicitly selected destination root/workspace and relative destination path.
+- The byte source/payload or a negotiated streaming upload session.
+- Expected byte length and SHA-256 when known/provided.
+- An explicit conflict policy; default is fail-if-exists.
+- A structured receipt on success.
+
+The leading interoperability option is the experimental MCP File Uploads and Downloads extension `io.modelcontextprotocol/files`. Its draft defines an `x-mcp-file` input annotation, bounded inline data, and an out-of-band `upload_required` response that gives the client a short-lived HTTP upload target and opaque `requestState`; the client uploads bytes and retries the original tool call. This matches the desired single-tool abstraction without pushing large file bytes through model context.
+
+This extension is a draft, not a stable MCP baseline. Its advertised protocol revision is `2026-07-28`; clients must explicitly declare upload capability, servers must advertise support, and clients that do not support it cannot use the out-of-band flow. The draft also identifies chunked/resumable upload as future work, so MWS must not claim standard resumability. MWS can stream one HTTP request body to disk with bounded reads, but resumable multi-request chunks need a separately specified extension or later standard revision.
+
+**MWS SDK feasibility spike (installed `mcp 2.3.0`):** the SDK does not implement the File Uploads extension itself (`io.modelcontextprotocol/files`, `upload_required`, `x-mcp-file`, and `maxInlineBytes` have no extension-specific implementation). However, it does provide enough generic primitives to implement the draft without replacing the SDK:
+
+- `MCPServer(extensions=[...])` accepts a server `Extension` with capability `settings()`, contributed `ToolBinding`s, and `intercept_tool_call()`.
+- Pydantic `Annotated[dict, Field(json_schema_extra={"x-mcp-file": ...})]` produces the required `x-mcp-file` property in the generated tool input schema. This was verified against the installed SDK's tool manager.
+- `HandlerResult` accepts raw dictionaries, and the installed JSON-RPC response model serializes an unknown `resultType` dictionary unchanged.
+- A custom Pydantic subclass of `InputRequiredResult` overriding `result_type` to `Literal["upload_required"]` is recognized by the SDK's `is_input_required()` guard. The built-in `RequestStateBoundary` seals its `requestState` while the serialized wire result retains `resultType: "upload_required"`. A runtime seal/unseal round-trip verified that the opaque state survives, is bound to `transfer_file` and its argument digest, and remains sealed on the wire.
+- The SDK's `RequestStateBoundary` already binds request method, tool name, canonical argument digest, authenticated principal, server audience, and expiry. MWS still needs an atomic one-time transfer-consumption record and a transfer-session record; the SDK boundary alone does not confirm bytes or prevent the tool's side effect from running twice.
+
+This makes a server-side implementation technically feasible on the current SDK. It remains an MWS extension implementation, not built-in support from the SDK. The repository currently declares `mcp>=2.0.0`, which is broader than the verified API surface; implementation should raise the minimum to the exact tested SDK release (currently `mcp>=2.3.0`) rather than add runtime fallbacks. The current server defaults to ephemeral request-state keys; this is acceptable only while the tunnel remains single-process and in-flight transfers fail closed after restart. Multi-process deployment would require shared key material and a shared atomic consumption store.
+
+**Local client compatibility inspection (2026-12-06):** two Antigravity installations were found. The older IDE bundle `1.107.0` (commit `021820754b38bd33967f549fa46e3962c493e320`) had no `io.modelcontextprotocol/files`, `upload_required`, or `server/discover` strings in its inspected `jetskiAgent/main.js`. The active installation is `C:\Users\<user>\AppData\Local\Programs\antigravity`, package version `44.9.1`, with its embedded language-server/Hub reporting `2.38.0`. Read-only scans of its `resources/app.asar` and `resources/bin/language_server.exe` found no `io.modelcontextprotocol/files` or `upload_required` strings. The binary does contain generic `io.modelcontextprotocol/clientCapabilities` and `server/discover` strings, so it has some extension/capability discovery plumbing, but no evidence of this File Uploads extension's handling. This is negative binary evidence, not a live conformance result. The [official Antigravity MCP guide](https://antigravity.google/docs/ide/mcp) documents remote Streamable HTTP connections via `serverUrl` and workspace `.agents/mcp_config.json`; a disposable workspace config was prepared and an isolated app profile launched, but no request reached the fixture and no trace was recorded. Therefore client negotiation remains unverified. The user's global MCP config (including the existing MWS entry) was not changed. Gemini CLI is not installed as a `gemini` command in this environment, so its runtime cannot be tested here. No client has passed the File Uploads conformance gate.
+
+**Implemented test fixture (2026-12-06):** `tools/file_bridge_conformance_harness.py` provides a loopback-only Streamable HTTP JSON-RPC fixture and in-memory PUT receiver. It advertises `upload` with `maxInlineBytes: 0` through `server/discover`, conditionally exposes a file-marked test tool on extension-aware `tools/list`, issues `upload_required`, validates the loopback PUT and optional SHA-256 digest, and requires a new JSON-RPC id plus identical arguments and client extension settings on retry with the opaque `requestState`. It rejects replay, expiry, changed settings/arguments, missing bytes, and inline `data`; writes redacted JSONL traces; and never writes uploaded bytes to disk. The fixture is single-client and unauthenticated: it exercises protocol mechanics, not principal binding or MWS Tunnel authorization. It is not a production upload receiver. Run `python tools/file_bridge_conformance_harness.py --self-test` for its local wire/state-machine self-test, or start it with `python tools/file_bridge_conformance_harness.py --port 8765 --trace .task-summaries/file-bridge-client-trace.jsonl` and connect a client to `http://127.0.0.1:8765/mcp`. The draft permits HTTP URL targets on loopback only when an operator allowlist permits them; the test client/runtime must explicitly allow this local endpoint. The fixture is test-only and must not receive sensitive or production files. A successful self-test is not evidence that any real host supports the extension. A focused local run completed 8 pytest cases and Ruff checks for the fixture and its tests. The active Antigravity installation supports remote MCP configuration according to its official guide, and its binary contains generic capability/discovery plumbing but no File Uploads extension symbols. A disposable workspace launch produced no request/trace, so no live client handshake was verified. The exact host conformance gate therefore remains open.
+
+**Required client conformance harness:** use a test-only MCP server and a recording HTTP upload endpoint. Capture raw JSON-RPC and HTTP traffic for each exact client build. The harness must assert: (1) the client declares `_meta["io.modelcontextprotocol/clientCapabilities"].extensions["io.modelcontextprotocol/files"].upload` on `tools/list` and every request in the logical call; (2) the tool schema contains the `x-mcp-file` marker; (3) the client receives and recognizes `resultType: "upload_required"`; (4) it performs the advertised HTTP method with the expected credentials/header policy; (5) it sends the exact opaque `requestState` and unchanged tool arguments on retry; (6) it does not expose file bytes or upload targets to model context; and (7) a repeated/expired request state is rejected. Record client product/version/build, transport, raw redacted traces, and pass/fail per assertion. A client that fails or omits any required behavior is unsupported for this extension; do not add a proprietary fallback in this phase.
+
+**Design direction:** implement `transfer_file` as the single public tool with a file-typed argument when the deployed MCP SDK and client support the extension. Use a small, explicitly bounded inline limit only if useful; large files use an authenticated short-lived upload target through MWS Tunnel. Bind `requestState` to the tool, all arguments, authenticated principal, destination root, transfer target, expiry, and one-time consumption record. Stage bytes locally, verify actual size and SHA-256, and finalize only when the retry confirms the transfer. Do not expose a separate public begin/chunk/complete tool family by default.
+
+**Client compatibility gate:** actual ChatGPT and Gemini/Antigravity behavior is still unverified. OpenAI's public custom-MCP connection documentation describes remote read/write tools and tunnel connections but does not document `io.modelcontextprotocol/files`. The older Antigravity IDE 1.107.0 bundle and active Antigravity 44.9.1 / embedded 2.38.0 binary inspections described above found no File Uploads extension or `upload_required` symbols. Gemini CLI is not installed in the connected environment; earlier source inspection of a Gemini CLI snapshot showed SDK 1.32.2 and no demonstrated file-extension negotiation/handling. Treat every target client as **not yet proven compatible**, not as supported. Run the recording conformance harness against the exact client versions before enabling the extension. Do not silently switch to URL downloading or another unreviewed fallback.
+
+## 4. Proposed architecture
+
+### Control plane
+
+1. Agent invokes `transfer_file` over local MCP or the authenticated MWS Tunnel.
+2. Existing MWS authentication establishes the caller identity/auth mode and effective permission ceiling.
+3. Gateway verifies that `transfer_file` is permitted by read/write mode and active tool scope.
+4. Transfer service validates destination-root selection, relative path, expected size, conflict policy, quota, and expiry.
+5. Service creates a random transfer ID and a cryptographically random, narrowly scoped upload capability. Persist only a verifier/hash of the capability where practical.
+6. Agent receives the upload instructions/session descriptor. The capability is bound to exactly one transfer, destination, maximum byte count, expiry, and authenticated principal/session.
+
+### Data plane
+
+- **Cloud / Streamable HTTP client:** return a `path` upload target under the same authenticated MWS Tunnel origin, with `credentials: "include"`. The upload request is a separate HTTP request and must pass `TunnelAuthMiddleware` plus the one-transfer capability check.
+- **Local stdio client:** the extension requires an absolute `url` target with `credentials: "omit"`; stdio has no MCP address for a relative `path` target. The candidate is a loopback-only receiver bound to `127.0.0.1` on an ephemeral port, with a short-lived per-transfer capability in the target. The extension permits HTTP loopback only under an operator allowlist. Verify client policy and local process reachability before adopting this route.
+- Both paths terminate at the local MWS process. No third-party file-hosting service or URL-fetching by MWS is involved.
+- The transfer endpoint accepts one bounded HTTP request body per file and streams it to a private staging file under the authorized destination root. Internal read/write buffers are bounded; this is not a multi-request chunk/resume protocol.
+- The endpoint must never accept a caller-supplied arbitrary local path as an output location.
+
+### Finalization
+
+1. Verify that the complete request body was received and the actual byte count matches the declared size.
+2. Compute SHA-256 over the staged bytes and compare with the expected digest when supplied.
+3. Revalidate destination containment and reparse-point/symlink constraints immediately before finalization.
+4. Flush/close the staging file and atomically publish it in the destination directory.
+5. Enforce the explicit conflict policy; default is no overwrite.
+6. Return a receipt only after finalization succeeds.
+
+### Suggested internal modules
+
+Names are provisional; preserve existing package conventions after reviewing dependency boundaries.
+
+- `core/file_transfer/models.py`: validated request/session/receipt models.
+- `core/file_transfer/policy.py`: root allowlist, quota, size, expiry, conflict policy.
+- `core/file_transfer/store.py`: transfer-session metadata and lifecycle.
+- `core/file_transfer/receiver.py`: bounded streamed request-body ingestion and finalization.
+- `core/file_transfer/paths.py`: Windows-safe destination validation and reparse-point checks.
+- Tunnel integration: mount the transfer data-plane routes alongside the existing MCP Streamable HTTP app, under the same authentication boundary, with a distinct per-transfer capability check.
+- Gateway integration: register `transfer_file` as a mutating gateway tool that invokes the transfer service.
+
+Avoid putting all transfer logic in the already-large `core/tunnel.py` or `server/server.py`.
+
+## 5. Security model and threat boundaries
+
+### Authentication and authorization
+
+- Reuse the existing MWS Tunnel auth provider (OAuth/Bearer as configured) for session creation.
+- The transfer endpoint must not be an unauthenticated public upload route.
+- A per-transfer capability is an additional narrow authorization credential, not a replacement for tunnel authentication.
+- Capability must be high entropy, short-lived, single-transfer, bound to a single destination and maximum byte count, and invalidated on completion/abort/expiry.
+- Never log capability values, OAuth tokens, raw file bytes, or sensitive destination details.
+- `transfer_file` is mutating: do not add it to `SAFE_READ_TOOLS`; read-only and unauthenticated `auth=none` modes must deny it. The existing permission check treats unknown/gateway mutators as unsafe, but add an explicit regression test for this tool and its tunnel route.
+- The generic `gateway` scope namespace is intentionally always allowed by `ToolScopeFilter` for discovery/routing. Do not rely on `check_scope("gateway", "transfer_file")` to restrict this capability. Give File Bridge a dedicated virtual scope domain (for example, `file_transfer.transfer_file`) or an explicit equivalent policy hook, and apply it at session creation and on every upload request.
+- Active scope and permission policy must be checked at session creation and rechecked on each data-plane request. The data-plane request must also match the session's authenticated principal and transfer capability. Do not assume a request-scoped ContextVar from the MCP request automatically survives into a later HTTP upload request.
+- Enforce per-session, per-transfer, per-root, and global quotas. Limit concurrent transfers and expire abandoned sessions.
+
+### Workspace and path containment
+
+- Only administrator/user-configured roots may be destinations. V1 root allowlist belongs in the global MWS configuration (`~/.mcp-win-stdio/config.json`), not a project-local `.mws/config.json`; a workspace repository must not be able to expand its own write authority. A caller selects a configured `root_id` and supplies a relative path, never an absolute destination path.
+
+**Global configuration contract (proposed v1):** File Bridge reads this section from `load_config()` only; it must never use `load_hierarchical_config()` for write-authority roots or limits. Workspace config may not add, remove, override, or broaden any value below. Initial schema:
+
+```json
+{
+  "file_transfer": {
+    "enabled": false,
+    "allowed_roots": {
+      "project_assets": {
+        "path": "D:\\Projects\\assets",
+        "max_file_size_bytes": 1073741824,
+        "max_staging_bytes": 2147483648
+      }
+    },
+    "limits": {
+      "max_file_size_bytes": 1073741824,
+      "max_active_transfers": 2,
+      "max_staging_bytes": 2147483648,
+      "idle_timeout_seconds": 120,
+      "session_ttl_seconds": 900,
+      "max_incomplete_upload_attempts": 2
+    }
+  }
+}
+```
+
+`enabled` defaults to `false`. `allowed_roots` is a mapping of stable lowercase `root_id` values to existing absolute directory paths and optional stricter per-root limits. Root IDs must match `^[a-z][a-z0-9_-]{0,47}$`; duplicates, invalid paths, non-NTFS volumes, reparse-point roots, and overlapping/nested roots are rejected at configuration load/transfer start. Paths are canonicalized and retained as directory handles for the operation; strings are never used as the final containment check. The configuration workflow must write only the global file. Secrets are not stored in this section.
+
+**Initial resource limits (configurable only globally):** 1 GiB maximum file size; 2 active transfers process-wide; 2 GiB total staging bytes; 120 seconds idle timeout; 15 minutes absolute session lifetime; at most 2 incomplete PUT attempts for a target. These are conservative initial ceilings for the prototype, not benchmark-derived guarantees. Enforce the strictest of global and per-root limits. No automatic retry of completed uploads, no resume/chunk protocol, and no overwrite by default. A future configuration command should display root IDs and limits without exposing capability tokens.
+
+- MWS `GLOBAL_CONTEXT` workspace is an agent-settable, in-memory session convenience value, not an authorization boundary. It may suggest a default `root_id` only when its canonical directory identity exactly matches a globally configured root; it must never register or broaden an allowed root.
+- Destination is a normalized relative path beneath the selected root. Reject drive changes, UNC paths, device paths, alternate data streams, traversal segments, reserved device names, trailing dot/space ambiguity, and invalid Windows path forms.
+- Reject symlinks, junctions, mount points, and other reparse points in every destination path component.
+- A simple string-prefix check or `Path.resolve()` alone is insufficient against Windows path aliasing and time-of-check/time-of-use races. Existing MWS `core/hub/security.py` helpers reject symlink/junction ancestors and can open a regular file with `FILE_FLAG_OPEN_REPARSE_POINT`, but their ancestor checks are path-based and do not by themselves close a hostile concurrent rename race.
+- **Local Windows reparse-point probe:** a temporary NTFS junction opened as the final component with `FILE_FLAG_OPEN_REPARSE_POINT` returned `FILE_ATTRIBUTE_REPARSE_POINT` (`0x400`) as expected. Opening a normal child file through that junction with the same flag followed the intermediate junction and returned a non-reparse regular-file handle. Therefore, `FILE_FLAG_OPEN_REPARSE_POINT` on the final file alone does not protect ancestors; every path component must be opened and inspected independently.
+- **Windows handle-relative traversal prototype (passed on local NTFS):** `NtCreateFile` successfully opened normal child directories relative to a retained `RootDirectory` handle. A junction component opened with `FILE_OPEN_REPARSE_POINT` returned a handle whose attributes included `FILE_ATTRIBUTE_REPARSE_POINT` (`0x400`), allowing MWS to reject it before descending. Open directory handles with `DELETE` access and a share mask that omits `FILE_SHARE_DELETE`; a local probe confirmed this blocks a concurrent `os.rename()` with sharing violation (WinError 32). A read-attributes-only directory handle did not block rename, so the DELETE access requirement matters. If MWS cannot obtain the required handle/access, fail closed rather than silently downgrade to path-based checks. **Additional adversarial movement probe (2026-12-06, temporary local NTFS directory):** retained `CreateFileW` directory handles opened with `DELETE` access and without `FILE_SHARE_DELETE` independently blocked renaming both a nested destination directory and the configured root itself (`WinError 32`). After closing each handle, the corresponding rename succeeded. This established the root/nested pinning primitive; the later dedicated adversarial probe below adds repeated concurrent replacement attempts while those handles remain retained.
+- **Dedicated Windows NTFS adversarial probe (2026-12-06):** added test-only `tools/file_bridge_ntfs_probe.py` and Windows-gated `tests/test_file_bridge_ntfs_probe.py`. On the local NTFS volume it completed the retained-handle sequence and verified: root-relative normal-directory traversal; junction component is opened with `FILE_OPEN_REPARSE_POINT` and identified before descending; retained DELETE handles block renames of both nested directory and root; 100 concurrent replacement attempts against each pinned component are blocked; explicit ACL denial of DELETE prevents pinning (fail-closed); staging bytes are flushed with `FlushFileBuffers` before atomic rename relative to the retained destination-directory handle; no-overwrite collision preserves original destination bytes and leaves staging intact; two simultaneous finalizations for the same basename yield exactly one success and one `STATUS_OBJECT_NAME_COLLISION`; and `ReplaceIfExists=TRUE` overwrites only when explicitly requested. The probe uses temporary files/directories and removes them after each run. It is a primitive-level security test, not production code or proof of every attacker race.
+- **Crash-recovery staging prototype (2026-12-06, test-only):** added `tools/file_bridge_crash_recovery_probe.py` and `tests/test_file_bridge_crash_recovery_probe.py`. The probe uses a dedicated reserved staging directory, a persistent per-root byte-range lock, a versioned ownership marker, and exact direct-child names `transfer-{128-bit-random-hex}.part`. A child process writes and flushes an incomplete stage file, then terminates via `os._exit(0)` without releasing its lock or running cleanup; the OS releases the lock, and a new process acquires it and recovers the orphan. A competing process is excluded while the lock is held. Recovery preserves unrelated filenames, malformed names, and directories, and refuses a reparse-backed staging directory or invalid marker. Focused validation: 10 tests passed across crash-recovery, NTFS, and MCP Files fixture tests; Ruff and `git diff --check` passed. **This is a lifecycle prototype, not production-safe cleanup proof:** marker contents and filename shape are not authentication. Production must create/verify a protected DACL on the reserved staging directory, bind it to retained root/staging handles, serialize all MWS processes per root with a crash-released OS lock, and only delete regular files proven to be MWS-owned. If ownership/ACL/handle identity is uncertain, preserve the artifact and fail closed. It must never sweep matching files from the user destination tree. The permanent lock file is not deleted during recovery. This process-termination test does not establish power-loss or parent-directory metadata durability.
+- **Remaining Windows proof obligations:** test mount points and non-junction reparse tags; verify Windows versions and supported filesystem matrix; test quota/streaming interruptions and root ACL inheritance; review protected staging DACL and handle-bound ownership implementation. A symlink creation attempt on the current host returned `ERROR_PRIVILEGE_NOT_HELD` (1314), so symbolic-link reparse-tag testing remains unverified. Parent-directory metadata durability and power-loss behavior remain unproven. The v1 support boundary remains local NTFS only, and inability to acquire/pin a required handle must fail closed.
+- The exact native API flags passed the basic local NTFS probes. The test volume was confirmed as NTFS. Initial v1 support should be restricted to validated local NTFS volumes; SMB/network shares, ReFS, exFAT, removable media, and other filesystems must fail closed until separately tested. Hostile root/nested component replacement and permission-denial primitives are now covered by the dedicated probe; this does not substitute for the remaining filesystem matrix and durability gates.
+- Create staging files with exclusive creation and unpredictable names beneath the verified destination directory (or a protected staging directory on the same volume). Do not follow pre-existing links.
+- Revalidate using retained handles immediately before finalization. Fail closed if safe handle-relative traversal cannot be performed.
+- Do not allow a transfer to write into MWS configuration, credentials, tunnel state, logs, package installation directories, or other protected MWS metadata roots unless explicitly and separately authorized (default: never).
+
+### Streaming, integrity, and resource exhaustion
+
+- Stream to disk; never buffer a complete large file in memory.
+- Define maximum file size, bounded I/O buffer size, concurrent transfers, idle timeout, and absolute session lifetime. Do not define a proprietary multi-request chunk protocol in this phase; resumable/chunked upload is future work in the MCP draft.
+- Validate declared and actual byte counts; reject oversized, truncated, content-length-mismatched, and malformed bodies.
+- Hash incrementally while writing and verify final SHA-256. A client-supplied checksum is an assertion to verify, not trusted metadata.
+- Apply backpressure and bounded request-body reads. Never buffer the entire file in memory.
+- Make upload-target retry semantics explicit: a failed/incomplete PUT may be retried only within the target lifetime and bounded retry policy; a completed target must not accept different bytes. Do not automatically retry writes on behalf of the client.
+- Clean up partial files and expired metadata after abort, failure, timeout, or restart recovery. A partial file must never appear at the final destination.
+
+### Atomic publication and overwrite semantics
+
+- Default conflict policy: `fail_if_exists`.
+- Overwrite must be explicitly requested and authorized; no silent replacement.
+- **Windows publication prototype (passed on local NTFS):** `NtSetInformationFile(FileRenameInformation)` with a retained destination-directory handle in `RootDirectory` successfully renamed a staged file using only a basename. With `ReplaceIfExists=FALSE`, an existing destination returned `STATUS_OBJECT_NAME_COLLISION` (`0xC0000035`); the staged source remained and the existing destination bytes were unchanged. `SetFileInformationByHandle` with both `FileRenameInfo` and `FileRenameInfoEx` returned `ERROR_INVALID_PARAMETER` (87) for the same non-null `RootDirectory` setup. The validated route therefore uses the native `NtSetInformationFile` export from `ntdll`, which is a lower-level API dependency and requires an explicit supported-Windows-version matrix and security review before production use.
+- Keep source and destination on the same volume. Do not use `MOVEFILE_COPY_ALLOWED` or a copy/delete fallback. The dedicated probe now covers simultaneous no-overwrite collisions and explicit overwrite behavior, but process-crash recovery, parent-directory metadata durability, power-loss behavior, and broader filesystem/version stress remain unverified before claiming the complete production contract.
+- Define behavior for destination locked by another process, antivirus/file-indexer interference, and crash recovery.
+- A successful receipt is emitted only after the final file is closed and published. Follow the draft retry semantics strictly: after the client echoes `requestState`, an uncertain tool-call response must not trigger an automatic retry or a new logical call. Report an unknown outcome and require a newly approved call unless MWS can prove the original retry was not processed. A second `upload_required` response in the same logical call is a protocol failure; do not transfer again.
+
+## 6. Transfer lifecycle and receipt
+
+Proposed state machine:
+
+```text
+CREATED -> RECEIVING -> VERIFYING -> FINALIZING -> COMPLETED
+    |           |           |             |
+    +---------> ABORTED <----+-------------+
+    +---------> EXPIRED
+    +---------> FAILED
+```
+
+A receipt should include:
+- `transfer_id`
+- `status`
+- `root_id`
+- destination-relative path (avoid exposing unnecessary absolute paths)
+- final filename
+- actual byte count
+- SHA-256
+- content type only when reliably known; do not infer it from the extension as a verified fact
+- creation/completion timestamps
+- conflict policy applied
+
+Failure responses should include a stable error code and safe actionable detail, not local secrets or raw internal paths.
+
+## 7. Tunnel integration constraints
+
+The existing tunnel creates `mcp.streamable_http_app()` and installs `TunnelAuthMiddleware`. The data-plane route should be mounted into this same ASGI application (or a deliberately composed sibling ASGI app) so it shares the same listener and network exposure.
+
+Important: `TunnelAuthMiddleware` currently establishes request-scoped ContextVars for the MCP HTTP request and revokes its cloned scope after response completion. The upload HTTP request is a separate request and cannot inherit the MCP call's in-memory ContextVar. The transfer session must therefore persist the authorized principal, permission decision, scope decision, root ID, and constraints in a protected server-side session record; each data-plane request validates its transfer capability against that record.
+
+Do not exempt transfer routes from authentication, CORS/OPTIONS handling, host validation, or audit controls. CORS is not authentication. The transfer capability must not authorize any other MWS endpoint.
+
+## 8. Audit events
+
+Record structured lifecycle events:
+- transfer created
+- upload body accepted/rejected (aggregate or sampled; never log bytes/capabilities)
+- checksum verified/mismatched
+- finalization succeeded/failed
+- transfer aborted/expired
+- policy denial/quota rejection
+
+Include correlation ID, transfer ID, authenticated principal/session reference, root ID, byte counts, and result code. Redact absolute paths where logs may be exposed remotely. Retain enough evidence to investigate abuse without storing file contents.
+
+## 9. Open decisions / required spikes
+
+Do not begin production implementation until these are resolved:
+
+1. **Client conformance:** exact ChatGPT and Gemini/Antigravity runtime support remains unverified. Antigravity 44.9.1 / embedded 2.38.0 binary inspection found no File Uploads extension or `upload_required` symbols; the isolated workspace launch yielded no protocol trace; Gemini CLI is not installed in the connected environment. Execute the recording conformance harness above against exact host builds before enabling the extension.
+2. **Local stdio receiver:** prove loopback URL targets with `credentials: "omit"` work under each local client and operator policy; otherwise the standard extension cannot provide large-file transfer over stdio for that client.
+3. **Windows path race/reparse prototype:** basic `NtCreateFile` `RootDirectory`-relative traversal passed; final-component reparse attributes are detected. The 2026-12-06 dedicated NTFS probe blocked 100 concurrent replacement attempts against both the pinned nested directory and configured root, and confirmed DELETE ACL denial fails closed. The crash-recovery probe now creates a junction and verifies its exact `IO_REPARSE_TAG_MOUNT_POINT` tag (`0xA0000003`), then proves recovery rejects a staging-directory substitution without touching the junction target. Other reparse tags (including symlink tag) and actual volume mount-point coverage remain open.
+4. **Windows publication prototype:** native `NtSetInformationFile(FileRenameInformation)` with directory `RootDirectory` passed a same-volume rename and no-overwrite collision probe; the Win32 `SetFileInformationByHandle` wrapper did not accept the same `RootDirectory` in this probe. The dedicated probe now covers simultaneous no-overwrite collision and explicit overwrite. Review the native API dependency and supported Windows versions; process-termination staging recovery is separately prototyped, but parent-directory metadata durability and power-loss behavior remain unverified.
+5. **One-time retry ledger and crash recovery:** bind transfer ID to SDK-sealed `requestState`; atomically consume it before finalization/tool completion. The current tunnel is single-process, but local stdio and multiple MWS instances may still target the same configured root; a per-root OS lock is therefore required for transfer/recovery serialization. The test-only crash prototype confirms process-termination lock release and orphan recovery. It now creates a protected DACL on the reserved staging directory (disables parent inheritance and grants full control to the current account, SYSTEM, and Administrators), verifies `SE_DACL_PROTECTED`, rejects an unprotected directory, and tests exact mount-point reparse-tag rejection. **This does not yet authenticate staging ownership:** the prototype does not verify the exact ACE set/owner SID, does not retain a staging-directory handle through cleanup, and the same account with full control can still manipulate entries. Production cleanup must validate owner SID and exact protected DACL, open and retain root/staging handles with reparse-safe relative operations, serialize every process using the root lock, and delete only regular files proven to be MWS-owned. Unknown or unverifiable artifacts are preserved, not deleted. Process restart invalidates ephemeral request-state tokens. Multi-process tunnel deployment additionally requires shared keys and a shared atomic consumption store.
+6. **Root configuration:** define the global `file_transfer.allowed_roots` schema, stable root IDs, user-facing configuration workflow, and how configured root IDs are surfaced to agents. Do not read write-authority roots from workspace-local config.
+7. **Limits:** select configurable defaults for max file size, concurrent sessions, per-root quota, idle timeout, and state lifetime. The experimental extension does not standardize resumable chunks.
+8. **Overwrite:** define exact user authorization and replacement semantics.
+9. **Public endpoint shape:** choose versioned route names and method semantics; keep the route separate from `/mcp` while sharing the listener and auth boundary.
+
+## 10. Phase plan
+
+- **A1 — Design and threat model:** this RFC and the product roadmap.
+- **A2 — Compatibility/security spikes:** server-side SDK feasibility, NTFS handle-relative traversal/pinning/publication, test-only crash-recovery, protected-DACL inheritance control, and exact `IO_REPARSE_TAG_MOUNT_POINT` rejection probes passed. Exact ChatGPT/Gemini client conformance, owner-SID/exact-ACE verification, retained-handle staging cleanup, other reparse tags, and power-loss/directory-metadata durability remain open.
+- **B — Local receiver:** implement the local transfer path, policy enforcement, bounded streamed request-body ingestion, digest verification, safe staging, receipts, and focused security tests.
+- **C — Tunnel relay:** mount the authenticated cloud data plane and bind transfer capabilities to the existing tunnel principal/scope.
+- **D — Agent-facing contract and docs:** expose the stable `transfer_file` tool and document exact client workflows.
+- **E — Hardening:** quotas, crash recovery, audit coverage, adversarial path tests, performance and large-file validation.
+
+Each phase requires review before moving to the next. No silent fallbacks.
+
+## 11. Non-goals
+
+- URL-only downloads or asking the local MWS process to fetch an arbitrary remote URL.
+- General-purpose remote filesystem access, directory browsing, or arbitrary shell execution.
+- Treating an uploaded file as trusted based on its extension or MIME type.
+- Reusing gateway artifact storage as the final workspace destination.
+- Creating a separate MCP server solely for file transfer.
+
+## 12. References
+
+- MCP File Uploads and Downloads extension draft: https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md
+- MCP working-group overview: https://blog.modelcontextprotocol.io/posts/exploring-file-uploads-and-downloads-in-mcp/
+- MWS installed Python SDK server extension API: `mcp.server.extension` and `mcp.server.mcpserver` (verified in the connected Windows environment at `mcp 2.3.0`).
+- Microsoft `CreateFileW` and `FILE_FLAG_OPEN_REPARSE_POINT`: https://learn.microsoft.com/en-us/windows/desktop/api/fileapi/nf-fileapi-createfilew
+- Microsoft `NtCreateFile` directory-relative opens: https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
+- Microsoft `FILE_RENAME_INFO` and directory-relative rename: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
+- Microsoft `SetFileInformationByHandle`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle
+- `NtSetInformationFile` is used through the `ntdll` native API export in the local prototype; the supported Windows-version matrix and security review remain mandatory before production use.
+- OpenAI custom MCP connection documentation: https://developers.openai.com/api/docs/guides/custom-mcp-server
+- Gemini CLI MCP client source: https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/tools/mcp-client.ts
