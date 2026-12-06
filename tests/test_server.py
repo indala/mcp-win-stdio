@@ -179,7 +179,7 @@ def test_parallel_execute_delegates_to_dag_scheduler_and_call_tool(monkeypatch):
 
     assert result["status"] == "success"
     assert result["execution_mode"] == "dag"
-    assert result["same_server_policy"] == "serialized"
+    assert result["same_server_policy"] == "audited_tool_policy"
     assert result["summary"] == {"total": 2, "succeeded": 2, "failed": 0, "skipped": 0}
     assert [item["id"] for item in result["results"]] == ["db_read", "git_status"]
     assert result["results"][1]["result"] == {"branch": "main"}

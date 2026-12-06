@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -541,9 +542,16 @@ class MCPProcess:
         tool_name: str,
         arguments: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
+        *,
+        serialize: bool = True,
     ) -> Any:
-        """Execute a tool dynamically on the child server."""
-        with self._operation_lock:
+        """Execute a tool dynamically on the child server.
+
+        Gateway callers may disable this transport-wide operation lock only
+        after acquiring an explicit reviewed concurrency contract lock.
+        """
+        operation_guard = self._operation_lock if serialize else nullcontext()
+        with operation_guard:
             self.initialize()
             self._ensure_no_detached_requests()
             call_params = {

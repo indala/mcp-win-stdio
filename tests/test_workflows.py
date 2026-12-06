@@ -497,7 +497,9 @@ def test_call_tool_legacy_positional_recovery():
         # Call with old positional order: server, tool, arguments
         res = call_tool("ssh", "ssh_exec", {"command": "echo test"})
         assert res == {"output": "ok"}
-        mock_proc.call_tool.assert_called_once_with("ssh_exec", {"command": "echo test"})
+        mock_proc.call_tool.assert_called_once_with(
+            "ssh_exec", {"command": "echo test"}, serialize=False
+        )
 
 
 def test_server_run_workflow_invokes_call_tool_correctly(tmp_path):
@@ -620,8 +622,8 @@ def test_validate_workflow_self_and_cycle_rejection():
     assert any(e["type"] == "duplicate_step_id" for e in errs_dup)
 
 
-def test_dag_same_server_calls_remain_serialized():
-    """Baseline: workflow DAG serializes calls to the same child server."""
+def test_dag_same_server_calls_delegate_concurrency_to_gateway_policy():
+    """The DAG scheduler does not add a server lock; the gateway policy owns safety."""
     import threading
     import time
 
@@ -654,7 +656,7 @@ def test_dag_same_server_calls_remain_serialized():
 
     assert result["status"] == "success"
     assert result["steps_successful"] == 3
-    assert max_active == 1
+    assert max_active == 2
 
 
 def test_explicit_dag_mode_runs_independent_steps_concurrently():

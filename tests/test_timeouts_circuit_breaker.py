@@ -517,3 +517,48 @@ def test_high_level_call_waits_for_timed_out_operation_late_response():
         assert result["isError"] is False
     finally:
         proc.terminate()
+
+
+
+def test_mcp_process_allows_reviewed_calls_to_use_multiplexed_transport():
+    """Gateway policy locks, not the transport-wide lock, govern reviewed overlap."""
+    import concurrent.futures
+    import threading
+
+    proc = object.__new__(MCPProcess)
+    proc._operation_lock = threading.RLock()
+    proc._pending_lock = threading.Lock()
+    proc._initialized = True
+    proc._detached_request_ids = set()
+    proc.tools_called_count = 0
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_send_request(method, params=None, timeout=60.0):
+        nonlocal active, max_active
+        assert method == "tools/call"
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.08)
+        with state_lock:
+            active -= 1
+        return {"isError": False, "content": []}
+
+    proc.send_request = fake_send_request
+    barrier = threading.Barrier(3)
+
+    def call_tool(name):
+        barrier.wait(timeout=2)
+        return proc.call_tool(name, {}, serialize=False)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(call_tool, "first_tool")
+        second = executor.submit(call_tool, "second_tool")
+        barrier.wait(timeout=2)
+        assert first.result(timeout=3)["isError"] is False
+        assert second.result(timeout=3)["isError"] is False
+
+    assert max_active == 2
+    assert proc.tools_called_count == 2

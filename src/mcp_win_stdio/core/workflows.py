@@ -782,7 +782,7 @@ def _run_dag_workflow(
     """
     DAG Concurrent Workflow Executor.
     - Capped at 4 worker threads.
-    - Serializes requests per child server with a per-server RLock to prevent stdio pipe interleaving.
+    - Delegates child-server concurrency safety to the caller (the MWS gateway policy lock manager).
     - Preserves deterministic declaration-order output trace.
     - Halts scheduling on unrecovered failure while allowing running steps to finish.
     """
@@ -796,13 +796,6 @@ def _run_dag_workflow(
 
     trace_records: Dict[str, Dict[str, Any]] = {}
     context_lock = threading.RLock()
-    server_locks: Dict[str, threading.RLock] = {}
-
-    def _get_server_lock(srv: str) -> threading.RLock:
-        with context_lock:
-            if srv not in server_locks:
-                server_locks[srv] = threading.RLock()
-            return server_locks[srv]
 
     halted = False
     halted_step_id = None
@@ -821,14 +814,12 @@ def _run_dag_workflow(
         step_start = time.perf_counter()
         is_error = False
 
-        # Acquire per-server lock to ensure thread safety over stdio pipe
-        srv_lock = _get_server_lock(server)
-        with srv_lock:
-            try:
-                result = caller(server, tool, resolved_args)
-            except Exception as e:
-                result = {"isError": True, "error": str(e)}
-                is_error = True
+        # The gateway caller enforces the exact tool's concurrency contract.
+        try:
+            result = caller(server, tool, resolved_args)
+        except Exception as e:
+            result = {"isError": True, "error": str(e)}
+            is_error = True
 
         step_duration = round((time.perf_counter() - step_start) * 1000, 2)
         if isinstance(result, dict) and (result.get("isError") or result.get("status") == "error"):
@@ -842,24 +833,23 @@ def _run_dag_workflow(
             fail_raw_args = on_failure_action.get("arguments") or {}
             with context_lock:
                 fail_resolved = resolve_template_value(fail_raw_args, context)
-            with _get_server_lock(fail_server):
-                try:
-                    fail_res = caller(fail_server, fail_tool, fail_resolved)
-                    recovery_record = {
-                        "recovery_step": f"{step_id}_recovery",
-                        "server": fail_server,
-                        "tool": fail_tool,
-                        "status": "success",
-                        "output": fail_res,
-                    }
-                except Exception as fe:
-                    recovery_record = {
-                        "recovery_step": f"{step_id}_recovery",
-                        "server": fail_server,
-                        "tool": fail_tool,
-                        "status": "recovery_failed",
-                        "error": str(fe),
-                    }
+            try:
+                fail_res = caller(fail_server, fail_tool, fail_resolved)
+                recovery_record = {
+                    "recovery_step": f"{step_id}_recovery",
+                    "server": fail_server,
+                    "tool": fail_tool,
+                    "status": "success",
+                    "output": fail_res,
+                }
+            except Exception as fe:
+                recovery_record = {
+                    "recovery_step": f"{step_id}_recovery",
+                    "server": fail_server,
+                    "tool": fail_tool,
+                    "status": "recovery_failed",
+                    "error": str(fe),
+                }
 
         final_output = _truncate_output_for_llm(result) if (summarize_out or is_error is False) else result
         step_record = {

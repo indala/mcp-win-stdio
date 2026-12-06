@@ -53,6 +53,7 @@ from .catalog import (
 from .catalog import (
     search_tools as catalog_search_tools,
 )
+from .concurrency import DEFAULT_CONCURRENCY_POLICIES, GLOBAL_CONCURRENCY_LOCKS
 from .config import canonicalize_server_name
 from .engineering import plan_engineering_task as build_engineering_plan
 from .engineering_report import create_engineering_report as build_engineering_report
@@ -120,7 +121,7 @@ def build_gateway_instructions() -> str:
             "1. For engineering audits, investigations, or feature planning, start with `plan_engineering_task(task=..., project_path=...)` (planning only; it does not execute child tools).",
             "2. Discover exact tools with `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
             "3. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-            "4. Use `parallel_execute(calls=[...])` for bounded batches; independent cross-server calls can overlap, same-server calls remain serialized. Use `save_workflow` / `run_workflow` for reusable chains.",
+            "4. Use `parallel_execute(calls=[...])` for bounded batches; independent cross-server calls can overlap; same-server calls overlap only for explicitly audited parallel-safe tools. Use `save_workflow` / `run_workflow` for reusable chains.",
             "5. After investigation, submit source references, findings, test outcomes, and unresolved questions to `create_engineering_report(...)` for a durable evidence-linked report.",
         ]
     )
@@ -970,10 +971,30 @@ def call_tool(
             "tool": target_tool,
         }
 
+    try:
+        resolved_policy = DEFAULT_CONCURRENCY_POLICIES.resolve(
+            target_server,
+            target_tool,
+            arguments=norm_args,
+            context=session.snapshot(),
+        )
+    except (TypeError, ValueError) as policy_err:
+        return {
+            "isError": True,
+            "error": f"Concurrency policy resolution failed for '{target_server}.{target_tool}': {policy_err}",
+            "server": target_server,
+            "tool": target_tool,
+        }
+
     start_time = time.perf_counter()
     try:
-        proc = GLOBAL_POOL.get_or_spawn(target_server)
-        res = proc.call_tool(target_tool, norm_args)
+        with GLOBAL_CONCURRENCY_LOCKS.acquire(
+            target_server,
+            resolved_policy.policy.mode,
+            resolved_policy.resource_key,
+        ):
+            proc = GLOBAL_POOL.get_or_spawn(target_server)
+            res = proc.call_tool(target_tool, norm_args, serialize=False)
         GLOBAL_POOL.circuit_breaker.record_success(target_server)
         if (
             target_server == "terminal"
@@ -1249,9 +1270,9 @@ def parallel_execute(
     Execute a bounded batch of independent or dependency-linked child tool calls.
 
     Calls run through the existing workflow DAG scheduler. Cross-server calls may
-    overlap; calls targeting the same child server remain serialized. Every child
-    call is dispatched through call_tool so permissions, scopes, and session context
-    are checked independently.
+    overlap; same-server calls overlap only when their exact tool policies allow it.
+    Unknown tools remain serialized. Every child call is dispatched through call_tool
+    so permissions, scopes, session context, and concurrency policy are checked independently.
 
     Args:
         calls: Ordered call declarations with id, server, tool, optional arguments,
@@ -1376,7 +1397,7 @@ def parallel_execute(
     return {
         "execution_id": workflow["name"],
         "execution_mode": "dag",
-        "same_server_policy": "serialized",
+        "same_server_policy": "audited_tool_policy",
         "status": status,
         "summary": {
             "total": len(results),

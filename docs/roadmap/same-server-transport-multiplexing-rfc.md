@@ -1,12 +1,14 @@
 # Phase C — Same-Server MCP Transport Multiplexing
 
+**Status:** Transport implementation and tool-level concurrency policy integrated locally; full repository tests/static checks pass; CI pending. The original baseline and proposal below are retained as design history.
+
 ## Objective
 
 Remove the default gateway transport's process-wide request/response lock so independent calls to one child MCP server can be in flight concurrently, while preserving JSON-RPC correlation, lifecycle safety, bounded resource use, and current timeout semantics.
 
-## Current state (verified 2026-12-06)
+## Historical baseline (verified 2026-12-06 before Phase C implementation)
 
-`src/mcp_win_stdio/server/process_pool.py::MCPProcess.send_request` holds one `threading.Lock` across stdin write, stdout read, and response matching. This prevents response theft but serializes every request to a child process. The workflow DAG scheduler already allows four workers, but `server_locks` in `core/workflows.py` serializes same-server calls before they reach the transport. The existing Hub `ProcessSupervisor` has a persistent stdout reader and pending-response correlation, but it is a separate execution path and is not used by the default gateway's `GLOBAL_POOL`.
+At the time of the initial audit, the default transport serialized request/response handling and the DAG scheduler added a same-server lock. Phase C replaced that design in the default GLOBAL_POOL/MCPProcess path with a dedicated stdout reader and request-ID pending registry.
 
 ## Proposed transport architecture
 
@@ -40,8 +42,8 @@ Remove the default gateway transport's process-wide request/response lock so ind
 
 5. **Concurrency policy**
    - Transport multiplexing is not proof that every child tool is semantically concurrency-safe.
-   - Phase C only removes transport-level serialization. Subsequent tool-safety/resource policy must still serialize unsafe shared-state operations, and the workflow layer must not assume all same-server calls are safe.
-   - Preserve current high-level semantics with an operation lock around `call_tool`, `list_tools`, and capability calls. The low-level JSON-RPC transport can multiplex, but ordinary same-server tool calls remain serialized until tool safety metadata and resource-key policy are implemented and tested.
+   - Transport multiplexing is not proof that every child tool is semantically concurrency-safe. The integrated tool-safety/resource policy serializes unsafe shared-state operations; the workflow layer delegates enforcement to the gateway.
+   - Direct/internal MCPProcess callers retain serialized high-level operations by default. Gateway calls bypass the transport-wide operation lock only while holding the exact reviewed tool policy gate. Unknown tools remain serialized; audited Explorer, Git, and Excel reads may overlap within their server.
 
 ## Required tests
 
@@ -59,7 +61,7 @@ Remove the default gateway transport's process-wide request/response lock so ind
 
 ## Non-goals
 
-- Do not enable same-server parallel workflow scheduling in this phase.
+- Do not enable same-server parallel scheduling for tools without an explicit reviewed policy.
 - Do not automatically retry timed-out or failed calls.
 - Do not add multiple child processes per server.
 - Do not change MCP tool permission or workspace scope behavior.
@@ -67,8 +69,9 @@ Remove the default gateway transport's process-wide request/response lock so ind
 
 ## Rollout gates
 
-1. Add deterministic process-level tests before changing transport behavior.
-2. Implement reader/pending-map/write-lock transport.
-3. Run focused transport, timeout, process-pool, gateway, and workflow suites.
-4. Run full test suite and static checks; inspect Windows-specific cleanup behavior.
-5. Keep Phase C uncommitted until the user reviews the diff and verification results.
+1. [x] Add deterministic process-level tests before changing transport behavior.
+2. [x] Implement reader/pending-map/write-lock transport.
+3. [x] Run focused transport, timeout, process-pool, gateway, and workflow suites.
+4. [x] Run the full repository test suite in bounded batches (873 passed, 4 skipped), Ruff, and `git diff --check`; inspect Windows-specific cleanup diagnostics.
+5. [ ] Run CI after the branch is pushed.
+6. [ ] Keep changes uncommitted until the user reviews the diff and verification results.

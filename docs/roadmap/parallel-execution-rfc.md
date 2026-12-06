@@ -1,6 +1,6 @@
 # RFC: MWS Parallel Tool Execution
 
-**Status:** Phases A-B complete; Phase C transport multiplexing implementation underway
+**Status:** Phases A-C implemented locally; full repository tests/static checks pass; CI pending
 **Date:** 2026-12-06
 **Parent goal:** [Agent and Workspace Capabilities Roadmap](2026-agent-workspace-capabilities.md)  
 **Research:** [Research Notes](2026-agent-workspace-capabilities-research.md)
@@ -14,9 +14,8 @@ The target is one gateway invocation that executes a declared set of calls concu
 ## 2. Current behavior and constraints
 
 - `core/workflows.py::_run_dag_workflow` uses `ThreadPoolExecutor(max_workers=4)` and dependency-aware scheduling.
-- It holds a per-server `RLock` around each child call, so two calls to the same server are serialized.
-- `server/process_pool.py::MCPProcess.send_request` holds one process lock across stdin write and stdout response reading. It is a single outstanding-request design.
-- Removing only the workflow lock would not enable same-server concurrency; the process lock would still serialize calls.
+- The DAG scheduler delegates child concurrency safety to the gateway caller; the gateway policy lock manager owns exact server/tool serialization.
+- `server/process_pool.py::MCPProcess.send_request` uses a narrow stdin write lock and a dedicated stdout reader with request-ID correlation.
 - Removing both locks without replacing response correlation would risk concurrent stdout reads and mismatched JSON-RPC responses.
 - A separate Hub ProcessSupervisor transport already has a persistent stdout reader and request-ID response queues, but the default gateway dispatches through GLOBAL_POOL/MCPProcess. Treat the Hub code as an implementation reference, not as proof that the default gateway is multiplexed.
 - Gateway call paths enforce server/tool scope and permission checks, argument normalization, and session-context injection. A batch must preserve these per call.
@@ -37,14 +36,14 @@ Before dispatch, validate the entire batch: maximum call count, unique IDs, serv
 
 ## 4. Scheduling and concurrency policy
 
-Phase B v1 currently enforces a 32-call batch limit, a global four-worker scheduler limit, and one in-flight call per child server. Per-tool concurrency declarations and resource-key locks are deferred until the first-party tool audit is complete. Calls on different servers are treated as independent unless the caller declares a dependency; callers must declare ordering for operations that share a resource.
+Phase B v1 enforces a 32-call batch limit and a global four-worker scheduler limit. Phase C adds exact per-tool concurrency declarations and a server-wide shared/exclusive gate. Calls on different servers can overlap subject to the global limit; same-server calls overlap only when both tools have explicit reviewed shared-mode policies. Unknown tools remain serialized.
 
 
-Same-server calls remain serialized regardless of tool. Cross-server calls can overlap under the caller-declared independence model. This is a bounded first step, not proof that arbitrary tools are globally race-free; per-tool safety declarations and resource keys remain required before relaxing same-server serialization.
+Same-server calls without explicit reviewed policies remain serialized. Cross-server calls can overlap under the caller-declared independence model. This is a bounded first step, not proof that arbitrary tools are globally race-free; resource keys remain required before enabling resource-specific overlap.
 
 Independent calls across different servers should run concurrently immediately, subject to the global limit. Same-server parallelism is enabled only after the transport and tool concurrency contracts are implemented and tested.
 
-The first-party MCP Python SDK v2 can run synchronous handlers in worker threads, but third-party tools may share mutable state, files, database sessions, or other non-thread-safe resources. Audit each first-party child server before marking its tools parallel-safe.
+The first-party MCP Python SDK v2 can run synchronous handlers in worker threads, but third-party tools may share mutable state, files, database sessions, or other non-thread-safe resources. Only explicitly audited tool identities may be marked parallel-safe.
 
 ## 5. Child-process transport redesign
 
@@ -123,15 +122,19 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 - Targeted verification: 93 tests passed; Ruff and diff checks passed.
 - Commit: `4da4012` (`feat: add bounded parallel gateway execution`), pushed to `feature/agent-intelligence`.
 
-### Phase C - Same-server multiplexing (implementation underway)
+### Phase C - Same-server multiplexing and tool contracts (implemented locally; CI/review pending)
 
 - Added a persistent stdout reader and request-ID pending registry to the default `MCPProcess` transport.
 - Added a narrow stdin write lock; callers no longer hold a process-wide lock while waiting for responses.
 - Out-of-order responses are correlated by ID; server-initiated requests, unknown IDs, duplicate/late responses are not delivered to request waiters.
 - Per-request timeout detaches only that waiter; late responses are discarded, and other in-flight low-level requests continue. Detached IDs remain tracked so idle reaping does not kill a still-busy child. High-level tool/capability calls reject new operations while a detached request remains, preventing an unsafe retry/overlap. No automatic retries are introduced.
 - EOF/process failure wakes all pending callers; process-tree termination remains available for explicit cleanup and broken transport. Idle reaping skips processes with pending requests.
-- High-level same-server tool/capability operations and same-server workflow calls remain serialized until tool/server safety declarations and resource-key policies are implemented.
-- Added real-child-process tests for reverse-order responses, late/unknown/duplicate IDs, per-request timeout isolation, and EOF fan-out. Broader verification is still in progress.
+- Gateway child-tool calls now resolve an exact tool policy and acquire server/resource gates; unknown tools remain serialized.
+- The DAG scheduler no longer adds a redundant per-server lock, allowing eligible same-server calls to reach the policy manager concurrently.
+- Audited opt-ins: 13 Explorer read-only inspection tools, 3 Git history/search tools (git_log, git_blame, git_grep), and 9 Excel read-only inspection tools. Git status/diff and mutations, Excel writes/exports/COM, and Explorer writes/exports remain serialized. DB, SSH, Arch, RAG, Word, TSC, Excel-DB, Terminal, Chrome DevTools, Playwright, and unknown tools remain serialized.
+- `MCPProcess.call_tool` retains serialized behavior by default for direct/internal callers; the gateway bypasses its transport-wide operation lock only while holding the policy lock manager.
+- A writer-preferring server gate ensures serialized operations exclude shared-mode operations; resource locks serialize same-key work while allowing different-key overlap.
+- Added real-child-process tests for reverse-order responses, late/unknown/duplicate IDs, per-request timeout isolation, and EOF fan-out. The complete repository test suite passed in bounded batches: 873 passed, 4 skipped. The Phase C affected regression group passed 116 tests. Ruff and `git diff --check` pass. Windows Word COM tests emitted native RPC diagnostics (`0x800706be` / `0x800706ba`) but pytest completed successfully. CI remains pending.
 
 ### Phase D — Optional async tasks
 
@@ -144,7 +147,7 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 - Whether a child server may opt in globally, or only individual tools may opt in.
 - The representation for mapping dependency outputs into downstream arguments.
 - Whether MWS needs a protocol-version negotiation change before optional asynchronous task support.
-- Which first-party child tools can be marked parallel-safe in the first release.
+- Whether to introduce per-resource keys for carefully bounded file/database operations after separate resource-lifecycle audits.
 
 ## 12. Exit criteria for implementation approval
 
