@@ -18,6 +18,7 @@ The target is one gateway invocation that executes a declared set of calls concu
 - `server/process_pool.py::MCPProcess.send_request` holds one process lock across stdin write and stdout response reading. It is a single outstanding-request design.
 - Removing only the workflow lock would not enable same-server concurrency; the process lock would still serialize calls.
 - Removing both locks without replacing response correlation would risk concurrent stdout reads and mismatched JSON-RPC responses.
+- A separate Hub ProcessSupervisor transport already has a persistent stdout reader and request-ID response queues, but the default gateway dispatches through GLOBAL_POOL/MCPProcess. Treat the Hub code as an implementation reference, not as proof that the default gateway is multiplexed.
 - Gateway call paths enforce server/tool scope and permission checks, argument normalization, and session-context injection. A batch must preserve these per call.
 
 ## 3. Proposed interface

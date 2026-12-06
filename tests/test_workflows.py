@@ -619,3 +619,39 @@ def test_validate_workflow_self_and_cycle_rejection():
     errs_dup = validate_workflow_preflight(wf_dup)
     assert any(e["type"] == "duplicate_step_id" for e in errs_dup)
 
+
+def test_dag_same_server_calls_remain_serialized():
+    """Baseline: workflow DAG serializes calls to the same child server."""
+    import threading
+    import time
+
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def mock_caller(server, tool, args):
+        nonlocal active, max_active
+        if server == "db":
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.06)
+            with state_lock:
+                active -= 1
+        return {"status": "ok", "step": args["step_id"]}
+
+    wf = {
+        "title": "Same Server Serialization Baseline",
+        "steps": [
+            {"id": "db_a", "server": "db", "tool": "read_query", "arguments": {"step_id": "db_a"}},
+            {"id": "db_b", "server": "db", "tool": "read_query", "arguments": {"step_id": "db_b"}},
+            {"id": "after_a", "server": "git", "tool": "git_status", "depends_on": ["db_a"], "arguments": {"step_id": "after_a"}},
+        ],
+    }
+
+    result = run_workflow(wf, call_tool_fn=mock_caller)
+
+    assert result["status"] == "success"
+    assert result["steps_successful"] == 3
+    assert max_active == 1
+

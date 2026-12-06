@@ -1,14 +1,14 @@
 ﻿# MWS Agent and Workspace Capabilities — Research Notes
 
-**Research date:** 2026-12-05  
+**Research date:** 2026-12-06
 **Branch:** `feature/agent-intelligence`  
 **Roadmap:** [2026-agent-workspace-capabilities.md](2026-agent-workspace-capabilities.md)  
-**Status:** Initial repository and protocol research; implementation design still requires validation.
+**Status:** Phase A scheduler and transport baseline verified; implementation design still requires per-tool concurrency policy.
 
 ## Executive findings
 
 1. MWS already has a dependency-aware DAG workflow engine with a four-worker pool, deterministic declaration-order traces, and partial failure tracking. It deliberately serializes calls to the same child server. Cross-server parallelism is therefore already possible in the DAG path; same-server parallelism is not.
-2. The same-server serialization is enforced twice: `MCPProcess.send_request()` holds one process-wide lock across writing a JSON-RPC request and waiting for its matching response; `_run_dag_workflow()` also holds a per-server lock. Safe same-process concurrency requires a deliberate transport redesign, not simply removing the workflow lock.
+2. There are two distinct transports. The default gateway in `server/server.py` dispatches through `GLOBAL_POOL` to `MCPProcess.send_request()`, which holds a process-wide lock across request write and response read; same-server requests are serialized at both workflow and transport layers. Separately, the Hub `ProcessSupervisor` path already has a persistent stdout reader and pending response queues keyed by JSON-RPC ID. Its server lock is released before waiting, so it supports overlapping requests, but it is not the default gateway transport. Do not conflate these implementations.
 3. MWS's child process transport currently sends an `initialize` request pinned to protocol version `2024-11-05`. The repository depends on `mcp>=2.0.0`, while current MCP Python SDK v2 documentation describes the `2026-07-28` protocol revision. Protocol compatibility and capability negotiation must be audited before depending on newer MCP Tasks behavior.
 4. The File Bridge does not appear to exist in the current `src/mcp_win_stdio/core` implementation. The current tunnel/auth system is a useful foundation, but file bytes should travel through a bounded streaming transfer endpoint, not be embedded as large base64 strings in MCP tool arguments.
 5. Explorer is currently a text/code workspace inspector. Its `read_file` detects binary content and returns metadata instead of reading bytes. Its current package dependencies are `mcp`, `pathspec`, and `rapidfuzz`; there are no declared PDF/image/video/audio parsing dependencies. Universal Explorer therefore needs explicit format capabilities and bounded inspectors.
@@ -23,9 +23,13 @@
   - Tracks completed, failed, skipped, and running steps.
   - Produces a declaration-order trace even when execution completes out of order.
   - Creates a per-server `RLock` and holds it around every child tool invocation, intentionally serializing same-server calls.
-- `src/mcp_win_stdio/server/process_pool.py`, `MCPProcess.send_request()`:
-  - Holds `self._lock` while writing to child stdin and reading stdout until the matching JSON-RPC response ID arrives.
-  - This makes request/response handling safe with the current single-reader design, but prevents multiple outstanding calls to one child process.
+- `src/mcp_win_stdio/server/process_pool.py`, `MCPProcess.send_request()` (default gateway transport):
+  - Holds `self._lock` across stdin write, stdout response read, and matching-ID wait. It serializes requests to one child process.
+  - The workflow executor's per-server lock is an additional serialization layer.
+- `src/mcp_win_stdio/core/hub/supervisor.py`, `ProcessSupervisor.call_tool()` (separate Hub transport):
+  - Uses a persistent stdout reader and `ProcessInstance` pending-response queues keyed by JSON-RPC ID.
+  - The server lock protects process lookup and request write; it is released before waiting on the response queue, permitting overlapping requests.
+  - This is a useful in-repository design reference, but the default gateway currently uses `GLOBAL_POOL`, not this supervisor path.
 - `src/mcp_win_stdio/server/server.py`:
   - `call_server()` and `call_tool()` perform server discovery, scope checks, permission checks, argument/context resolution, and child invocation.
   - A future parallel dispatcher must preserve these checks for every individual call; it must not authorize a batch as one broad operation.
@@ -34,13 +38,34 @@
 
 - Reuse the existing DAG scheduling concepts rather than create a second unrelated scheduler. Expose a concise parallel/batch interface for independent calls, and allow dependency edges for dependent calls.
 - Keep the existing global cap as a starting point, but make global and per-server limits explicit configuration/policy values.
-- For same-process multiplexing, redesign `MCPProcess` around:
-  1. a dedicated stdout reader that continuously parses JSON-RPC messages;
-  2. a pending-request map keyed by JSON-RPC ID;
-  3. a narrow write lock around stdin writes only;
-  4. per-request completion/error/timeout handling;
+- For default-gateway same-process multiplexing, adapt the existing Hub pattern rather than inventing a second design:
+  1. one dedicated stdout reader per child process;
+  2. pending response queues keyed by JSON-RPC ID;
+  3. a narrow stdin write lock, separate from response waiting;
+  4. per-request timeout, error, and late-response handling;
   5. process termination that fails all pending requests deterministically.
+- Keep the Hub implementation as a reference, but compare lifecycle, restart, output formatting, secret redaction, and shutdown semantics before sharing or porting code.
 - Add explicit per-tool/per-server concurrency declarations. Unknown child servers and tools should remain serialized until their concurrency behavior is established. Do not infer safety solely from transport support.
+
+### Preliminary first-party concurrency risk scan
+
+This is a source-level risk scan, not an approval to enable parallel calls. All tools remain serialized by default until tool-specific tests and ownership contracts are complete.
+
+| Child server | Shared state or resource observed | Initial concurrency concern |
+|---|---|---|
+| DB | Process-global connection/config registries and _ACTIVE_CONNECTION | Connection selection and registry mutation may race; audit connection ownership and transaction isolation |
+| Git | Process-global _ACTIVE_REPO | Concurrent calls can observe a changing active repository; explicit repo arguments/session isolation need review |
+| SSH | Shared Paramiko client pool plus PTY, SFTP, and tunnel registries with locks | Registry locks do not establish thread safety of shared SSH clients/channels |
+| Excel | Per-workbook process-local RLock registry | Same-workbook operations are intentionally serialized; different-workbook operations need file/COM boundary review |
+| Excel-DB | Per-call SQLAlchemy engines and in-memory SQLite workspaces observed | Likely less shared state, but concurrent DB writes and file outputs still need operation-specific review |
+| Arch | Process-global architecture graph and scan cache | Concurrent scans or refreshes can mutate shared graph state |
+| TSC | Background watcher registry and diagnostic cache protected by CACHE_LOCK | Watcher lifecycle and concurrent reads/updates need explicit contract |
+| RAG | Persistent SQLite/vector-store and content-addressed cache | Store transaction, collection mutation, and indexing concurrency need audit |
+| Word | Windows COM automation with per-call COM initialization | COM apartment/thread affinity and concurrent Word application instances need Windows-specific tests |
+| Terminal | Session context is injected per call; server module documents no process-global terminal config | Shell/process and filesystem side effects remain tool-specific |
+| Explorer | Filesystem inspection and mutation tools | Concurrent writes to the same path and read/write races need path-level policy |
+
+The scan shows that a single server-level parallel_safe flag would be too coarse. Policy should be per tool or operation class, with resource keys where operations contend on a workbook, repository, database connection, file path, SSH session, or RAG collection.
 - Preserve output order by input/declaration order, while reporting actual duration and status per call. Keep partial successes when other calls fail.
 - Add trace IDs and structured result references; avoid repeating large payloads in the aggregate response.
 
