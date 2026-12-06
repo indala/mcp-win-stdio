@@ -1,6 +1,6 @@
 # RFC: MWS Parallel Tool Execution
 
-**Status:** Phase B implementation in progress — Phase A baseline verified
+**Status:** Phases A-B complete; Phase C transport multiplexing implementation underway
 **Date:** 2026-12-06
 **Parent goal:** [Agent and Workspace Capabilities Roadmap](2026-agent-workspace-capabilities.md)  
 **Research:** [Research Notes](2026-agent-workspace-capabilities-research.md)
@@ -111,7 +111,7 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 - Recorded a preliminary first-party shared-state risk scan in the research notes.
 - Targeted baseline: 85 tests passed; Ruff and diff checks passed.
 
-### Phase B — Batch API using existing safe behavior (implementation underway)
+### Phase B - Batch API using existing safe behavior (complete 2026-12-06)
 
 - Added the `parallel_execute` gateway tool with a 32-call bound.
 - Added explicit DAG mode so independent calls with no dependency edges can run concurrently.
@@ -119,14 +119,19 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 - Added strict IDs, server/tool existence, argument shape, dependency, and workflow preflight checks.
 - Dispatches every child call through `call_tool`, preserving per-call permission, scope, and session-context checks.
 - Returns declaration-order results with per-call status/duration and aggregate success/partial/failed counts.
-- Regression tests and full Phase B verification remain in progress.
+- Added preflight handling for parameters injected by the active session context while retaining runtime schema and permission checks.
+- Targeted verification: 93 tests passed; Ruff and diff checks passed.
+- Commit: `4da4012` (`feat: add bounded parallel gateway execution`), pushed to `feature/agent-intelligence`.
 
-### Phase C — Same-server multiplexing
+### Phase C - Same-server multiplexing (implementation underway)
 
-- Implement the pending-request map and single-reader transport.
-- Keep same-server tool policy serialized by default.
-- Enable parallel execution only for audited tool/server declarations.
-- Add stress, fault-injection, cancellation, and session-isolation tests.
+- Added a persistent stdout reader and request-ID pending registry to the default `MCPProcess` transport.
+- Added a narrow stdin write lock; callers no longer hold a process-wide lock while waiting for responses.
+- Out-of-order responses are correlated by ID; server-initiated requests, unknown IDs, duplicate/late responses are not delivered to request waiters.
+- Per-request timeout detaches only that waiter; late responses are discarded, and other in-flight low-level requests continue. Detached IDs remain tracked so idle reaping does not kill a still-busy child. High-level tool/capability calls reject new operations while a detached request remains, preventing an unsafe retry/overlap. No automatic retries are introduced.
+- EOF/process failure wakes all pending callers; process-tree termination remains available for explicit cleanup and broken transport. Idle reaping skips processes with pending requests.
+- High-level same-server tool/capability operations and same-server workflow calls remain serialized until tool/server safety declarations and resource-key policies are implemented.
+- Added real-child-process tests for reverse-order responses, late/unknown/duplicate IDs, per-request timeout isolation, and EOF fan-out. Broader verification is still in progress.
 
 ### Phase D — Optional async tasks
 
@@ -135,12 +140,10 @@ MWS should provide deterministic aggregation and context/provenance. It should n
 
 ## 11. Open decisions
 
-- Final public tool name and whether it accepts a flat batch or a dependency graph in v1.
-- Maximum batch size and global/per-server limits.
-- Whether independent branches continue after a failure by default.
+- How per-tool concurrency declarations and resource keys are stored, reviewed, and discovered.
+- Whether a child server may opt in globally, or only individual tools may opt in.
 - The representation for mapping dependency outputs into downstream arguments.
-- How per-tool concurrency declarations are stored and discovered.
-- Whether MWS needs a protocol-version negotiation change before transport multiplexing.
+- Whether MWS needs a protocol-version negotiation change before optional asynchronous task support.
 - Which first-party child tools can be marked parallel-safe in the first release.
 
 ## 12. Exit criteria for implementation approval

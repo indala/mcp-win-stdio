@@ -407,6 +407,8 @@ def test_get_active_sessions_never_reports_negative_idle_or_uptime(monkeypatch):
             last_active_at=future_ts,
             tools_called_count=1,
             is_alive=lambda: True,
+            is_available=lambda: True,
+            has_pending_requests=lambda: False,
         )
         pool._processes["hostinger-dns"] = fake_proc  # type: ignore[assignment]
 
@@ -524,11 +526,15 @@ def test_mcp_capability_unknown_server_is_rejected(monkeypatch):
 
 def test_mcp_capability_request_is_initialized_and_allowlisted():
     """Only supported MCP capability methods may be forwarded to child servers."""
+    import threading
     from unittest.mock import Mock
 
     import pytest
 
     process = object.__new__(MCPProcess)
+    process._operation_lock = threading.RLock()
+    process._pending_lock = threading.Lock()
+    process._detached_request_ids = set()
     process.initialize = Mock()
     process.send_request = Mock(return_value={"resources": []})
 
@@ -1448,6 +1454,9 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
                     raise init_exc
 
             def is_alive(self):
+                return True
+
+            def is_available(self):
                 return True
 
             def terminate(self):

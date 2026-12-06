@@ -1,6 +1,6 @@
 ﻿# MWS Agent and Workspace Capabilities Roadmap
 
-**Status:** Research complete; Parallel Execution Phase A verified; Phase B batch API implementation underway
+**Status:** Research complete; Parallel Execution Phases A-B complete; Phase C same-server transport multiplexing underway
 **Scope:** MWS gateway, child-server orchestration, workspace transfer, and Explorer  
 **Decision:** Treat these as three coordinated product capabilities, not isolated tools.
 
