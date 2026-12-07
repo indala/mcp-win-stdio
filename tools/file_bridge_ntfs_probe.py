@@ -1,4 +1,5 @@
 """Adversarial Windows NTFS primitives probe; test-only, never production code."""
+
 from __future__ import annotations
 
 import ctypes
@@ -66,25 +67,58 @@ class FILE_ATTRIBUTE_TAG_INFO(ctypes.Structure):
 
 
 kernel32.CreateFileW.restype = wintypes.HANDLE
-kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+kernel32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.GetVolumePathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
-kernel32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
-                                           ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
-                                           ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD]
+kernel32.GetVolumeInformationW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+]
 kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-kernel32.WriteFile.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD,
-                               ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+kernel32.WriteFile.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPCVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
 kernel32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
 ntdll.NtCreateFile.restype = ctypes.c_long
-ntdll.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
-                               ctypes.POINTER(OBJECT_ATTRIBUTES), ctypes.POINTER(IO_STATUS_BLOCK),
-                               ctypes.c_void_p, wintypes.ULONG, wintypes.ULONG, wintypes.ULONG,
-                               wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG]
+ntdll.NtCreateFile.argtypes = [
+    ctypes.POINTER(wintypes.HANDLE),
+    wintypes.DWORD,
+    ctypes.POINTER(OBJECT_ATTRIBUTES),
+    ctypes.POINTER(IO_STATUS_BLOCK),
+    ctypes.c_void_p,
+    wintypes.ULONG,
+    wintypes.ULONG,
+    wintypes.ULONG,
+    wintypes.ULONG,
+    ctypes.c_void_p,
+    wintypes.ULONG,
+]
 ntdll.NtSetInformationFile.restype = ctypes.c_long
-ntdll.NtSetInformationFile.argtypes = [wintypes.HANDLE, ctypes.POINTER(IO_STATUS_BLOCK),
-                                       wintypes.LPVOID, wintypes.ULONG, ctypes.c_int]
+ntdll.NtSetInformationFile.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(IO_STATUS_BLOCK),
+    wintypes.LPVOID,
+    wintypes.ULONG,
+    ctypes.c_int,
+]
 ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
 ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
 
@@ -97,15 +131,15 @@ def check(ok: Any, what: str) -> None:
 def nt_check(status: int, what: str) -> None:
     if status < 0:
         code = ntdll.RtlNtStatusToDosError(status)
-        raise OSError(int(code), f"{what}: NTSTATUS=0x{status & 0xffffffff:08X}")
+        raise OSError(int(code), f"{what}: NTSTATUS=0x{status & 0xFFFFFFFF:08X}")
 
 
-def nt_open_relative(root_handle: int, name: str, *, directory: bool, create: bool = False,
-                      write: bool = False) -> int:
+def nt_open_relative(root_handle: int, name: str, *, directory: bool, create: bool = False, write: bool = False) -> int:
     name_buffer = ctypes.create_unicode_buffer(name)
     unicode_name = UNICODE_STRING(len(name) * 2, (len(name) + 1) * 2, ctypes.cast(name_buffer, wintypes.LPWSTR))
-    attrs = OBJECT_ATTRIBUTES(ctypes.sizeof(OBJECT_ATTRIBUTES), root_handle,
-                              ctypes.pointer(unicode_name), OBJ_CASE_INSENSITIVE, None, None)
+    attrs = OBJECT_ATTRIBUTES(
+        ctypes.sizeof(OBJECT_ATTRIBUTES), root_handle, ctypes.pointer(unicode_name), OBJ_CASE_INSENSITIVE, None, None
+    )
     iosb = IO_STATUS_BLOCK()
     handle = wintypes.HANDLE()
     access = FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE
@@ -114,25 +148,44 @@ def nt_open_relative(root_handle: int, name: str, *, directory: bool, create: bo
     options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
     options |= FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE
     disposition = FILE_CREATE if create else FILE_OPEN
-    status = ntdll.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(attrs), ctypes.byref(iosb),
-                                None, 0x80, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                disposition, options, None, 0)
+    status = ntdll.NtCreateFile(
+        ctypes.byref(handle),
+        access,
+        ctypes.byref(attrs),
+        ctypes.byref(iosb),
+        None,
+        0x80,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        disposition,
+        options,
+        None,
+        0,
+    )
     nt_check(status, f"NtCreateFile({name})")
     return int(handle.value)
 
 
 def attrs_for(handle: int) -> FILE_ATTRIBUTE_TAG_INFO:
     info = FILE_ATTRIBUTE_TAG_INFO()
-    check(kernel32.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO_CLASS,
-                                                 ctypes.byref(info), ctypes.sizeof(info)),
-          "GetFileInformationByHandleEx(FileAttributeTagInfo)")
+    check(
+        kernel32.GetFileInformationByHandleEx(
+            handle, FILE_ATTRIBUTE_TAG_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info)
+        ),
+        "GetFileInformationByHandleEx(FileAttributeTagInfo)",
+    )
     return info
 
 
 def pin_directory(path: Path) -> int:
-    handle = kernel32.CreateFileW(str(path), DELETE | FILE_READ_ATTRIBUTES,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING,
-                                  FILE_FLAG_BACKUP_SEMANTICS, None)
+    handle = kernel32.CreateFileW(
+        str(path),
+        DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        None,
+    )
     if handle == INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error(), f"pin directory {path}")
     return int(handle)
@@ -149,8 +202,7 @@ def create_stage(parent_handle: int, name: str, payload: bytes) -> int:
     return handle
 
 
-def rename_relative(source_handle: int, parent_handle: int, destination_name: str,
-                    *, replace: bool = False) -> int:
+def rename_relative(source_handle: int, parent_handle: int, destination_name: str, *, replace: bool = False) -> int:
     encoded = destination_name.encode("utf-16-le")
     size = 20 + len(encoded)
     storage = ctypes.create_string_buffer(size)
@@ -159,8 +211,7 @@ def rename_relative(source_handle: int, parent_handle: int, destination_name: st
     struct.pack_into("<I", storage, 16, len(encoded))
     ctypes.memmove(ctypes.addressof(storage) + 20, encoded, len(encoded))
     iosb = IO_STATUS_BLOCK()
-    status = ntdll.NtSetInformationFile(source_handle, ctypes.byref(iosb), storage,
-                                        size, FILE_RENAME_INFORMATION_CLASS)
+    status = ntdll.NtSetInformationFile(source_handle, ctypes.byref(iosb), storage, size, FILE_RENAME_INFORMATION_CLASS)
     return status & 0xFFFFFFFF
 
 
@@ -193,8 +244,13 @@ def race_component_replacement(component: Path, outside_target: Path, *, attempt
                 continue
             successes += 1
             try:
-                subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(component), str(outside_target)],
-                               check=True, capture_output=True, text=True)
+                subprocess.run(
+                    ["cmd.exe", "/c", "mklink", "/J", str(component), str(outside_target)],
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
             except subprocess.CalledProcessError as exc:
                 errors.append(OSError(f"attacker junction creation failed after moving pinned component: {exc}"))
             break
@@ -217,9 +273,19 @@ def verify_ntfs(path: Path) -> str:
     serial = wintypes.DWORD()
     max_component = wintypes.DWORD()
     flags = wintypes.DWORD()
-    check(kernel32.GetVolumeInformationW(volume_path.value, None, 0, ctypes.byref(serial),
-                                          ctypes.byref(max_component), ctypes.byref(flags),
-                                          fs_name, len(fs_name)), "GetVolumeInformationW")
+    check(
+        kernel32.GetVolumeInformationW(
+            volume_path.value,
+            None,
+            0,
+            ctypes.byref(serial),
+            ctypes.byref(max_component),
+            ctypes.byref(flags),
+            fs_name,
+            len(fs_name),
+        ),
+        "GetVolumeInformationW",
+    )
     if fs_name.value.upper() != "NTFS":
         raise RuntimeError(f"Probe requires local NTFS; found {fs_name.value!r} at {volume_path.value!r}")
     return fs_name.value
@@ -240,8 +306,13 @@ def run_probe() -> list[str]:
         target = base / "outside-target"
         target.mkdir()
         junction = root / "junction"
-        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(junction), str(target)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["cmd.exe", "/c", "mklink", "/J", str(junction), str(target)],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         root_handle = pin_directory(root)
         handles.append(root_handle)
         nested_handle = nt_open_relative(root_handle, "nested", directory=True)
@@ -274,8 +345,13 @@ def run_probe() -> list[str]:
         account = os.environ.get("USERNAME")
         if not account:
             raise RuntimeError("USERNAME is required for the isolated ACL-denial probe")
-        subprocess.run(["icacls.exe", str(denied), "/deny", f"{account}:(D)"],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["icacls.exe", str(denied), "/deny", f"{account}:(D)"],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         try:
             try:
                 denied_handle = pin_directory(denied)
@@ -286,8 +362,13 @@ def run_probe() -> list[str]:
                 kernel32.CloseHandle(denied_handle)
                 raise AssertionError("directory pin unexpectedly succeeded despite explicit DELETE denial")
         finally:
-            subprocess.run(["icacls.exe", str(denied), "/remove:d", account],
-                           check=True, capture_output=True, text=True)
+            subprocess.run(
+                ["icacls.exe", str(denied), "/remove:d", account],
+                stdin=subprocess.DEVNULL,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
         results.append("DELETE permission denial prevents directory pin; caller must fail closed")
 
         stage = create_stage(nested_handle, "stage-one.tmp", b"file-bridge-ntfs-probe")

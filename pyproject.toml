@@ -89,6 +89,7 @@ all = [
     "mcp-win-stdio-terminal>=0.5.7",
 ]
 dev = [
+    "mcp>=2.3.0",
     "pytest>=8.0.0",
     "ruff>=0.9.0",
     "build>=1.2.0",

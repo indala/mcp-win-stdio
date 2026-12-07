@@ -129,7 +129,10 @@ def main() -> None:
     if len(sys.argv) < 5:
         print("Usage: supervisor.py <action> <target_python> <pids_comma_separated> <package1> [package2...]")
         print("Actions: update, uninstall")
-        input("\nPress Enter to exit...")
+        try:
+            input("\nPress Enter to exit...")
+        except (KeyboardInterrupt, EOFError):
+            pass
         sys.exit(1)
 
     action = sys.argv[1].lower()
@@ -236,7 +239,10 @@ def main() -> None:
             print(f"\n[3/3] ❌ Uninstallation failed (exit code: {res.returncode}).")
 
     print("\n" + "=" * 76)
-    input("Press Enter to close this window...")
+    try:
+        input("Press Enter to close this window...")
+    except (KeyboardInterrupt, EOFError):
+        pass
 
 
 if __name__ == "__main__":

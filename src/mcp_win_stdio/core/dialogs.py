@@ -88,12 +88,16 @@ def prompt_path_or_dialog(
     if not sys.stdin.isatty():
         return default_path
 
+    def_hint = f" [default: {default_path}]" if default_path else ""
     if is_gui_available():
         print(f"\n📂 {prompt_label}:")
         print("   [1] Open Windows picker dialog (Recommended)")
         print("   [2] Enter or paste path manually")
-        def_hint = f" [default: {default_path}]" if default_path else ""
-        choice = input("   Choose (1/2) [default: 1]: ").strip() or "1"
+        try:
+            choice = input("   Choose (1/2) [default: 1]: ").strip() or "1"
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
+            return None
 
         if choice == "1":
             print("   Opening Windows dialog... (Check taskbar if window does not appear in front)")
@@ -106,7 +110,11 @@ def prompt_path_or_dialog(
                 return picked
             print("   ⚠️  No path selected from dialog. Falling back to manual entry.")
 
-    manual = input(f"   Enter path{def_hint}: ").strip().strip("\"'")
+    try:
+        manual = input(f"   Enter path{def_hint}: ").strip().strip("\"'")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return None
     if not manual and default_path:
         return default_path
     return manual if manual else None

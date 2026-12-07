@@ -8,6 +8,8 @@ import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import pytest
+
 # Add all sub-packages and root src to sys.path
 for p in Path("packages").glob("*/src"):
     sys.path.insert(0, str(p.resolve()))
@@ -743,6 +745,57 @@ def test_codeql_security_remediations(tmp_path, monkeypatch, capsys):
     assert raw_token not in out
     assert "<configured (redacted)>" in out
     assert "Bearer <YOUR_BEARER_TOKEN>" in out
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, EOFError])
+def test_interactive_menus_exit_gracefully_on_interrupt(exc_type, monkeypatch, capsys):
+    import argparse
+
+    from mcp_win_stdio.cli import cmd_install, cmd_mcp_interactive, cmd_uninstall
+    from mcp_win_stdio.core import dialogs, wizard
+
+    monkeypatch.setattr("builtins.input", lambda _prompt="": (_ for _ in ()).throw(exc_type()))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    cmd_mcp_interactive(argparse.Namespace())
+    assert "Exiting." in capsys.readouterr().out
+
+    wizard.main_config_interactive()
+    assert "Exiting." in capsys.readouterr().out
+
+    wizard.configure_database_wizard()
+    assert "Cancelled." in capsys.readouterr().out
+
+    wizard.configure_ssh_wizard()
+    assert "Cancelled." in capsys.readouterr().out
+
+    wizard.configure_tsc_wizard()
+    assert "Cancelled." in capsys.readouterr().out
+
+    wizard.configure_gateway_wizard()
+    assert "Cancelled." in capsys.readouterr().out
+
+    cmd_install(argparse.Namespace(server=None))
+    assert "Installation cancelled." in capsys.readouterr().out
+
+    cmd_uninstall(argparse.Namespace(server=None))
+    assert "Uninstall cancelled." in capsys.readouterr().out
+
+    assert dialogs.prompt_path_or_dialog("Select path") is None
+    assert "Cancelled." in capsys.readouterr().out
+
+
+def test_main_catches_keyboard_interrupt_cleanly(monkeypatch, capsys):
+    from mcp_win_stdio import cli
+
+    monkeypatch.setattr(sys, "argv", ["mws", "mcp"])
+    monkeypatch.setattr(cli, "cmd_mcp_interactive", lambda _args: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+
+    assert exc_info.value.code == 0
+    assert "Operation cancelled." in capsys.readouterr().err
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Local MCP Files upload conformance fixture (test-only; never use for real files)."""
+
 from __future__ import annotations
 
 import argparse
@@ -15,6 +16,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 EXTENSION = "io.modelcontextprotocol/files"
+PROTOCOL_VERSION = "2026-07-28"
+PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
+CLIENT_INFO_META = "io.modelcontextprotocol/clientInfo"
+SERVER_INFO_META = "io.modelcontextprotocol/serverInfo"
 CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities"
 TOOL_NAME = "conformance_upload"
 MAX_BYTES = 32 * 1024 * 1024
@@ -157,6 +162,8 @@ class FixtureState:
                 client_settings = client_extensions.get(EXTENSION, {})
                 file_info = arguments.get("file", {})
                 if isinstance(file_info, dict) and file_info.get("size") == 0:
+                    if "data" in file_info and file_info["data"] != "":
+                        raise ValueError("zero-byte files must omit data or provide an empty string")
                     self.completed += 1
                     return 0, {"content": [{"type": "text", "text": "Empty file accepted; no upload target issued."}]}
                 if isinstance(file_info, dict) and "data" in file_info:
@@ -254,32 +261,63 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             self._send(400, b"invalid JSON-RPC", "text/plain")
             return
+
         method = message.get("method")
         request_id = message.get("id")
-        params = message.get("params") or {}
-        if method == "notifications/initialized":
-            self._send(202, b"", "text/plain")
+        params = message.get("params")
+        if not isinstance(method, str) or not isinstance(params, dict):
+            self._error(request_id, -32600, "Invalid Request", http_status=400)
             return
-        if method == "initialize":
-            result = {
-                "protocolVersion": params.get("protocolVersion", "2025-11-25"),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mws-file-bridge-conformance-fixture", "version": "0.1.0"},
-            }
-            self._reply(request_id, result)
+
+        meta = params.get("_meta")
+        if not isinstance(meta, dict):
+            self._error(request_id, -32602, "Missing request metadata", http_status=400)
             return
+        protocol_version = meta.get(PROTOCOL_VERSION_META)
+        client_capabilities = meta.get(CLIENT_CAPS)
+        if protocol_version != PROTOCOL_VERSION or not isinstance(client_capabilities, dict):
+            if protocol_version != PROTOCOL_VERSION:
+                self._error(
+                    request_id,
+                    -32022,
+                    "Unsupported protocol version",
+                    {"supported": [PROTOCOL_VERSION], "requested": protocol_version},
+                    http_status=400,
+                )
+            else:
+                self._error(request_id, -32602, "Missing or invalid clientCapabilities", http_status=400)
+            return
+
+        # The 2026-07-28 Streamable HTTP binding requires the standard headers
+        # to mirror the request envelope and JSON-RPC method.
+        header_version = self.headers.get("MCP-Protocol-Version")
+        header_method = self.headers.get("Mcp-Method")
+        expected_name = params.get("name") if method == "tools/call" else None
+        header_name = self.headers.get("Mcp-Name")
+        name_header_mismatch = method == "tools/call" and (
+            not isinstance(expected_name, str) or not expected_name or header_name != expected_name
+        )
+        if header_version != protocol_version or header_method != method or name_header_mismatch:
+            self._error(request_id, -32020, "HTTP headers do not match the MCP request", http_status=400)
+            return
+
         if method == "server/discover":
-            result = {
-                "capabilities": {
-                    "tools": {},
-                    "extensions": {EXTENSION: {"upload": {}, "maxInlineBytes": 0}},
-                }
-            }
-            self._reply(request_id, result)
+            self._reply(
+                request_id,
+                {
+                    "supportedVersions": [PROTOCOL_VERSION],
+                    "capabilities": {
+                        "tools": {},
+                        "extensions": {EXTENSION: {"upload": {}, "maxInlineBytes": 0}},
+                    },
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                },
+            )
             return
         if method == "tools/list":
-            declared = self.state.extension_declared(params.get("_meta"))
-            client_extensions = (params.get("_meta") or {}).get(CLIENT_CAPS, {}).get("extensions", {})
+            declared = self.state.extension_declared(meta)
+            client_extensions = client_capabilities.get("extensions", {})
             self.state.last_list_settings = (
                 json.loads(canonical(client_extensions.get(EXTENSION, {}))) if declared else {}
             )
@@ -295,7 +333,10 @@ class Handler(BaseHTTPRequestHandler):
                             "properties": {
                                 "file": {
                                     "type": "object",
-                                    "x-mcp-file": {"accept": ["application/octet-stream", "text/plain"], "maxSize": MAX_BYTES},
+                                    "x-mcp-file": {
+                                        "accept": ["application/octet-stream", "text/plain"],
+                                        "maxSize": MAX_BYTES,
+                                    },
                                     "properties": {
                                         "id": {"type": "string", "minLength": 1, "maxLength": 128},
                                         "name": {"type": "string"},
@@ -318,23 +359,32 @@ class Handler(BaseHTTPRequestHandler):
                         },
                     }
                 )
-            self._reply(request_id, {"tools": tools})
+            self._reply(request_id, {"tools": tools, "ttlMs": 0, "cacheScope": "private"})
             return
         if method == "tools/call":
             self.state.record(
                 "tools_call_received",
                 jsonrpc_id=request_id,
-                upload_capability_declared=self.state.extension_declared(params.get("_meta")),
+                upload_capability_declared=self.state.extension_declared(meta),
                 request_state_present=isinstance(params.get("requestState"), str),
                 arguments_sha256=sha256(canonical(params.get("arguments", {})).encode()),
             )
             code, result = self.state.handle_call(params, request_id)
             if code:
-                self._error(request_id, code, result.get("message", "MCP error"), result.get("data"))
+                self._error(
+                    request_id,
+                    code,
+                    result.get("message", "MCP error"),
+                    result.get("data"),
+                    http_status=400
+                    if code in {-32020, -32021, -32022, -32602} and params.get("requestState") is None
+                    else 200,
+                )
             else:
                 self._reply(request_id, result)
             return
-        self._error(request_id, -32601, "Method not found")
+
+        self._error(request_id, -32601, "Method not found", http_status=404)
 
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
@@ -342,6 +392,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return
         token = parsed.path.removeprefix("/upload/")
+        if self.headers.get("Authorization") is not None or self.headers.get("Cookie") is not None:
+            self.state.record("upload_rejected", reason="credentials_sent_to_omit_target")
+            self._send(403, b"credentials are forbidden for this target", "text/plain")
+            return
         with self.state.lock:
             upload = self.state.targets.get(token)
             if upload is None or upload.body is not None or upload.consumed or time.time() > upload.expires_at:
@@ -370,15 +424,28 @@ class Handler(BaseHTTPRequestHandler):
         self._send(204, b"", "text/plain")
 
     def _reply(self, request_id: Any, result: dict[str, Any]) -> None:
-        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}).encode()
+        wire_result = dict(result)
+        wire_result.setdefault("resultType", "complete")
+        wire_result.setdefault(
+            "_meta", {SERVER_INFO_META: {"name": "mws-file-bridge-conformance-fixture", "version": "0.2.0"}}
+        )
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": wire_result}).encode()
         self._send(200, body)
 
-    def _error(self, request_id: Any, code: int, message: str, data: Any = None) -> None:
+    def _error(
+        self,
+        request_id: Any,
+        code: int,
+        message: str,
+        data: Any = None,
+        *,
+        http_status: int = 200,
+    ) -> None:
         error = {"code": code, "message": message}
         if data is not None:
             error["data"] = data
         body = json.dumps({"jsonrpc": "2.0", "id": request_id, "error": error}).encode()
-        self._send(200, body)
+        self._send(http_status, body)
 
 
 def make_handler(state: FixtureState) -> type[Handler]:
@@ -399,17 +466,34 @@ def run_self_test() -> None:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
-        def post(message: dict[str, Any]) -> dict[str, Any]:
+        def post(message: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            method = message["method"]
+            params = message.get("params", {})
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": PROTOCOL_VERSION,
+                "Mcp-Method": method,
+            }
+            if method == "tools/call":
+                headers["Mcp-Name"] = params["name"]
             request = urllib.request.Request(
                 f"{base_url}/mcp",
                 data=json.dumps(message).encode(),
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=5) as response:
-                return json.loads(response.read())
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read())
 
-        meta = {CLIENT_CAPS: {"extensions": {EXTENSION: {"upload": {}}}}}
+        meta = {
+            PROTOCOL_VERSION_META: PROTOCOL_VERSION,
+            CLIENT_INFO_META: {"name": "mws-conformance-self-test", "version": "0.2.0"},
+            CLIENT_CAPS: {"extensions": {EXTENSION: {"upload": {}}}},
+        }
         arguments = {
             "file": {
                 "id": "self-test-file",
@@ -418,19 +502,24 @@ def run_self_test() -> None:
                 "size": 5,
             }
         }
+
+        def request(request_id: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            status, payload = post({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            assert status == 200, (status, payload)
+            return payload
+
         try:
-            init = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
-            assert init["result"]["capabilities"]["tools"] == {}
-            discovery = post({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {"_meta": meta}})
+            discovery = request(1, "server/discover", {"_meta": meta})
+            assert discovery["result"]["resultType"] == "complete"
+            assert discovery["result"]["supportedVersions"] == [PROTOCOL_VERSION]
             assert EXTENSION in discovery["result"]["capabilities"]["extensions"]
-            listing = post({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {"_meta": meta}})
+
+            listing = request(2, "tools/list", {"_meta": meta})
             schema = listing["result"]["tools"][0]["inputSchema"]["properties"]["file"]
+            assert listing["result"]["resultType"] == "complete"
             assert schema["x-mcp-file"]["maxSize"] == MAX_BYTES
 
-            first = post({
-                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                "params": {"name": TOOL_NAME, "arguments": arguments, "_meta": meta},
-            })
+            first = request(3, "tools/call", {"name": TOOL_NAME, "arguments": arguments, "_meta": meta})
             upload_result = first["result"]
             assert upload_result["resultType"] == "upload_required"
             assert len(upload_result["uploads"]) == 1
@@ -438,46 +527,114 @@ def run_self_test() -> None:
             assert target["credentials"] == "omit" and target["method"] == "PUT"
             assert urlparse(target["url"]).hostname in {"127.0.0.1", "localhost"}
 
-            put_request = urllib.request.Request(
-                target["url"], data=b"hello", headers=target["headers"], method="PUT"
-            )
+            put_request = urllib.request.Request(target["url"], data=b"hello", headers=target["headers"], method="PUT")
             with urllib.request.urlopen(put_request, timeout=5) as response:
                 assert response.status == 204
 
-            retry = post({
-                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                "params": {
+            retry = request(
+                4,
+                "tools/call",
+                {
                     "name": TOOL_NAME,
                     "arguments": arguments,
                     "requestState": upload_result["requestState"],
                     "_meta": meta,
                 },
-            })
+            )
+            assert retry["result"]["resultType"] == "complete"
             assert retry["result"]["content"][0]["type"] == "text"
-            replay = post({
-                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-                "params": {
-                    "name": TOOL_NAME,
-                    "arguments": arguments,
-                    "requestState": upload_result["requestState"],
-                    "_meta": meta,
-                },
-            })
-            assert replay["error"]["code"] == -32602
 
-            missing_capability = post({
-                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                "params": {"name": TOOL_NAME, "arguments": arguments},
-            })
+            replay_status, replay = post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": TOOL_NAME,
+                        "arguments": arguments,
+                        "requestState": upload_result["requestState"],
+                        "_meta": meta,
+                    },
+                }
+            )
+            assert replay_status == 200 and replay["error"]["code"] == -32602
+
+            missing_cap_meta = {
+                PROTOCOL_VERSION_META: PROTOCOL_VERSION,
+                CLIENT_INFO_META: {"name": "mws-conformance-self-test", "version": "0.2.0"},
+                CLIENT_CAPS: {},
+            }
+            missing_status, missing_capability = post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"name": TOOL_NAME, "arguments": arguments, "_meta": missing_cap_meta},
+                }
+            )
+            assert missing_status == 400
             assert missing_capability["error"]["code"] == -32021
+
+            bad_headers_request = urllib.request.Request(
+                f"{base_url}/mcp",
+                data=json.dumps(
+                    {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"_meta": meta}}
+                ).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "MCP-Protocol-Version": PROTOCOL_VERSION,
+                    "Mcp-Method": "tools/call",
+                },
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(bad_headers_request, timeout=5)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
+                assert json.loads(exc.read())["error"]["code"] == -32020
+            else:
+                raise AssertionError("mismatched Mcp-Method header was accepted")
+
+            missing_meta_request = urllib.request.Request(
+                f"{base_url}/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {}}).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "MCP-Protocol-Version": PROTOCOL_VERSION,
+                    "Mcp-Method": "tools/list",
+                },
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(missing_meta_request, timeout=5)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
+                assert json.loads(exc.read())["error"]["code"] == -32602
+            else:
+                raise AssertionError("request without required _meta was accepted")
+
+            unsupported_meta = dict(meta)
+            unsupported_meta[PROTOCOL_VERSION_META] = "1900-01-01"
+            unsupported_status, unsupported = post(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/list",
+                    "params": {"_meta": unsupported_meta},
+                }
+            )
+            assert unsupported_status == 400
+            assert unsupported["error"]["code"] == -32022
+
             trace = trace_path.read_text(encoding="utf-8")
             assert upload_result["requestState"] not in trace
             assert target["url"] not in trace
             assert "hello" not in trace
             print("Fixture HTTP/JSON-RPC self-test passed:")
-            print("  initialize + server/discover + extension-aware tools/list")
+            print("  stateless 2026-07-28 server/discover + extension-aware tools/list")
+            print("  required request metadata and mirrored HTTP headers")
             print("  upload_required + loopback PUT + unchanged-argument retry")
-            print("  one-time requestState replay rejection + missing-capability rejection")
+            print("  one-time requestState replay + HTTP 400 metadata/capability/header rejection")
             print("  trace redaction (no target URL, requestState, or file bytes)")
             print("This does not test a real MCP client or prove host compatibility.")
         finally:
@@ -518,4 +675,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

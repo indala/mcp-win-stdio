@@ -118,20 +118,24 @@ def configure_database_wizard() -> None:
     print("  [4] Test a connection")
     print("  [5] Return to Main Menu")
 
-    choice = input("\nSelect action (1-5) [default: 1]: ").strip() or "1"
+    try:
+        choice = input("\nSelect action (1-5) [default: 1]: ").strip() or "1"
 
-    if choice == "1":
-        _add_database_connection(data, conns)
-    elif choice == "2":
-        _set_active_database_connection(data, conns)
-    elif choice == "3":
-        _remove_database_connection(data, conns)
-    elif choice == "4":
-        _test_database_connection(conns)
-    elif choice == "5":
+        if choice == "1":
+            _add_database_connection(data, conns)
+        elif choice == "2":
+            _set_active_database_connection(data, conns)
+        elif choice == "3":
+            _remove_database_connection(data, conns)
+        elif choice == "4":
+            _test_database_connection(conns)
+        elif choice == "5":
+            return
+        else:
+            print("Invalid choice.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
         return
-    else:
-        print("Invalid choice.")
 
 
 def _add_database_connection(data: Dict[str, Any], conns: Dict[str, Any]) -> None:
@@ -410,20 +414,24 @@ def configure_ssh_wizard() -> None:
     print("  [4] Test host reachability (ping/ssh handshake)")
     print("  [5] Return to Main Menu")
 
-    choice = input("\nSelect action (1-5) [default: 1]: ").strip() or "1"
+    try:
+        choice = input("\nSelect action (1-5) [default: 1]: ").strip() or "1"
 
-    if choice == "1":
-        _add_ssh_host(data, hosts)
-    elif choice == "2":
-        _set_active_ssh_host(data, hosts)
-    elif choice == "3":
-        _remove_ssh_host(data, hosts)
-    elif choice == "4":
-        _test_ssh_host(hosts)
-    elif choice == "5":
+        if choice == "1":
+            _add_ssh_host(data, hosts)
+        elif choice == "2":
+            _set_active_ssh_host(data, hosts)
+        elif choice == "3":
+            _remove_ssh_host(data, hosts)
+        elif choice == "4":
+            _test_ssh_host(hosts)
+        elif choice == "5":
+            return
+        else:
+            print("Invalid choice.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
         return
-    else:
-        print("Invalid choice.")
 
 
 def _add_ssh_host(data: Dict[str, Any], hosts: Dict[str, Any]) -> None:
@@ -678,18 +686,22 @@ def configure_tsc_wizard() -> None:
     print("  [3] Remove a project")
     print("  [4] Return to Main Menu")
 
-    choice = input("\nSelect action (1-4) [default: 1]: ").strip() or "1"
+    try:
+        choice = input("\nSelect action (1-4) [default: 1]: ").strip() or "1"
 
-    if choice == "1":
-        _add_tsc_project(data, projects)
-    elif choice == "2":
-        _set_active_tsc_project(data, projects)
-    elif choice == "3":
-        _remove_tsc_project(data, projects)
-    elif choice == "4":
+        if choice == "1":
+            _add_tsc_project(data, projects)
+        elif choice == "2":
+            _set_active_tsc_project(data, projects)
+        elif choice == "3":
+            _remove_tsc_project(data, projects)
+        elif choice == "4":
+            return
+        else:
+            print("Invalid choice.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
         return
-    else:
-        print("Invalid choice.")
 
 
 def _add_tsc_project(data: Dict[str, Any], projects: Dict[str, Any]) -> None:
@@ -802,7 +814,11 @@ def configure_gateway_wizard() -> None:
     print("  [5] Purge Server Schema Cache (~/.mcp-win-stdio/server_cache.json)")
     print("  [6] Return to Main Menu")
 
-    choice = input("\nSelect action (1-6) [default: 1]: ").strip() or "1"
+    try:
+        choice = input("\nSelect action (1-6) [default: 1]: ").strip() or "1"
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return
 
     if choice == "1":
         from mcp_win_stdio.core.config import FOREIGN_MCP_FILE
@@ -825,8 +841,8 @@ def configure_gateway_wizard() -> None:
 
     elif choice == "2":
         cur = custom_data.get("idle_timeout_seconds", 600)
-        new_val = input(f"Enter Idle Process Timeout in seconds [current: {cur}]: ").strip()
         try:
+            new_val = input(f"Enter Idle Process Timeout in seconds [current: {cur}]: ").strip()
             val = int(new_val)
             if val < 30:
                 print("Timeout must be at least 30 seconds.")
@@ -834,13 +850,16 @@ def configure_gateway_wizard() -> None:
             custom_data["idle_timeout_seconds"] = val
             _write_json_safe(SERVER_CUSTOM_FILE, custom_data)
             print(f"✅ Idle timeout updated to {val}s.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
+            return
         except ValueError:
             print("Invalid integer.")
 
     elif choice == "3":
         cur = custom_data.get("max_response_chars", 120000)
-        new_val = input(f"Enter Max Response Characters Limit [current: {cur}]: ").strip()
         try:
+            new_val = input(f"Enter Max Response Characters Limit [current: {cur}]: ").strip()
             val = int(new_val)
             if val < 5000:
                 print("Character limit must be at least 5,000 characters.")
@@ -848,6 +867,9 @@ def configure_gateway_wizard() -> None:
             custom_data["max_response_chars"] = val
             _write_json_safe(SERVER_CUSTOM_FILE, custom_data)
             print(f"✅ Max character limit updated to {val:,} chars.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
+            return
         except ValueError:
             print("Invalid integer.")
 
@@ -976,7 +998,11 @@ def main_config_interactive(subcommand: Optional[str] = None) -> None:
         print("  [5] View all saved configurations")
         print("  [6] Exit")
 
-        choice = input("\nEnter choice (1-6) [default: 5]: ").strip() or "5"
+        try:
+            choice = input("\nEnter choice (1-6) [default: 5]: ").strip() or "5"
+        except (KeyboardInterrupt, EOFError):
+            print("\nExiting.")
+            break
 
         if choice == "1":
             configure_database_wizard()

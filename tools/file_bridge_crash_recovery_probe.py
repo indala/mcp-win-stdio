@@ -1,4 +1,5 @@
 """Crash-recovery staging prototype; test-only, never production code."""
+
 from __future__ import annotations
 
 import ctypes
@@ -28,14 +29,21 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetFileAttributesW.restype = wintypes.DWORD
-advapi32.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPVOID,
-                                      wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+advapi32.GetFileSecurityW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+]
 advapi32.GetFileSecurityW.restype = wintypes.BOOL
-advapi32.GetSecurityDescriptorControl.argtypes = [wintypes.LPVOID, ctypes.POINTER(wintypes.WORD),
-                                                   ctypes.POINTER(wintypes.DWORD)]
+advapi32.GetSecurityDescriptorControl.argtypes = [
+    wintypes.LPVOID,
+    ctypes.POINTER(wintypes.WORD),
+    ctypes.POINTER(wintypes.DWORD),
+]
 advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
-kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
-                                                  wintypes.DWORD]
+kernel32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
 kernel32.CreateFileW.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
@@ -81,8 +89,9 @@ def reparse_tag(path: Path) -> int:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         info = FILE_ATTRIBUTE_TAG_INFO()
-        if not kernel32.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO_CLASS,
-                                                       ctypes.byref(info), ctypes.sizeof(info)):
+        if not kernel32.GetFileInformationByHandleEx(
+            handle, FILE_ATTRIBUTE_TAG_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info)
+        ):
             raise ctypes.WinError(ctypes.get_last_error())
         if not info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT:
             raise RuntimeError("expected a reparse point")
@@ -94,10 +103,19 @@ def reparse_tag(path: Path) -> int:
 def protect_staging_dacl(staging: Path) -> None:
     account = os.environ.get("USERDOMAIN", "") + "\\" + os.environ["USERNAME"]
     subprocess.run(
-        ["icacls.exe", str(staging), "/inheritance:r", "/grant:r",
-         f"{account}:(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F",
-         "BUILTIN\\Administrators:(OI)(CI)F"],
-        check=True, capture_output=True, text=True,
+        [
+            "icacls.exe",
+            str(staging),
+            "/inheritance:r",
+            "/grant:r",
+            f"{account}:(OI)(CI)F",
+            "NT AUTHORITY\\SYSTEM:(OI)(CI)F",
+            "BUILTIN\\Administrators:(OI)(CI)F",
+        ],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -107,8 +125,9 @@ def staging_dacl_is_protected(staging: Path) -> bool:
     if not needed.value:
         raise ctypes.WinError(ctypes.get_last_error())
     descriptor = ctypes.create_string_buffer(needed.value)
-    if not advapi32.GetFileSecurityW(str(staging), DACL_SECURITY_INFORMATION, descriptor,
-                                     needed.value, ctypes.byref(needed)):
+    if not advapi32.GetFileSecurityW(
+        str(staging), DACL_SECURITY_INFORMATION, descriptor, needed.value, ctypes.byref(needed)
+    ):
         raise ctypes.WinError(ctypes.get_last_error())
     control = wintypes.WORD()
     revision = wintypes.DWORD()
@@ -179,8 +198,12 @@ def run_probe() -> list[str]:
         staging = prepare_staging(root)
         results.append("staging DACL is protected from parent ACL inheritance")
 
-        child = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child", str(root)],
-                               capture_output=True, text=True)
+        child = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--child", str(root)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
         if child.returncode != 0:
             raise AssertionError(f"crash-child failed: {child.stdout} {child.stderr}")
         orphan_names = [p.name for p in staging.iterdir() if STAGE_RE.fullmatch(p.name)]
@@ -191,8 +214,12 @@ def run_probe() -> list[str]:
         held = acquire_root_lock(root)
         if held is None:
             raise AssertionError("parent could not acquire released root lock")
-        contender = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child", str(root)],
-                                   capture_output=True, text=True)
+        contender = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--child", str(root)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
         release_root_lock(held)
         if contender.returncode != 23:
             raise AssertionError(f"second process was not excluded by root lock: {contender.returncode}")
@@ -228,8 +255,13 @@ def run_probe() -> list[str]:
             marker.write_bytes(MARKER_BYTES)
         results.append("recovery rejects an invalid staging ownership marker")
 
-        subprocess.run(["icacls.exe", str(staging), "/inheritance:e"],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["icacls.exe", str(staging), "/inheritance:e"],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         try:
             try:
                 recover_staging(root)
@@ -249,8 +281,13 @@ def run_probe() -> list[str]:
         outside_stage = outside / ("transfer-" + "b" * 32 + ".part")
         outside_stage.write_bytes(b"must remain untouched")
         staging.rename(original_staging)
-        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(staging), str(outside)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["cmd.exe", "/c", "mklink", "/J", str(staging), str(outside)],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         try:
             tag = reparse_tag(staging)
             if tag != 0xA0000003:  # IO_REPARSE_TAG_MOUNT_POINT

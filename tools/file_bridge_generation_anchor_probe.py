@@ -236,6 +236,7 @@ def run_probe() -> list[str]:
             initialize(root, root_id)
             child = subprocess.run(
                 [sys.executable, str(Path(__file__).resolve()), "--child", str(root), root_id, crash_at],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
             )
@@ -295,6 +296,7 @@ def run_probe() -> list[str]:
                 ambiguous_id,
                 "after_pending_anchor",
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
         )

@@ -462,7 +462,11 @@ def cmd_install(args: argparse.Namespace) -> None:
             print("  [10] terminal -> pip install mcp-win-stdio-terminal (Workspace Terminal: multi-shell & session-isolated)")
             print('  [11] all      -> pip install "mcp-win-stdio[all]" (All servers)')
             print("  [12] Exit")
-            choice = input("\nEnter choice (1-12) [default: 11]: ").strip() or "11"
+            try:
+                choice = input("\nEnter choice (1-12) [default: 11]: ").strip() or "11"
+            except (KeyboardInterrupt, EOFError):
+                print("\nInstallation cancelled.")
+                return
             mapping = {
                 "1": "excel",
                 "2": "word",
@@ -506,7 +510,11 @@ def cmd_install(args: argparse.Namespace) -> None:
             print("\n[MISSING] Git CLI not found on PATH.")
             print("👉 Install Git: winget install --id Git.Git -e")
             if sys.stdin.isatty():
-                do_git = input("Would you like to install Git now via winget? [Y/n]: ").strip().lower()
+                try:
+                    do_git = input("Would you like to install Git now via winget? [Y/n]: ").strip().lower()
+                except (KeyboardInterrupt, EOFError):
+                    print("\nInstallation cancelled.")
+                    return
                 if do_git not in ("n", "no"):
                     subprocess.run(["winget", "install", "--id", "Git.Git", "-e"])
 
@@ -515,12 +523,16 @@ def cmd_install(args: argparse.Namespace) -> None:
         if not name_check or not email_check:
             print("\n[WARN] Git author identity is not configured.")
             if sys.stdin.isatty():
-                u_name = input(f"Enter Git author name [{name_check or 'Developer'}]: ").strip() or (
-                    name_check or "Developer"
-                )
-                u_email = input(f"Enter Git author email [{email_check or 'developer@example.com'}]: ").strip() or (
-                    email_check or "developer@example.com"
-                )
+                try:
+                    u_name = input(f"Enter Git author name [{name_check or 'Developer'}]: ").strip() or (
+                        name_check or "Developer"
+                    )
+                    u_email = input(f"Enter Git author email [{email_check or 'developer@example.com'}]: ").strip() or (
+                        email_check or "developer@example.com"
+                    )
+                except (KeyboardInterrupt, EOFError):
+                    print("\nInstallation cancelled.")
+                    return
                 subprocess.run(["git", "config", "--global", "user.name", u_name])
                 subprocess.run(["git", "config", "--global", "user.email", u_email])
                 print(f"[OK] Configured Git author: {u_name} <{u_email}>")
@@ -529,7 +541,11 @@ def cmd_install(args: argparse.Namespace) -> None:
             print("\n[INFO] GitHub CLI ('gh') is not installed (optional: unlocks PR, Issue, and Actions tools).")
             print("👉 Install GitHub CLI: winget install --id GitHub.cli -e")
             if sys.stdin.isatty():
-                do_gh = input("Would you like to install GitHub CLI now via winget? [y/N]: ").strip().lower()
+                try:
+                    do_gh = input("Would you like to install GitHub CLI now via winget? [y/N]: ").strip().lower()
+                except (KeyboardInterrupt, EOFError):
+                    print("\nInstallation cancelled.")
+                    return
                 if do_gh in ("y", "yes"):
                     subprocess.run(["winget", "install", "--id", "GitHub.cli", "-e"])
 
@@ -628,7 +644,11 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
             print("  [10] all      -> Uninstall all 9 standalone MCP servers (keeps mws CLI)")
             print("  [11] self     -> Completely uninstall mws CLI & all mcp-win-stdio-* packages")
             print("  [12] Exit")
-            choice = input("\nEnter choice (1-12) [default: 10]: ").strip() or "10"
+            try:
+                choice = input("\nEnter choice (1-12) [default: 10]: ").strip() or "10"
+            except (KeyboardInterrupt, EOFError):
+                print("\nUninstall cancelled.")
+                return
             mapping = {
                 "1": "excel",
                 "2": "word",
@@ -1321,7 +1341,11 @@ def _confirm_project_setup(servers: List[str], cwd: Path, assume_yes: bool) -> b
     if not sys.stdin.isatty():
         print("Setup not confirmed in a non-interactive terminal. Re-run with --yes to proceed.", file=sys.stderr)
         return False
-    return input("Continue? [y/N]: ").strip().lower() in ("y", "yes")
+    try:
+        return input("Continue? [y/N]: ").strip().lower() in ("y", "yes")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return False
 
 
 def _write_env_values(env_file: Path, values: Dict[str, str]) -> None:
@@ -1377,7 +1401,11 @@ def _configure_project_environment(servers: List[str], cwd: Path, interactive: b
                 if default_url and "DATABASE_URL" not in existing_values
                 else "DATABASE_URL (optional; Enter keeps current value or skips): "
             )
-            value = getpass.getpass(prompt)
+            try:
+                value = getpass.getpass(prompt)
+            except (KeyboardInterrupt, EOFError):
+                print("\nCancelled.")
+                return requested_keys
             if value == "-":
                 pass
             elif value:
@@ -1386,7 +1414,11 @@ def _configure_project_environment(servers: List[str], cwd: Path, interactive: b
                 updates["DATABASE_URL"] = default_url
 
         if excel_db_key:
-            value = getpass.getpass("SERVERS JSON for excel-db (Enter keeps current value; '-' skips): ")
+            try:
+                value = getpass.getpass("SERVERS JSON for excel-db (Enter keeps current value; '-' skips): ")
+            except (KeyboardInterrupt, EOFError):
+                print("\nCancelled.")
+                return requested_keys
             if value == "-":
                 pass
             elif value:
@@ -2883,8 +2915,12 @@ def _run_direct_cert_setup_wizard(
     print("        🔐 DIRECT HTTPS / CERTIFICATE SETUP")
     print(f"        (Certificates stored in: {CERTS_DIR})")
     print("------------------------------------------------------------")
-    target_host = input(f"Public IP or Domain [{default_ip}]: ").strip() or default_ip
-    p_in = input(f"Listen Port [{port}]: ").strip()
+    try:
+        target_host = input(f"Public IP or Domain [{default_ip}]: ").strip() or default_ip
+        p_in = input(f"Listen Port [{port}]: ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCertificate setup cancelled.")
+        return port, "0.0.0.0", public_url, ssl_certfile, ssl_keyfile
     if p_in:
         try:
             port = int(p_in)
@@ -2896,7 +2932,11 @@ def _run_direct_cert_setup_wizard(
     print("     (Great for your own clients/scripts; note: ChatGPT/Claude Web require CA-signed certs)")
     print(" [2] Import existing 90-day ZeroSSL / Let's Encrypt cert & key into ~/.mcp-win-stdio/certs/")
     print(" [3] Plain HTTP only (no TLS certificate)")
-    cert_choice = input("Select option [1-3]: ").strip()
+    try:
+        cert_choice = input("Select option [1-3]: ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCertificate setup cancelled.")
+        return port, "0.0.0.0", public_url, ssl_certfile, ssl_keyfile
 
     if cert_choice == "1":
         import urllib.parse
@@ -2916,8 +2956,12 @@ def _run_direct_cert_setup_wizard(
         public_url = f"https://{target_host}:{port}"
         print(f"✅ Generated 90-day HTTPS certificate in {CERTS_DIR}")
     elif cert_choice == "2":
-        c_src = input("Path to certificate file (.pem/.crt): ").strip().strip('"')
-        k_src = input("Path to private key file (.pem/.key): ").strip().strip('"')
+        try:
+            c_src = input("Path to certificate file (.pem/.crt): ").strip().strip('"')
+            k_src = input("Path to private key file (.pem/.key): ").strip().strip('"')
+        except (KeyboardInterrupt, EOFError):
+            print("\nCertificate setup cancelled.")
+            return port, "0.0.0.0", public_url, ssl_certfile, ssl_keyfile
         try:
             cert_p, key_p = import_direct_certs(Path(c_src), Path(k_src), certs_dir=CERTS_DIR)
             ssl_certfile, ssl_keyfile = str(cert_p), str(key_p)
@@ -3119,7 +3163,11 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                 print("  [1] cloudflare  (Quick HTTPS tunnel via trycloudflare.com)")
                 print("  [2] ngrok       (HTTPS tunnel via ngrok — great when Cloudflare is blocked)")
                 print("  [3] direct      (Direct IP/Domain HTTP or HTTPS using ~/.mcp-win-stdio/certs/)")
-                t_sel = input("Choose [1-3]: ").strip().lower()
+                try:
+                    t_sel = input("Choose [1-3]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nCancelled.")
+                    continue
                 t_map = {"1": "cloudflare", "cloudflare": "cloudflare", "2": "ngrok", "ngrok": "ngrok", "3": "direct", "direct": "direct"}
                 if t_sel in t_map:
                     provider = t_map[t_sel]
@@ -3131,7 +3179,12 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                             ssl_certfile, ssl_keyfile = str(stored[0]), str(stored[1])
                         else:
                             print(f"\nℹ️  No TLS certificates found in {CERTS_DIR}.")
-                            if input("Run Direct HTTPS Setup now? [Y/n]: ").strip().lower() in ("", "y", "yes"):
+                            try:
+                                run_setup = input("Run Direct HTTPS Setup now? [Y/n]: ").strip().lower() in ("", "y", "yes")
+                            except (EOFError, KeyboardInterrupt):
+                                print("\nCancelled.")
+                                run_setup = False
+                            if run_setup:
                                 port, host, public_url_arg, ssl_certfile, ssl_keyfile = _run_direct_cert_setup_wizard(
                                     port, public_url_arg, ssl_certfile, ssl_keyfile, oauth_issuer=oauth_issuer
                                 )
@@ -3149,6 +3202,8 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                         port = int(p_in)
                 except ValueError:
                     print("Invalid port number.")
+                except (EOFError, KeyboardInterrupt):
+                    print("\nCancelled.")
             elif choice == "5":
                 modes = ["oauth", "bearer", "none"]
                 next_auth_mode = modes[(modes.index(auth_mode) + 1) % len(modes)]
@@ -3162,14 +3217,22 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                     else:
                         print(f"Auth Mode set to: {auth_mode.upper()}")
             elif choice == "6" and auth_mode == "bearer":
-                t_in = input("Enter custom bearer token (leave empty for auto-generated): ").strip()
+                try:
+                    t_in = input("Enter custom bearer token (leave empty for auto-generated): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nCancelled.")
+                    continue
                 token = t_in if t_in else None
             elif choice == "7" and provider == "direct":
                 port, host, public_url_arg, ssl_certfile, ssl_keyfile = _run_direct_cert_setup_wizard(
                     port, public_url_arg, ssl_certfile, ssl_keyfile, oauth_issuer=oauth_issuer
                 )
             elif choice == "7" and provider == "ngrok":
-                d_in = input("Enter custom ngrok domain (leave empty for auto): ").strip()
+                try:
+                    d_in = input("Enter custom ngrok domain (leave empty for auto): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nCancelled.")
+                    continue
                 domain = d_in if d_in else None
             elif choice == "8":
                 saved_to = _save_tunnel_settings(
@@ -3191,7 +3254,11 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
                     print("  [2] pin_or_totp   — PIN or TOTP")
                     print("  [3] totp_required — TOTP required")
                     print("  [4] pin_and_totp  — PIN and TOTP required")
-                    p_sel = input("Choose [1-4]: ").strip().lower()
+                    try:
+                        p_sel = input("Choose [1-4]: ").strip().lower()
+                    except (EOFError, KeyboardInterrupt):
+                        print("\nCancelled.")
+                        continue
                     p_map = {
                         "1": "pin_only",
                         "pin_only": "pin_only",
@@ -3908,18 +3975,22 @@ def cmd_mcp_add(args: argparse.Namespace) -> None:
         if args.desc:
             entry["description"] = args.desc
     else:
-        name = (getattr(args, "name", None) or input("Server Name (e.g. filesystem): ")).strip()
-        if not name:
-            print("Cancelled: server name is required.")
+        try:
+            name = (getattr(args, "name", None) or input("Server Name (e.g. filesystem): ")).strip()
+            if not name:
+                print("Cancelled: server name is required.")
+                return
+            cmd = input("Command (e.g. npx, uvx, python, node): ").strip()
+            if not cmd:
+                print("Cancelled: command is required.")
+                return
+            server_args = _prompt_args_list()
+            env_map = _prompt_env_map()
+            cwd = input("Working directory / cwd (optional, blank to skip): ").strip()
+            desc = input("Description (optional): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
             return
-        cmd = input("Command (e.g. npx, uvx, python, node): ").strip()
-        if not cmd:
-            print("Cancelled: command is required.")
-            return
-        server_args = _prompt_args_list()
-        env_map = _prompt_env_map()
-        cwd = input("Working directory / cwd (optional, blank to skip): ").strip()
-        desc = input("Description (optional): ").strip()
 
         entry = {"command": cmd, "args": server_args}
         if env_map:
@@ -3950,39 +4021,43 @@ def cmd_mcp_edit(args: argparse.Namespace) -> None:
         return
 
     name = (getattr(args, "name", None) or "").strip()
-    if not name:
-        names = sorted(servers.keys())
-        print("\nRegistered foreign MCPs:")
-        for idx, sname in enumerate(names, start=1):
-            print(f"  [{idx}] {sname}")
-        pick = input("Select server number or name to edit: ").strip()
-        if not pick:
+    try:
+        if not name:
+            names = sorted(servers.keys())
+            print("\nRegistered foreign MCPs:")
+            for idx, sname in enumerate(names, start=1):
+                print(f"  [{idx}] {sname}")
+            pick = input("Select server number or name to edit: ").strip()
+            if not pick:
+                return
+            if pick.isdigit() and 1 <= int(pick) <= len(names):
+                name = names[int(pick) - 1]
+            else:
+                name = pick
+
+        existing = servers.get(name)
+        if not isinstance(existing, dict):
+            print(f"Error: foreign MCP '{name}' not found.", file=sys.stderr)
             return
-        if pick.isdigit() and 1 <= int(pick) <= len(names):
-            name = names[int(pick) - 1]
+
+        cur_cmd = existing.get("command", "")
+        new_cmd = input(f"Command [{cur_cmd}]: ").strip() or cur_cmd
+        new_args = _prompt_args_list(list(existing.get("args") or []))
+        new_env = _prompt_env_map(existing.get("env") if isinstance(existing.get("env"), dict) else None)
+        cur_cwd = existing.get("cwd") or ""
+        new_cwd = input(f"Working directory / cwd [{cur_cwd or 'none'}] (enter '-' to clear): ").strip()
+        if new_cwd == "-":
+            final_cwd = ""
+        elif new_cwd:
+            final_cwd = new_cwd
         else:
-            name = pick
+            final_cwd = cur_cwd
 
-    existing = servers.get(name)
-    if not isinstance(existing, dict):
-        print(f"Error: foreign MCP '{name}' not found.", file=sys.stderr)
+        cur_desc = existing.get("description") or ""
+        new_desc = input(f"Description [{cur_desc or 'none'}]: ").strip() or cur_desc
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
         return
-
-    cur_cmd = existing.get("command", "")
-    new_cmd = input(f"Command [{cur_cmd}]: ").strip() or cur_cmd
-    new_args = _prompt_args_list(list(existing.get("args") or []))
-    new_env = _prompt_env_map(existing.get("env") if isinstance(existing.get("env"), dict) else None)
-    cur_cwd = existing.get("cwd") or ""
-    new_cwd = input(f"Working directory / cwd [{cur_cwd or 'none'}] (enter '-' to clear): ").strip()
-    if new_cwd == "-":
-        final_cwd = ""
-    elif new_cwd:
-        final_cwd = new_cwd
-    else:
-        final_cwd = cur_cwd
-
-    cur_desc = existing.get("description") or ""
-    new_desc = input(f"Description [{cur_desc or 'none'}]: ").strip() or cur_desc
 
     updated: Dict[str, Any] = {"command": new_cmd, "args": new_args}
     if new_env:
@@ -4068,6 +4143,9 @@ def cmd_mcp_toggle(args: argparse.Namespace, enabled: Optional[bool] = None) -> 
             write_foreign_mcp_config(cfg)
             state = "enabled" if target_enabled else "disabled"
             print(f"Foreign MCP '{name}' is now {state}.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
 
@@ -4103,6 +4181,9 @@ def cmd_mcp_remove(args: argparse.Namespace) -> None:
             del servers[name]
             write_foreign_mcp_config(cfg)
             print(f"Removed foreign MCP '{name}'.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
 
@@ -4125,7 +4206,11 @@ def cmd_mcp_interactive(_args: argparse.Namespace) -> None:
         print("  [5] Remove a foreign MCP")
         print("  [6] Exit")
 
-        choice = input("\nEnter choice (1-6) [default: 1]: ").strip() or "1"
+        try:
+            choice = input("\nEnter choice (1-6) [default: 1]: ").strip() or "1"
+        except (KeyboardInterrupt, EOFError):
+            print("\nExiting.")
+            break
         if choice == "1":
             cmd_mcp_list(argparse.Namespace(_interactive=True))
         elif choice == "2":
@@ -4711,7 +4796,11 @@ def main() -> None:
         print_dashboard()
         sys.exit(0)
 
-    args.func(args)
+    try:
+        args.func(args)
+    except KeyboardInterrupt:
+        print("\nOperation cancelled.", file=sys.stderr)
+        sys.exit(0)
 
 
 if __name__ == "__main__":
