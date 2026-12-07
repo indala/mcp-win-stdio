@@ -244,12 +244,10 @@ def verify_exact_dacl(
             advapi32.GetAclInformation(dacl, ctypes.byref(info), ctypes.sizeof(info), ACL_SIZE_INFORMATION_CLASS),
             "GetAclInformation",
         )
-        expected_count = 4 if directory or allow_owner_rights else 3
+        expected_count = 4
         if info.AceCount != expected_count:
             raise RuntimeError(f"staging DACL ACE count mismatch: expected {expected_count}, found {info.AceCount}")
-        expected = (EXPECTED_SIDS if directory or allow_owner_rights else {"S-1-5-18", "S-1-5-32-544"}) | {
-            current_user_sid()
-        }
+        expected = EXPECTED_SIDS | {current_user_sid()}
         actual: set[str] = set()
         expected_flags = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) if directory else 0
         for index in range(info.AceCount):
@@ -273,7 +271,22 @@ def verify_exact_dacl(
 def protect_acl(path: Path, *, directory: bool) -> None:
     account = os.environ["USERDOMAIN"] + chr(92) + os.environ["USERNAME"]
     flags = ["(OI)(CI)" if directory else ""]
-    grants = [f"{account}:{flags[0]}F", f"*S-1-5-18:{flags[0]}F", f"*S-1-5-32-544:{flags[0]}F"]
+    grants = [
+        f"{account}:{flags[0]}F",
+        f"*S-1-5-18:{flags[0]}F",
+        f"*S-1-5-32-544:{flags[0]}F",
+        f"*S-1-3-4:{flags[0]}F",
+    ]
+    # Elevated Windows runners can create objects with BUILTIN\\Administrators
+    # as the default owner even when the DACL grants the interactive account.
+    # Set the owner explicitly; ownership remains part of the security contract.
+    subprocess.run(
+        ["icacls.exe", str(path), "/setowner", account],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     subprocess.run(
         ["icacls.exe", str(path), "/inheritance:r", "/grant:r", *grants],
         stdin=subprocess.DEVNULL,

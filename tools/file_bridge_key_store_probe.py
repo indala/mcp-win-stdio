@@ -134,7 +134,8 @@ def _unseal(record: bytes) -> bytes:
 def create_key_file(path: Path, key: bytes) -> None:
     """Create with a protected DACL in the CreateFileW call; never overwrite."""
     payload = _seal(key)
-    sddl = f"D:P(A;;FA;;;{current_user_sid()})(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)"
+    # Explicit owner avoids the elevated-runner default owner (Administrators).
+    sddl = f"O:{current_user_sid()}D:P(A;;FA;;;{current_user_sid()})(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)"
     security_descriptor = ctypes.c_void_p()
     descriptor_size = ctypes.c_ulong()
     if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
