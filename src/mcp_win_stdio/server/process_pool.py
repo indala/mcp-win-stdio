@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -50,7 +51,15 @@ class MCPProcess:
         self.last_active_at = time.time()
         self.tools_called_count = 0
         self._request_id = 0
-        self._lock = threading.Lock()
+        self._state_lock = threading.RLock()
+        self._operation_lock = threading.RLock()
+        self._write_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending_requests: Dict[int, Dict[str, Any]] = {}
+        self._detached_request_ids: set[int] = set()
+        self._closed = threading.Event()
+        self._termination_lock = threading.Lock()
+        self._stdout_thread: Optional[threading.Thread] = None
 
         # Start child process with unbuffered line-based stdio
         env = os.environ.copy()
@@ -153,6 +162,15 @@ class MCPProcess:
         )
         self._stderr_thread.start()
 
+        # A single persistent reader owns stdout and correlates responses by JSON-RPC ID.
+        if hasattr(self.proc, "poll") and self.proc.stdout is not None:
+            self._stdout_thread = threading.Thread(
+                target=self._read_stdout,
+                name=f"mws-stdout-{self.name}-{self.pid}",
+                daemon=True,
+            )
+            self._stdout_thread.start()
+
     def _drain_stderr(self) -> None:
         """Continuously drain child stderr pipe into a bounded, redacted ring buffer to prevent OS pipe deadlock."""
         max_entry_chars = 4096
@@ -189,12 +207,38 @@ class MCPProcess:
         """Check if process is still running."""
         return self.proc.poll() is None
 
+    def is_available(self) -> bool:
+        """Return whether the child process and its JSON-RPC transport are usable."""
+        return not self._closed.is_set() and self.is_alive()
+
+    def has_pending_requests(self) -> bool:
+        """Return whether any JSON-RPC requests are currently awaiting a response."""
+        with self._pending_lock:
+            return bool(self._pending_requests or self._detached_request_ids)
+
+    def _ensure_no_detached_requests(self) -> None:
+        """Prevent a new high-level operation from overlapping a timed-out operation still running in the child."""
+        with self._pending_lock:
+            detached_count = len(self._detached_request_ids)
+        if detached_count:
+            raise RuntimeError(
+                f"MCP server '{self.name}' still has {detached_count} timed-out request(s) without a response. "
+                "Do not retry or overlap these operations; wait for their late responses or stop/restart the server."
+            )
+
     def kill_process_tree(self) -> None:
+        """Serialize process-tree termination so concurrent failures clean up only once at a time."""
+        with self._termination_lock:
+            self._kill_process_tree()
+
+    def _kill_process_tree(self) -> None:
         """
         Force-terminate the child process and its process tree (including surviving descendants
         when the direct child has already exited), reap the process handle, and close pipes/threads.
         Guarded against killing self, 0, or invalid PIDs.
         """
+        self._closed.set()
+        self._fail_pending(RuntimeError(f"MCP server '{self.name}' process was terminated."))
         valid_pid = bool(self.pid and self.pid > 0 and self.pid != os.getpid())
         if sys.platform == "win32":
             job = getattr(self, "_job", None)
@@ -262,13 +306,23 @@ class MCPProcess:
         self._close_pipes_and_threads()
 
     def _close_pipes_and_threads(self) -> None:
-        """Close open stdio pipes and join stderr reader thread without raising."""
+        """Close open stdio pipes and join stdout/stderr reader threads without raising."""
         for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             if pipe and not getattr(pipe, "closed", True):
                 try:
                     pipe.close()
                 except Exception:
                     pass
+
+        if (
+            getattr(self, "_stdout_thread", None) is not None
+            and self._stdout_thread.is_alive()
+            and threading.current_thread() is not self._stdout_thread
+        ):
+            try:
+                self._stdout_thread.join(timeout=1.0)
+            except KeyboardInterrupt:
+                pass
 
         if (
             getattr(self, "_stderr_thread", None) is not None
@@ -280,139 +334,194 @@ class MCPProcess:
             except KeyboardInterrupt:
                 pass
 
-    def _bytes_available(self) -> int:
-        """Non-blocking inspection of pending bytes on child stdout pipe (Windows-safe)."""
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                import msvcrt
-                from ctypes import wintypes
-
-                handle = msvcrt.get_osfhandle(self.proc.stdout.fileno())
-                avail = wintypes.DWORD()
-                success = ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
-                return avail.value if success else 0
-            except Exception:
-                return 0
-        return 1
-
     def _next_id(self) -> int:
+        """Return a monotonically increasing request ID; caller holds _pending_lock."""
         self._request_id += 1
         return self._request_id
 
+    def _fail_pending(self, error: BaseException) -> None:
+        """Wake every in-flight request with a transport-level failure."""
+        with self._pending_lock:
+            pending = list(self._pending_requests.values())
+            self._pending_requests.clear()
+            self._detached_request_ids.clear()
+            for entry in pending:
+                entry["error"] = error
+                entry["event"].set()
+
+    def _read_stdout(self) -> None:
+        """Read child stdout once and dispatch JSON-RPC responses to their waiting callers."""
+        reader_error: Optional[BaseException] = None
+        try:
+            if not self.proc.stdout:
+                raise RuntimeError(f"MCP server '{self.name}' stdout pipe is unavailable.")
+            while True:
+                try:
+                    line = self.proc.stdout.readline()
+                except (ValueError, OSError) as exc:
+                    reader_error = RuntimeError(f"Failed reading from MCP server '{self.name}': {exc}")
+                    break
+                if not line:
+                    reader_error = RuntimeError(
+                        f"MCP server '{self.name}' closed stdout unexpectedly. Stderr: {self.get_recent_stderr(500)}"
+                    )
+                    break
+
+                line_str = line.strip()
+                if not line_str.startswith("{"):
+                    continue
+                try:
+                    message = json.loads(line_str)
+                except json.JSONDecodeError as exc:
+                    reader_error = RuntimeError(f"MCP server '{self.name}' emitted malformed JSON on stdout: {exc}")
+                    break
+                if not isinstance(message, dict):
+                    reader_error = RuntimeError(f"MCP server '{self.name}' emitted a non-object JSON-RPC message.")
+                    break
+
+                # Server-initiated requests/notifications are not responses to our pending calls.
+                if "method" in message:
+                    continue
+                if "id" not in message:
+                    if "result" in message or "error" in message:
+                        reader_error = RuntimeError(f"MCP server '{self.name}' emitted a response without an ID.")
+                        break
+                    continue
+                if not ("result" in message or "error" in message):
+                    reader_error = RuntimeError(f"MCP server '{self.name}' emitted a malformed JSON-RPC response.")
+                    break
+                response_id = message.get("id")
+                # bool is an int subclass in Python and must not alias integer request IDs.
+                if isinstance(response_id, bool) or not isinstance(response_id, (int, str)):
+                    reader_error = RuntimeError(f"MCP server '{self.name}' emitted an invalid JSON-RPC response ID.")
+                    break
+                with self._pending_lock:
+                    entry = self._pending_requests.pop(response_id, None)
+                    if entry is not None:
+                        entry["message"] = message
+                        entry["event"].set()
+                    else:
+                        # A timed-out caller may still receive a late response.
+                        self._detached_request_ids.discard(response_id)
+        except Exception as exc:
+            reader_error = RuntimeError(f"MCP stdout reader for '{self.name}' failed: {exc}")
+        finally:
+            if not self._closed.is_set():
+                if reader_error is None:
+                    reader_error = RuntimeError(f"MCP stdout reader for '{self.name}' stopped unexpectedly.")
+                self._closed.set()
+                self._fail_pending(reader_error)
+                # A live process with a closed stdout stream cannot safely be reused.
+                if self.is_alive():
+                    self.kill_process_tree()
+
     def send_request(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 60.0) -> Any:
-        """Send a JSON-RPC request and wait for matching response."""
-        should_kill = False
-        kill_reason = None
+        """Send a JSON-RPC request and wait for its correlated response."""
+        with self._state_lock:
+            if self._closed.is_set() or not self.is_alive():
+                raise RuntimeError(f"MCP server '{self.name}' (PID {self.pid}) is no longer available.")
+            with self._pending_lock:
+                # The stdout reader can mark the transport closed without taking _state_lock.
+                # Recheck under the registry lock so EOF cannot race a new pending entry.
+                if self._closed.is_set():
+                    raise RuntimeError(f"MCP server '{self.name}' transport closed before request dispatch.")
+                req_id = self._next_id()
+                entry: Dict[str, Any] = {"event": threading.Event()}
+                self._pending_requests[req_id] = entry
 
-        with self._lock:
-            if not self.is_alive():
-                raise RuntimeError(f"MCP server '{self.name}' (PID {self.pid}) is no longer running.")
-
-            req_id = self._next_id()
             payload = {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "method": method,
                 "params": params or {},
             }
-            raw = json.dumps(payload) + "\n"
             try:
-                self.proc.stdin.write(raw)
-                self.proc.stdin.flush()
-            except (BrokenPipeError, OSError) as exc:
-                should_kill = True
-                kill_reason = f"Failed writing to MCP server '{self.name}': {exc}"
+                raw = json.dumps(payload) + "\n"
+                with self._write_lock:
+                    self.proc.stdin.write(raw)
+                    self.proc.stdin.flush()
+                self.last_active_at = time.time()
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                with self._pending_lock:
+                    self._pending_requests.pop(req_id, None)
+                error = RuntimeError(f"Failed writing to MCP server '{self.name}': {exc}")
+                self._closed.set()
+                self._fail_pending(error)
+                self.kill_process_tree()
+                raise error from exc
 
-            if not should_kill:
-                # Read responses until we find the response matching req_id
-                start_time = time.time()
-                while time.time() - start_time < timeout:
-                    if self._bytes_available() == 0:
-                        if not self.is_alive():
-                            stderr_out = self.get_recent_stderr(500)
-                            raise RuntimeError(
-                                f"MCP server '{self.name}' terminated unexpectedly. Stderr: {stderr_out}"
-                            )
-                        time.sleep(0.01)
-                        continue
-
-                    line = self.proc.stdout.readline()
-                    if not line:
-                        if not self.is_alive():
-                            stderr_out = self.get_recent_stderr(500)
-                            raise RuntimeError(
-                                f"MCP server '{self.name}' terminated unexpectedly. Stderr: {stderr_out}"
-                            )
-                        time.sleep(0.01)
-                        continue
-
-                    line_str = line.strip()
-                    if not line_str.startswith("{"):
-                        continue
-
-                    try:
-                        msg = json.loads(line_str)
-                    except json.JSONDecodeError:
-                        continue
-
-                    if msg.get("id") == req_id:
-                        self.last_active_at = time.time()
-                        if "error" in msg:
-                            err = msg["error"]
-                            raise RuntimeError(f"MCP Error from '{self.name}': {err.get('message', err)}")
-                        return msg.get("result")
-
-                # Reached timeout without matching response
-                should_kill = True
-                stderr_diag = self.get_recent_stderr(500)
-                stderr_suffix = f" Stderr: {stderr_diag}" if stderr_diag else ""
-                kill_reason = (
-                    f"Timed out waiting for response from '{self.name}' on method '{method}' after {timeout}s.{stderr_suffix} "
-                    "Child process tree terminated to prevent pipe desynchronization."
+        if not entry["event"].wait(timeout=max(0.0, timeout)):
+            with self._pending_lock:
+                still_pending = self._pending_requests.pop(req_id, None)
+                if still_pending is not None:
+                    self._detached_request_ids.add(req_id)
+            if still_pending is not None:
+                raise TimeoutError(
+                    f"Timed out waiting for response from '{self.name}' on method '{method}' after {timeout}s. "
+                    "The request was detached; a late response will be discarded and the child process remains available."
                 )
 
-        # On error or timeout: kill process tree OUTSIDE the lock!
-        if should_kill:
-            self.kill_process_tree()
-            if "Timed out" in (kill_reason or ""):
-                raise TimeoutError(kill_reason)
-            raise RuntimeError(kill_reason)
+        error = entry.get("error")
+        if error is not None:
+            raise RuntimeError(str(error)) from error
+
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            raise RuntimeError(f"MCP server '{self.name}' returned an invalid response for request {req_id}.")
+        self.last_active_at = time.time()
+        if "error" in message:
+            rpc_error = message["error"]
+            error_message = rpc_error.get("message", rpc_error) if isinstance(rpc_error, dict) else rpc_error
+            raise RuntimeError(f"MCP Error from '{self.name}': {error_message}")
+        return message.get("result")
 
     def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
-        """Send a JSON-RPC notification (no response expected)."""
-        with self._lock:
-            if not self.is_alive():
-                return
+        """Send a JSON-RPC notification without expecting a response."""
+        write_error: Optional[BaseException] = None
+        with self._state_lock:
+            if self._closed.is_set() or not self.is_alive():
+                raise RuntimeError(f"MCP server '{self.name}' is unavailable while sending notification '{method}'.")
             payload = {
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": params or {},
             }
             try:
-                self.proc.stdin.write(json.dumps(payload) + "\n")
-                self.proc.stdin.flush()
-            except Exception:
-                pass
+                with self._write_lock:
+                    self.proc.stdin.write(json.dumps(payload) + "\n")
+                    self.proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                write_error = exc
+                self._closed.set()
+                self._fail_pending(RuntimeError(f"MCP server '{self.name}' notification write failed: {exc}"))
+
+        if write_error is not None:
+            self.kill_process_tree()
+            raise RuntimeError(f"Failed writing notification to MCP server '{self.name}': {write_error}") from write_error
 
     def initialize(self) -> None:
-        """Perform MCP protocol handshake."""
-        if self._initialized:
-            return
-        init_params = {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "mws", "version": __version__},
-        }
-        self.send_request("initialize", init_params, timeout=30.0)
-        self.send_notification("notifications/initialized")
-        self._initialized = True
+        """Perform MCP protocol handshake once, before other high-level operations."""
+        with self._operation_lock:
+            if self._initialized:
+                return
+            init_params = {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "mws", "version": __version__},
+            }
+            self.send_request("initialize", init_params, timeout=30.0)
+            self.send_notification("notifications/initialized")
+            if not self.is_available():
+                raise RuntimeError(f"MCP server '{self.name}' exited during initialization.")
+            self._initialized = True
 
     def list_tools(self) -> List[Dict[str, Any]]:
         """Query live tools list dynamically from child server."""
-        self.initialize()
-        result = self.send_request("tools/list", {})
-        return result.get("tools", []) if isinstance(result, dict) else []
+        with self._operation_lock:
+            self.initialize()
+            self._ensure_no_detached_requests()
+            result = self.send_request("tools/list", {})
+            return result.get("tools", []) if isinstance(result, dict) else []
 
     def request_capability(
         self,
@@ -423,25 +532,36 @@ class MCPProcess:
         """Proxy a supported non-tool MCP capability request to the child server."""
         if method not in self._CAPABILITY_METHODS:
             raise ValueError(f"Unsupported MCP capability method '{method}'.")
-        self.initialize()
-        return self.send_request(method, params or {}, timeout=timeout)
+        with self._operation_lock:
+            self.initialize()
+            self._ensure_no_detached_requests()
+            return self.send_request(method, params or {}, timeout=timeout)
 
     def call_tool(
         self,
         tool_name: str,
         arguments: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
+        *,
+        serialize: bool = True,
     ) -> Any:
-        """Execute a tool dynamically on the child server."""
-        self.initialize()
-        call_params = {
-            "name": tool_name,
-            "arguments": arguments or {},
-        }
-        self.tools_called_count += 1
-        effective_timeout = timeout if timeout is not None else 120.0
-        result = self.send_request("tools/call", call_params, timeout=effective_timeout)
-        return self._format_result(result)
+        """Execute a tool dynamically on the child server.
+
+        Gateway callers may disable this transport-wide operation lock only
+        after acquiring an explicit reviewed concurrency contract lock.
+        """
+        operation_guard = self._operation_lock if serialize else nullcontext()
+        with operation_guard:
+            self.initialize()
+            self._ensure_no_detached_requests()
+            call_params = {
+                "name": tool_name,
+                "arguments": arguments or {},
+            }
+            self.tools_called_count += 1
+            effective_timeout = timeout if timeout is not None else 120.0
+            result = self.send_request("tools/call", call_params, timeout=effective_timeout)
+            return self._format_result(result)
 
     def _format_result(self, raw_result: Any) -> Any:
         """Format MCP tool call result safely, preserving full payloads for artifact spilling."""
@@ -484,8 +604,9 @@ class MCPProcess:
 
     def terminate(self) -> None:
         """Gracefully shut down the child server process, its process tree, pipes, and threads."""
-        with self._lock:
-            self.kill_process_tree()
+        with self._state_lock:
+            self._closed.set()
+        self.kill_process_tree()
 
 
 class CircuitBreaker:
@@ -658,7 +779,7 @@ class ProcessPool:
         try:
             with self._pool_lock:
                 existing = self._processes.get(norm_name)
-                if existing and existing.is_alive():
+                if existing and existing.is_available():
                     return existing
 
                 if existing:
@@ -685,6 +806,8 @@ class ProcessPool:
                         cwd=srv_spec.get("cwd"),
                     )
                     proc.initialize()
+                    if not proc.is_available():
+                        raise RuntimeError(f"MCP server '{norm_name}' became unavailable during initialization.")
                     self._processes[norm_name] = proc
                     self.circuit_breaker.record_success(norm_name)
                     return proc
@@ -721,7 +844,7 @@ class ProcessPool:
         reaped = []
         with self._pool_lock:
             for name, proc in list(self._processes.items()):
-                if now - proc.last_active_at > max_idle_seconds:
+                if now - proc.last_active_at > max_idle_seconds and not proc.has_pending_requests():
                     proc.terminate()
                     self._processes.pop(name, None)
                     reaped.append(name)
@@ -734,9 +857,9 @@ class ProcessPool:
         with self._pool_lock:
             now = time.time()
             for name, proc in list(self._processes.items()):
-                if proc.is_alive():
+                if proc.is_available():
                     uptime = max(0.0, now - proc.started_at)
-                    idle = max(0.0, now - proc.last_active_at)
+                    idle = 0.0 if proc.has_pending_requests() else max(0.0, now - proc.last_active_at)
                     sessions.append({
                         "server": name,
                         "pid": proc.pid,

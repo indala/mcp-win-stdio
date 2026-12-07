@@ -497,7 +497,9 @@ def test_call_tool_legacy_positional_recovery():
         # Call with old positional order: server, tool, arguments
         res = call_tool("ssh", "ssh_exec", {"command": "echo test"})
         assert res == {"output": "ok"}
-        mock_proc.call_tool.assert_called_once_with("ssh_exec", {"command": "echo test"})
+        mock_proc.call_tool.assert_called_once_with(
+            "ssh_exec", {"command": "echo test"}, serialize=False
+        )
 
 
 def test_server_run_workflow_invokes_call_tool_correctly(tmp_path):
@@ -619,3 +621,149 @@ def test_validate_workflow_self_and_cycle_rejection():
     errs_dup = validate_workflow_preflight(wf_dup)
     assert any(e["type"] == "duplicate_step_id" for e in errs_dup)
 
+
+def test_dag_same_server_calls_delegate_concurrency_to_gateway_policy():
+    """The DAG scheduler does not add a server lock; the gateway policy owns safety."""
+    import threading
+    import time
+
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def mock_caller(server, tool, args):
+        nonlocal active, max_active
+        if server == "db":
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.06)
+            with state_lock:
+                active -= 1
+        return {"status": "ok", "step": args["step_id"]}
+
+    wf = {
+        "title": "Same Server Serialization Baseline",
+        "execution_mode": "dag",
+        "steps": [
+            {"id": "db_a", "server": "db", "tool": "read_query", "arguments": {"step_id": "db_a"}},
+            {"id": "db_b", "server": "db", "tool": "read_query", "arguments": {"step_id": "db_b"}},
+            {"id": "after_a", "server": "git", "tool": "git_status", "arguments": {"step_id": "after_a"}},
+        ],
+    }
+
+    result = run_workflow(wf, call_tool_fn=mock_caller)
+
+    assert result["status"] == "success"
+    assert result["steps_successful"] == 3
+    assert max_active == 2
+
+
+def test_explicit_dag_mode_runs_independent_steps_concurrently():
+    """Explicit DAG mode enables parallel independent calls without synthetic dependencies."""
+    import threading
+    import time
+
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+
+    def mock_caller(server, tool, args):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.08)
+        with lock:
+            active -= 1
+        return {"status": "success", "server": server}
+
+    wf = {
+        "name": "independent_batch",
+        "execution_mode": "dag",
+        "steps": [
+            {"id": "first", "server": "db", "tool": "read_query", "arguments": {}},
+            {"id": "second", "server": "git", "tool": "git_status", "arguments": {}},
+        ],
+    }
+
+    result = run_workflow(wf, call_tool_fn=mock_caller)
+
+    assert result["status"] == "success"
+    assert result["steps_successful"] == 2
+    assert max_active == 2
+    assert [step["step_id"] for step in result["trace"]] == ["first", "second"]
+
+
+def test_explicit_dag_mode_resolves_dependencies_and_continues_independent_branches():
+    """Dependent calls receive completed outputs; failures skip dependents, not independent work."""
+    calls = []
+
+    def mock_caller(server, tool, args):
+        calls.append((server, tool, args))
+        if tool == "read_query":
+            return {"status": "success", "rows": [{"id": 7}]}
+        if tool == "create_workbook":
+            assert args["rows"] == [{"id": 7}]
+            return {"status": "success", "file": "result.xlsx"}
+        if tool == "git_status":
+            return {"status": "success", "branch": "main"}
+        if tool == "broken":
+            return {"isError": True, "error": "simulated failure"}
+        raise AssertionError(f"Unexpected tool: {tool}")
+
+    wf = {
+        "name": "dependency_and_partial_batch",
+        "execution_mode": "dag",
+        "steps": [
+            {"id": "fetch", "server": "db", "tool": "read_query", "arguments": {}, "halt_on_failure": False, "continue_on_error": True},
+            {"id": "export", "server": "excel", "tool": "create_workbook", "arguments": {"rows": "{{ steps.fetch.rows }}"}, "depends_on": ["fetch"], "halt_on_failure": False, "continue_on_error": True},
+            {"id": "independent", "server": "git", "tool": "git_status", "arguments": {}, "halt_on_failure": False, "continue_on_error": True},
+            {"id": "failure", "server": "db", "tool": "broken", "arguments": {}, "halt_on_failure": False, "continue_on_error": True},
+            {"id": "blocked", "server": "word", "tool": "create_document", "arguments": {}, "depends_on": ["failure"], "halt_on_failure": False, "continue_on_error": True},
+        ],
+    }
+
+    result = run_workflow(wf, call_tool_fn=mock_caller)
+    trace = {item["step_id"]: item for item in result["trace"]}
+
+    assert trace["fetch"]["status"] == "success"
+    assert trace["export"]["status"] == "success"
+    assert trace["independent"]["status"] == "success"
+    assert trace["failure"]["status"] == "error"
+    assert trace["blocked"]["status"] == "skipped"
+    assert ("excel", "create_workbook", {"rows": [{"id": 7}]}) in calls
+    assert not any(tool == "create_document" for _, tool, _ in calls)
+
+
+
+def test_validate_workflow_preflight_can_defer_contextual_required_arguments():
+    from mcp_win_stdio.core.workflows import validate_workflow_preflight
+
+    workflow = {
+        "steps": [{
+            "id": "inspect",
+            "server": "test",
+            "tool": "requires_workspace",
+            "arguments": {},
+        }]
+    }
+    tool_meta = {
+        "parameters": {
+            "type": "object",
+            "properties": {"workspace": {"type": "string"}},
+            "required": ["workspace"],
+        }
+    }
+    def describe(_server, _tool):
+        return tool_meta
+
+    strict_errors = validate_workflow_preflight(workflow, catalog_describe_fn=describe)
+    deferred_errors = validate_workflow_preflight(
+        workflow,
+        catalog_describe_fn=describe,
+        validate_required_arguments=False,
+    )
+
+    assert any(error["type"] == "missing_required_argument" for error in strict_errors)
+    assert not deferred_errors

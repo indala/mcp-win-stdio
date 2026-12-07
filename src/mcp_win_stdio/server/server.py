@@ -4,6 +4,7 @@ Universal Dynamic On-Demand MCP Gateway & Tool Router.
 """
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -35,6 +36,9 @@ from mcp_win_stdio.core.workflows import (
 from mcp_win_stdio.core.workflows import (
     save_workflow as core_save_workflow,
 )
+from mcp_win_stdio.core.workflows import (
+    validate_workflow_preflight,
+)
 
 from .catalog import (
     describe_tool as catalog_describe_tool,
@@ -49,7 +53,10 @@ from .catalog import (
 from .catalog import (
     search_tools as catalog_search_tools,
 )
+from .concurrency import DEFAULT_CONCURRENCY_POLICIES, GLOBAL_CONCURRENCY_LOCKS
 from .config import canonicalize_server_name
+from .engineering import plan_engineering_task as build_engineering_plan
+from .engineering_report import create_engineering_report as build_engineering_report
 from .process_pool import GLOBAL_POOL
 
 _MAX_DESC_CHARS = 140
@@ -111,9 +118,11 @@ def build_gateway_instructions() -> str:
             "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call.",
             "",
             "Quick workflow:",
-            "1. Discover tools: `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
-            "2. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-            "3. Execute: `call_tool(server=..., name=..., arguments=...)` or chain steps with `save_workflow` / `run_workflow`.",
+            "1. For engineering audits, investigations, or feature planning, start with `plan_engineering_task(task=..., project_path=...)` (planning only; it does not execute child tools).",
+            "2. Discover exact tools with `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
+            "3. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
+            "4. Use `parallel_execute(calls=[...])` for bounded batches; independent cross-server calls can overlap; same-server calls overlap only for explicitly audited parallel-safe tools. Use `save_workflow` / `run_workflow` for reusable chains.",
+            "5. After investigation, submit source references, findings, test outcomes, and unresolved questions to `create_engineering_report(...)` for a durable evidence-linked report.",
         ]
     )
 
@@ -548,6 +557,78 @@ def manage_context(
 
 
 @mcp.tool()
+def plan_engineering_task(
+    task: str,
+    project_path: Optional[str] = None,
+    max_tools_per_stage: int = 4,
+) -> Dict[str, Any]:
+    """
+    Convert a natural-language engineering objective into a transparent, multi-server investigation plan.
+
+    Classifies the task, maps stages to installed MCP capabilities, and recommends matching child tools.
+    Planning only: this tool does not execute child tools, run commands, change files, or access databases.
+    Review the returned plan before taking any execution action.
+
+    Args:
+        task: Engineering objective, e.g. "Audit the author submission lifecycle end to end".
+        project_path: Optional project/repository path to record as the intended scope. This does not
+            configure workspace context or cause project files to be read.
+        max_tools_per_stage: Maximum matching tool recommendations per stage (1-10, default 4).
+    """
+    return build_engineering_plan(
+        task=task,
+        project_path=project_path,
+        max_tools_per_stage=max_tools_per_stage,
+    )
+
+
+@mcp.tool()
+def create_engineering_report(
+    task: str,
+    project_path: str,
+    intent: str = "",
+    plan_id: str = "",
+    planned_stage_ids: Optional[List[str]] = None,
+    evidence: Optional[List[Dict[str, Any]]] = None,
+    findings: Optional[List[Dict[str, Any]]] = None,
+    test_results: Optional[List[Dict[str, Any]]] = None,
+    unresolved_questions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Validate agent-collected engineering evidence and write a durable JSON + Markdown report.
+
+    Evidence records identify the stage, source MCP server/tool, status, and factual summary.
+    Optional source_refs must point to existing project-relative files and valid line ranges.
+    Findings link to evidence IDs (E001, E002, ...); test results are recorded separately.
+
+    Writes only beneath <project_path>/.mws/reports/engineering/. It does not execute child
+    tools, run tests, access databases, or independently verify submitted claims.
+
+    Args:
+        task: Engineering objective described in the report.
+        project_path: Existing absolute project directory; report output stays inside it.
+        intent: Intent returned by plan_engineering_task.
+        plan_id: Plan ID returned by plan_engineering_task, if available.
+        planned_stage_ids: Stage IDs from the plan; evidence records must use one of these IDs when supplied.
+        evidence: Up to 100 records with stage_id, server, tool, status, summary, source_refs.
+        findings: Up to 100 findings with title, severity, status, description, evidence_ids.
+        test_results: Up to 100 test summaries with suite, status, summary, and optional counts.
+        unresolved_questions: Questions that remain unanswered after investigation.
+    """
+    return build_engineering_report(
+        task=task,
+        project_path=project_path,
+        intent=intent,
+        plan_id=plan_id,
+        planned_stage_ids=planned_stage_ids,
+        evidence=evidence,
+        findings=findings,
+        test_results=test_results,
+        unresolved_questions=unresolved_questions,
+    )
+
+
+@mcp.tool()
 def list_servers(
     server: Optional[str] = None,
     include_tools: bool = False,
@@ -890,10 +971,30 @@ def call_tool(
             "tool": target_tool,
         }
 
+    try:
+        resolved_policy = DEFAULT_CONCURRENCY_POLICIES.resolve(
+            target_server,
+            target_tool,
+            arguments=norm_args,
+            context=session.snapshot(),
+        )
+    except (TypeError, ValueError) as policy_err:
+        return {
+            "isError": True,
+            "error": f"Concurrency policy resolution failed for '{target_server}.{target_tool}': {policy_err}",
+            "server": target_server,
+            "tool": target_tool,
+        }
+
     start_time = time.perf_counter()
     try:
-        proc = GLOBAL_POOL.get_or_spawn(target_server)
-        res = proc.call_tool(target_tool, norm_args)
+        with GLOBAL_CONCURRENCY_LOCKS.acquire(
+            target_server,
+            resolved_policy.policy.mode,
+            resolved_policy.resource_key,
+        ):
+            proc = GLOBAL_POOL.get_or_spawn(target_server)
+            res = proc.call_tool(target_tool, norm_args, serialize=False)
         GLOBAL_POOL.circuit_breaker.record_success(target_server)
         if (
             target_server == "terminal"
@@ -1158,6 +1259,155 @@ def save_workflow(
             "tool": "save_workflow",
         }
     return core_save_workflow(name=name, definition=definition, scope=scope)
+
+
+@mcp.tool()
+def parallel_execute(
+    calls: List[Dict[str, Any]],
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """
+    Execute a bounded batch of independent or dependency-linked child tool calls.
+
+    Calls run through the existing workflow DAG scheduler. Cross-server calls may
+    overlap; same-server calls overlap only when their exact tool policies allow it.
+    Unknown tools remain serialized. Every child call is dispatched through call_tool
+    so permissions, scopes, session context, and concurrency policy are checked independently.
+
+    Args:
+        calls: Ordered call declarations with id, server, tool, optional arguments,
+               and optional depends_on list of earlier call IDs. Maximum 32 calls.
+    """
+    if not isinstance(calls, list) or not calls:
+        return {"status": "error", "error": "'calls' must be a non-empty list."}
+    if len(calls) > 32:
+        return {"status": "error", "error": "A parallel_execute batch is limited to 32 calls."}
+
+    available_servers = discover_available_servers()
+    steps: List[Dict[str, Any]] = []
+    seen_ids = set()
+    allowed_fields = {"id", "server", "tool", "arguments", "depends_on"}
+
+    for index, item in enumerate(calls, start=1):
+        if not isinstance(item, dict):
+            return {"status": "error", "error": f"Call {index} must be an object."}
+        unknown_fields = sorted(set(item) - allowed_fields)
+        if unknown_fields:
+            return {
+                "status": "error",
+                "error": f"Call {index} contains unsupported fields: {unknown_fields}.",
+            }
+
+        call_id = item.get("id")
+        if not isinstance(call_id, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", call_id):
+            return {
+                "status": "error",
+                "error": f"Call {index} requires an id matching [A-Za-z][A-Za-z0-9_-]{{0,63}}.",
+            }
+        if call_id in seen_ids:
+            return {"status": "error", "error": f"Duplicate call id '{call_id}'."}
+        seen_ids.add(call_id)
+
+        raw_server = item.get("server")
+        raw_tool = item.get("tool")
+        if not isinstance(raw_server, str) or not raw_server.strip():
+            return {"status": "error", "error": f"Call '{call_id}' requires a server name."}
+        if not isinstance(raw_tool, str) or not raw_tool.strip():
+            return {"status": "error", "error": f"Call '{call_id}' requires a tool name."}
+
+        server_name = canonicalize_server_name(raw_server)
+        tool_name = raw_tool.strip()
+        if server_name not in available_servers:
+            return {"status": "error", "error": f"Unknown or unavailable server '{server_name}' in call '{call_id}'."}
+        if not catalog_describe_tool(server_name, tool_name):
+            return {"status": "error", "error": f"Unknown tool '{server_name}.{tool_name}' in call '{call_id}'."}
+
+        arguments = item.get("arguments", {})
+        if not isinstance(arguments, dict):
+            return {"status": "error", "error": f"Arguments for call '{call_id}' must be an object."}
+        dependencies = item.get("depends_on", [])
+        if not isinstance(dependencies, list) or any(not isinstance(dep, str) for dep in dependencies):
+            return {"status": "error", "error": f"depends_on for call '{call_id}' must be a list of call IDs."}
+
+        steps.append({
+            "id": call_id,
+            "server": server_name,
+            "tool": tool_name,
+            "arguments": arguments,
+            "depends_on": list(dependencies),
+            "halt_on_failure": False,
+            "continue_on_error": True,
+        })
+
+    workflow = {
+        "name": f"parallel_batch_{uuid.uuid4().hex[:12]}",
+        "execution_mode": "dag",
+        "steps": steps,
+    }
+    preflight_errors = validate_workflow_preflight(
+        workflow,
+        catalog_describe_fn=catalog_describe_tool,
+        validate_required_arguments=False,
+    )
+    if preflight_errors:
+        return {
+            "status": "preflight_failed",
+            "total_errors": len(preflight_errors),
+            "errors": preflight_errors,
+        }
+
+    def _call_fn(server_name: str, tool_name: str, arguments: Dict[str, Any]) -> Any:
+        if ctx is not None:
+            return call_tool(name=tool_name, arguments=arguments, server=server_name, ctx=ctx)
+        return call_tool(name=tool_name, arguments=arguments, server=server_name)
+
+    execution = core_run_workflow(
+        name_or_def=workflow,
+        call_tool_fn=_call_fn,
+    )
+    trace_by_id = {
+        record.get("step_id"): record
+        for record in execution.get("trace", [])
+        if isinstance(record, dict)
+    }
+    results = []
+    for index, step in enumerate(steps, start=1):
+        record = trace_by_id.get(step["id"], {})
+        results.append({
+            "id": step["id"],
+            "index": index,
+            "server": step["server"],
+            "tool": step["tool"],
+            "depends_on": step["depends_on"],
+            "status": record.get("status", "skipped"),
+            "duration_ms": record.get("duration_ms", 0),
+            "result": record.get("output"),
+        })
+
+    succeeded = sum(1 for item in results if item["status"] == "success")
+    failed = sum(1 for item in results if item["status"] == "error")
+    skipped = sum(1 for item in results if item["status"] == "skipped")
+    if failed == 0 and skipped == 0:
+        status = "success"
+    elif succeeded == 0:
+        status = "failed"
+    else:
+        status = "partial"
+
+    return {
+        "execution_id": workflow["name"],
+        "execution_mode": "dag",
+        "same_server_policy": "audited_tool_policy",
+        "status": status,
+        "summary": {
+            "total": len(results),
+            "succeeded": succeeded,
+            "failed": failed,
+            "skipped": skipped,
+        },
+        "duration_ms": execution.get("duration_ms", 0),
+        "results": results,
+    }
 
 
 @mcp.tool()

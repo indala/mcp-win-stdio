@@ -406,3 +406,86 @@ def test_10_secret_resolution_error_does_not_log_exception_message(base_registry
     log_text = caplog.text
     assert "Could not resolve secret 'DB_PASS' (ValueError)." in log_text
     assert "LEAKED_SECRET_VALUE_XYZ" not in log_text
+
+def test_hub_supervisor_multiplexes_concurrent_calls_by_request_id():
+    """Concurrent calls to one supervised child must receive their own out-of-order responses."""
+    script = r"""
+import json
+import sys
+import threading
+import time
+
+write_lock = threading.Lock()
+
+def respond(req):
+    args = req.get("params", {}).get("arguments", {})
+    time.sleep(args.get("delay", 0))
+    response = {"jsonrpc": "2.0", "id": req["id"], "result": {"echo": args.get("label")}}
+    with write_lock:
+        sys.stdout.write(json.dumps(response) + "\n")
+        sys.stdout.flush()
+
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get("method")
+    if method == "initialize":
+        response = {"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
+        sys.stdout.write(json.dumps(response) + "\n")
+        sys.stdout.flush()
+    elif method == "ping":
+        response = {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+        sys.stdout.write(json.dumps(response) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        threading.Thread(target=respond, args=(req,), daemon=True).start()
+"""
+
+    registry = HubRegistry()
+    registry.load_from_dict({
+        "schema_version": "1.0",
+        "servers": {
+            "parallel_srv": {
+                "command": sys.executable,
+                "args": ["-u", "-c", script],
+                "supervisor": {
+                    "startup_timeout_seconds": 5.0,
+                    "shutdown_grace_seconds": 1.0,
+                    "protocol_ping": True,
+                    "probe_timeout_seconds": 2.0,
+                },
+            }
+        },
+    })
+
+    results = {}
+    completion_times = {}
+    errors = []
+    start_barrier = threading.Barrier(2)
+
+    def invoke(label, delay):
+        try:
+            start_barrier.wait(timeout=2.0)
+            results[label] = supervisor.call_tool(
+                "parallel_srv", "echo", {"label": label, "delay": delay}, timeout=3.0
+            )
+            completion_times[label] = time.perf_counter()
+        except Exception as exc:
+            errors.append(exc)
+
+    with ProcessSupervisor(registry=registry) as supervisor:
+        supervisor.start("parallel_srv")
+        started = time.perf_counter()
+        slow = threading.Thread(target=invoke, args=("slow", 0.50))
+        fast = threading.Thread(target=invoke, args=("fast", 0.35))
+        slow.start()
+        fast.start()
+        slow.join(timeout=3.0)
+        fast.join(timeout=3.0)
+        elapsed = time.perf_counter() - started
+
+    assert not slow.is_alive() and not fast.is_alive()
+    assert not errors
+    assert results["slow"]["echo"] == "slow"
+    assert results["fast"]["echo"] == "fast"
+    assert completion_times["fast"] < completion_times["slow"]
+    assert elapsed < 0.75

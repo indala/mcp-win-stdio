@@ -9,6 +9,7 @@ Regression tests for Deep Audit Medium-Severity Remediations (Findings 1-4):
 import json
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -131,6 +132,12 @@ class TestChildStderrDraining:
             proc.initialize()
             res = proc.send_request("ping", {}, timeout=10.0)
             assert res == {"ok": True}
+            for _ in range(100):
+                with proc._stderr_lock:
+                    drained = "".join(proc._stderr_buffer)
+                if "REDACTED" in drained:
+                    break
+                time.sleep(0.02)
             recent = proc.get_recent_stderr(500)
             assert "supersecretvalue123" not in recent
             assert "REDACTED" in recent
@@ -164,6 +171,12 @@ class TestChildStderrDraining:
             proc = MCPProcess("flaky_redact_test", sys.executable, ["-u", "-c", child_script])
             try:
                 proc.initialize()
+                for _ in range(50):
+                    with proc._stderr_lock:
+                        drained = "".join(proc._stderr_buffer)
+                    if "line-after-error" in drained:
+                        break
+                    time.sleep(0.02)
                 recent = proc.get_recent_stderr(500)
                 assert "[stderr redaction failed]" in recent
                 assert "line-after-error" in recent

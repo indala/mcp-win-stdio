@@ -51,11 +51,13 @@ def extract_template_references(val: Any) -> List[str]:
 def validate_workflow_preflight(
     definition: Dict[str, Any],
     catalog_describe_fn: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
+    validate_required_arguments: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Schema-Aware Workflow Preflight Validator.
     Validates step ordering, template reference shapes, tool existence, and JSON parameter schemas.
     Template-aware: skips strict type validation on arguments containing dynamic {{ steps... }} expressions.
+    Required-argument checks can be deferred when runtime session context injects parameters.
     Collects and returns ALL errors so the agent or caller can fix them in a single roundtrip.
     """
     errors: List[Dict[str, Any]] = []
@@ -218,17 +220,18 @@ def validate_workflow_preflight(
 
                     # Check required fields that are completely omitted (even in templates or aliases)
                     req_fields = schema.get("required", [])
-                    for rf in req_fields:
-                        if rf not in norm_args:
-                            errors.append({
-                                "type": "missing_required_argument",
-                                "step_id": step_id,
-                                "step_index": step_num,
-                                "server": server,
-                                "tool": tool,
-                                "field": rf,
-                                "message": f"Step '{step_id}' ({server}.{tool}) is missing required parameter '{rf}'.",
-                            })
+                    if validate_required_arguments:
+                        for rf in req_fields:
+                            if rf not in norm_args:
+                                errors.append({
+                                    "type": "missing_required_argument",
+                                    "step_id": step_id,
+                                    "step_index": step_num,
+                                    "server": server,
+                                    "tool": tool,
+                                    "field": rf,
+                                    "message": f"Step '{step_id}' ({server}.{tool}) is missing required parameter '{rf}'.",
+                                })
 
                     # Validate static arguments against schema properties
                     for err in validator.iter_errors(static_args):
@@ -619,7 +622,7 @@ def run_workflow(
         caller = call_tool_fn
 
     # 4. Check if workflow enables DAG execution (opt-in via any explicit depends_on declaration)
-    has_explicit_dag = any(bool(s.get("depends_on")) for s in steps)
+    has_explicit_dag = wf.get("execution_mode") == "dag" or any(bool(s.get("depends_on")) for s in steps)
 
     if not has_explicit_dag:
         # Serial execution engine
@@ -779,7 +782,7 @@ def _run_dag_workflow(
     """
     DAG Concurrent Workflow Executor.
     - Capped at 4 worker threads.
-    - Serializes requests per child server with a per-server RLock to prevent stdio pipe interleaving.
+    - Delegates child-server concurrency safety to the caller (the MWS gateway policy lock manager).
     - Preserves deterministic declaration-order output trace.
     - Halts scheduling on unrecovered failure while allowing running steps to finish.
     """
@@ -793,13 +796,6 @@ def _run_dag_workflow(
 
     trace_records: Dict[str, Dict[str, Any]] = {}
     context_lock = threading.RLock()
-    server_locks: Dict[str, threading.RLock] = {}
-
-    def _get_server_lock(srv: str) -> threading.RLock:
-        with context_lock:
-            if srv not in server_locks:
-                server_locks[srv] = threading.RLock()
-            return server_locks[srv]
 
     halted = False
     halted_step_id = None
@@ -818,14 +814,12 @@ def _run_dag_workflow(
         step_start = time.perf_counter()
         is_error = False
 
-        # Acquire per-server lock to ensure thread safety over stdio pipe
-        srv_lock = _get_server_lock(server)
-        with srv_lock:
-            try:
-                result = caller(server, tool, resolved_args)
-            except Exception as e:
-                result = {"isError": True, "error": str(e)}
-                is_error = True
+        # The gateway caller enforces the exact tool's concurrency contract.
+        try:
+            result = caller(server, tool, resolved_args)
+        except Exception as e:
+            result = {"isError": True, "error": str(e)}
+            is_error = True
 
         step_duration = round((time.perf_counter() - step_start) * 1000, 2)
         if isinstance(result, dict) and (result.get("isError") or result.get("status") == "error"):
@@ -839,24 +833,23 @@ def _run_dag_workflow(
             fail_raw_args = on_failure_action.get("arguments") or {}
             with context_lock:
                 fail_resolved = resolve_template_value(fail_raw_args, context)
-            with _get_server_lock(fail_server):
-                try:
-                    fail_res = caller(fail_server, fail_tool, fail_resolved)
-                    recovery_record = {
-                        "recovery_step": f"{step_id}_recovery",
-                        "server": fail_server,
-                        "tool": fail_tool,
-                        "status": "success",
-                        "output": fail_res,
-                    }
-                except Exception as fe:
-                    recovery_record = {
-                        "recovery_step": f"{step_id}_recovery",
-                        "server": fail_server,
-                        "tool": fail_tool,
-                        "status": "recovery_failed",
-                        "error": str(fe),
-                    }
+            try:
+                fail_res = caller(fail_server, fail_tool, fail_resolved)
+                recovery_record = {
+                    "recovery_step": f"{step_id}_recovery",
+                    "server": fail_server,
+                    "tool": fail_tool,
+                    "status": "success",
+                    "output": fail_res,
+                }
+            except Exception as fe:
+                recovery_record = {
+                    "recovery_step": f"{step_id}_recovery",
+                    "server": fail_server,
+                    "tool": fail_tool,
+                    "status": "recovery_failed",
+                    "error": str(fe),
+                }
 
         final_output = _truncate_output_for_llm(result) if (summarize_out or is_error is False) else result
         step_record = {

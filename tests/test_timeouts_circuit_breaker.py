@@ -56,25 +56,23 @@ def test_circuit_breaker_trip_and_cooldown(tmp_path, monkeypatch):
     assert _snapshot_file(default_state_file) == before_default
 
 
-def test_timeout_kills_process_tree():
-    """Verify timed out request triggers kill_process_tree immediately."""
+def test_request_timeout_detaches_without_killing_process():
+    """Verify a per-request timeout leaves the multiplexed child available."""
     proc = MCPProcess(name="fake_server", command=sys.executable, args=["-c", "import time; time.sleep(10)"])
     try:
         assert proc.is_alive()
-        # Request with 0.3s timeout must trigger TimeoutError and terminate process tree
+        # Request with 0.3s timeout detaches only its waiter; process remains usable.
         with pytest.raises(TimeoutError) as exc_info:
             proc.send_request("tools/call", {}, timeout=0.3)
 
-        assert "Child process tree terminated" in str(exc_info.value)
-        # Give OS 0.5s to clean up PID
-        time.sleep(0.5)
-        assert not proc.is_alive()
+        assert "request was detached" in str(exc_info.value)
+        assert proc.is_alive()
     finally:
         proc.terminate()
 
 
-def test_timeout_kills_grandchild_process(tmp_path):
-    """Verify that timeout tree killing cleanly terminates grandchildren processes."""
+def test_explicit_process_termination_kills_grandchild_process(tmp_path):
+    """Verify explicit process-tree termination cleanly terminates grandchildren."""
     import os
 
     pid_file = tmp_path / "grandchild.pid"
@@ -114,12 +112,10 @@ time.sleep(30)
             except OSError:
                 return False
 
-        assert pid_exists(grandchild_pid), "Grandchild must be alive before timeout kill"
+        assert pid_exists(grandchild_pid), "Grandchild must be alive before explicit process-tree termination"
 
-        # Trigger timeout kill
-        with pytest.raises(TimeoutError):
-            proc.send_request("tools/call", {}, timeout=0.2)
-
+        # Explicitly terminate the process tree; request timeouts no longer kill peers.
+        proc.kill_process_tree()
         time.sleep(0.6)
         assert not proc.is_alive(), "Child process must be dead"
         assert not pid_exists(grandchild_pid), "Grandchild process must be killed by tree kill"
@@ -164,3 +160,405 @@ def test_circuit_breaker_single_probe_concurrency(tmp_path, monkeypatch):
     assert "srv1" in isolated_state_file.read_text(encoding="utf-8")
     assert _snapshot_file(default_state_file) == before_default
 
+
+
+def test_mcp_process_multiplexes_same_server_requests_with_out_of_order_responses():
+    """Concurrent requests share one child process and are correlated by JSON-RPC ID."""
+    import concurrent.futures
+    import threading
+
+    child_script = (
+        "import json, sys\n"
+        "pending = []\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05'}\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif req.get('id') is not None:\n"
+        "        pending.append(req)\n"
+        "        if len(pending) == 2:\n"
+        "            sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': 999999, 'result': {'unknown': True}}) + '\\n')\n"
+        "            sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': pending[0]['id'], 'method': 'server/initiated', 'params': {}}) + '\\n')\n"
+        "            for item in reversed(pending):\n"
+        "                result = {'label': item['params']['label']}\n"
+        "                response = {'jsonrpc': '2.0', 'id': item['id'], 'result': result}\n"
+        "                sys.stdout.write(json.dumps(response) + '\\n')\n"
+        "                if item is pending[0]:\n"
+        "                    sys.stdout.write(json.dumps(response) + '\\n')\n"
+        "            sys.stdout.flush()\n"
+        "            pending.clear()\n"
+    )
+    proc = MCPProcess("multiplex_reverse", sys.executable, ["-u", "-c", child_script])
+    barrier = threading.Barrier(3)
+    try:
+        proc.initialize()
+
+        def request(label):
+            barrier.wait(timeout=2)
+            return proc.send_request("work", {"label": label}, timeout=5)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(request, "first")
+            second = executor.submit(request, "second")
+            barrier.wait(timeout=2)
+            assert first.result(timeout=6) == {"label": "first"}
+            assert second.result(timeout=6) == {"label": "second"}
+    finally:
+        proc.terminate()
+
+
+def test_mcp_process_request_timeout_does_not_cancel_other_in_flight_requests():
+    """A timed-out request is detached; late responses are discarded without harming peers."""
+    import concurrent.futures
+    import threading
+
+    child_script = (
+        "import json, sys, time\n"
+        "pending = []\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    method = req.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2024-11-05'}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif method == 'work':\n"
+        "        pending.append(req)\n"
+        "        if len(pending) == 2:\n"
+        "            time.sleep(0.6)\n"
+        "            for item in reversed(pending):\n"
+        "                result = {'label': item['params']['label']}\n"
+        "                sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': item['id'], 'result': result}) + '\\n')\n"
+        "            sys.stdout.flush()\n"
+        "            pending.clear()\n"
+        "    elif method == 'ping':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'pong': True}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    proc = MCPProcess("multiplex_timeout", sys.executable, ["-u", "-c", child_script])
+    barrier = threading.Barrier(3)
+    try:
+        proc.initialize()
+
+        def request(label, timeout):
+            barrier.wait(timeout=2)
+            return proc.send_request("work", {"label": label}, timeout=timeout)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(request, "first", 0.3)
+            second = executor.submit(request, "second", 5.0)
+            barrier.wait(timeout=2)
+            with pytest.raises(TimeoutError, match="request was detached"):
+                first.result(timeout=3)
+            assert second.result(timeout=6) == {"label": "second"}
+
+        assert proc.is_alive()
+        assert not proc._pending_requests
+        assert not proc.has_pending_requests()
+        assert proc.send_request("ping", {}, timeout=2) == {"pong": True}
+    finally:
+        proc.terminate()
+
+def test_mcp_process_stdout_eof_fails_pending_request_without_waiting_for_timeout():
+    """Unexpected child stdout closure wakes the pending caller immediately."""
+    child_script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2024-11-05'}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif req.get('id') is not None:\n"
+        "        break\n"
+    )
+    proc = MCPProcess("multiplex_eof", sys.executable, ["-u", "-c", child_script])
+    try:
+        proc.initialize()
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="closed stdout unexpectedly"):
+            proc.send_request("exit", {}, timeout=10.0)
+        assert time.monotonic() - started < 2.0
+    finally:
+        proc.terminate()
+
+
+def test_mcp_process_stdout_eof_fails_all_pending_requests():
+    """Unexpected child exit wakes every concurrent waiter, not just one request."""
+    import concurrent.futures
+    import threading
+
+    child_script = (
+        "import json, sys\n"
+        "count = 0\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2024-11-05'}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif req.get('id') is not None:\n"
+        "        count += 1\n"
+        "        if count == 2:\n"
+        "            break\n"
+    )
+    proc = MCPProcess("multiplex_eof_all", sys.executable, ["-u", "-c", child_script])
+    barrier = threading.Barrier(3)
+    try:
+        proc.initialize()
+
+        def request(label):
+            barrier.wait(timeout=2)
+            return proc.send_request("exit", {"label": label}, timeout=10)
+
+        started = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(request, label) for label in ("one", "two")]
+            barrier.wait(timeout=2)
+            for future in futures:
+                with pytest.raises(RuntimeError, match="closed stdout unexpectedly"):
+                    future.result(timeout=3)
+        assert time.monotonic() - started < 3.0
+        for _ in range(20):
+            if not proc.is_alive():
+                break
+            time.sleep(0.05)
+        assert not proc.is_alive()
+    finally:
+        proc.terminate()
+
+
+def test_mcp_process_high_level_tool_calls_remain_serialized_by_default():
+    """Transport multiplexing must not silently enable unsafe same-server tool overlap."""
+    import concurrent.futures
+    import threading
+
+    proc = object.__new__(MCPProcess)
+    proc._operation_lock = threading.RLock()
+    proc._pending_lock = threading.Lock()
+    proc._initialized = True
+    proc._detached_request_ids = set()
+    proc.tools_called_count = 0
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_send_request(method, params=None, timeout=60.0):
+        nonlocal active, max_active
+        assert method == "tools/call"
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.08)
+        with state_lock:
+            active -= 1
+        return {"isError": False, "content": []}
+
+    proc.send_request = fake_send_request
+    barrier = threading.Barrier(3)
+
+    def call_tool(name):
+        barrier.wait(timeout=2)
+        return proc.call_tool(name, {})
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(call_tool, "first_tool")
+        second = executor.submit(call_tool, "second_tool")
+        barrier.wait(timeout=2)
+        assert first.result(timeout=3)["isError"] is False
+        assert second.result(timeout=3)["isError"] is False
+
+    assert max_active == 1
+    assert proc.tools_called_count == 2
+
+
+def test_process_pool_does_not_reap_child_with_pending_request():
+    """Idle reaping must not terminate a child while a multiplexed request is in flight."""
+    import concurrent.futures
+
+    from mcp_win_stdio.server.process_pool import ProcessPool
+
+    child_script = (
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05'}\n"
+        "    elif req.get('method') == 'slow':\n"
+        "        time.sleep(0.5)\n"
+        "        result = {'finished': True}\n"
+        "    else:\n"
+        "        result = {}\n"
+        "    if req.get('id') is not None:\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    proc = MCPProcess("active_not_idle", sys.executable, ["-u", "-c", child_script])
+    pool = ProcessPool()
+    pool._processes["active_not_idle"] = proc
+    try:
+        proc.initialize()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(proc.send_request, "slow", {}, 5.0)
+            for _ in range(50):
+                if proc.has_pending_requests():
+                    break
+                time.sleep(0.01)
+            assert proc.has_pending_requests()
+            proc.last_active_at = time.time() - 100
+            assert pool.reap_idle(max_idle_seconds=1) == []
+            assert proc.is_alive()
+            assert future.result(timeout=3) == {"finished": True}
+
+        proc.last_active_at = time.time() - 100
+        assert pool.reap_idle(max_idle_seconds=1) == ["active_not_idle"]
+        assert not proc.is_alive()
+    finally:
+        pool.shutdown_all()
+
+
+def test_mcp_process_malformed_stdout_fails_pending_request():
+    """Malformed JSON-RPC stdout is treated as a broken child transport."""
+    child_script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2024-11-05'}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif req.get('id') is not None:\n"
+        "        sys.stdout.write('{not-json}\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    proc = MCPProcess("multiplex_malformed", sys.executable, ["-u", "-c", child_script])
+    try:
+        proc.initialize()
+        with pytest.raises(RuntimeError, match="malformed JSON on stdout"):
+            proc.send_request("bad", {}, timeout=5)
+        assert proc._closed.is_set()
+    finally:
+        proc.terminate()
+
+
+def test_process_pool_does_not_reap_child_with_detached_timed_out_request():
+    """A timed-out request remains tracked until its late response arrives."""
+    from mcp_win_stdio.server.process_pool import ProcessPool
+
+    child_script = (
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05'}\n"
+        "    elif req.get('method') == 'slow':\n"
+        "        time.sleep(0.6)\n"
+        "        result = {'finished': True}\n"
+        "    else:\n"
+        "        result = {}\n"
+        "    if req.get('id') is not None:\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    proc = MCPProcess("detached_not_idle", sys.executable, ["-u", "-c", child_script])
+    pool = ProcessPool()
+    pool._processes["detached_not_idle"] = proc
+    try:
+        proc.initialize()
+        with pytest.raises(TimeoutError, match="request was detached"):
+            proc.send_request("slow", {}, timeout=0.1)
+        assert proc.has_pending_requests()
+        proc.last_active_at = time.time() - 100
+        assert pool.reap_idle(max_idle_seconds=1) == []
+        assert proc.is_alive()
+
+        for _ in range(50):
+            if not proc.has_pending_requests():
+                break
+            time.sleep(0.02)
+        assert not proc.has_pending_requests()
+        proc.last_active_at = time.time() - 100
+        assert pool.reap_idle(max_idle_seconds=1) == ["detached_not_idle"]
+    finally:
+        pool.shutdown_all()
+
+
+def test_high_level_call_waits_for_timed_out_operation_late_response():
+    """A timed-out side effect must not be overlapped by the next high-level tool call."""
+    child_script = (
+        "import json, sys, time\n"
+        "tool_calls = 0\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req.get('method') == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05'}\n"
+        "    elif req.get('method') == 'tools/call':\n"
+        "        tool_calls += 1\n"
+        "        if tool_calls == 1:\n"
+        "            time.sleep(0.6)\n"
+        "        result = {'isError': False, 'content': [{'type': 'text', 'text': 'ok'}]}\n"
+        "    else:\n"
+        "        result = {}\n"
+        "    if req.get('id') is not None:\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    proc = MCPProcess("no_overlap_after_timeout", sys.executable, ["-u", "-c", child_script])
+    try:
+        with pytest.raises(TimeoutError, match="request was detached"):
+            proc.call_tool("first", {}, timeout=0.1)
+        with pytest.raises(RuntimeError, match="Do not retry or overlap"):
+            proc.call_tool("second", {})
+
+        for _ in range(50):
+            if not proc.has_pending_requests():
+                break
+            time.sleep(0.02)
+        assert not proc.has_pending_requests()
+        result = proc.call_tool("second", {})
+        assert result["isError"] is False
+    finally:
+        proc.terminate()
+
+
+
+def test_mcp_process_allows_reviewed_calls_to_use_multiplexed_transport():
+    """Gateway policy locks, not the transport-wide lock, govern reviewed overlap."""
+    import concurrent.futures
+    import threading
+
+    proc = object.__new__(MCPProcess)
+    proc._operation_lock = threading.RLock()
+    proc._pending_lock = threading.Lock()
+    proc._initialized = True
+    proc._detached_request_ids = set()
+    proc.tools_called_count = 0
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fake_send_request(method, params=None, timeout=60.0):
+        nonlocal active, max_active
+        assert method == "tools/call"
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.08)
+        with state_lock:
+            active -= 1
+        return {"isError": False, "content": []}
+
+    proc.send_request = fake_send_request
+    barrier = threading.Barrier(3)
+
+    def call_tool(name):
+        barrier.wait(timeout=2)
+        return proc.call_tool(name, {}, serialize=False)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(call_tool, "first_tool")
+        second = executor.submit(call_tool, "second_tool")
+        barrier.wait(timeout=2)
+        assert first.result(timeout=3)["isError"] is False
+        assert second.result(timeout=3)["isError"] is False
+
+    assert max_active == 2
+    assert proc.tools_called_count == 2

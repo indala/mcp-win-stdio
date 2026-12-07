@@ -16,7 +16,7 @@ CURRENT_ALLOW_SENSITIVE_READS: ContextVar[bool] = ContextVar("current_allow_sens
 # Request-scoped ContextVar for active ToolScopeFilter (granular server/tool whitelisting)
 CURRENT_SCOPE_FILTER: ContextVar[Optional["ToolScopeFilter"]] = ContextVar("current_scope_filter", default=None)
 
-# Strict server-qualified allowlist of audited safe read-only tools (129 tools).
+# Strict server-qualified allowlist of audited safe read-only tools (131 tools).
 # Any tool NOT explicitly in this set is treated as mutating and BLOCKED in read_only mode (fail-closed).
 SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # arch (5 tools)
@@ -158,8 +158,9 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("word", "read_word_document"),
     ("word", "search_word_document"),
 
-    # gateway (13 safe tools)
+    # gateway (14 safe tools)
     ("gateway", "call_server"),
+    ("gateway", "parallel_execute"),
     ("gateway", "describe_tool"),
     ("gateway", "get_active_sessions"),
     ("gateway", "get_server_prompt"),

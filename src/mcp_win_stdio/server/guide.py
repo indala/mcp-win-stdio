@@ -17,30 +17,48 @@ to tools, MWS can proxy child-server resources, resource templates, and prompts.
 
 Core Gateway Tools:
 --------------------------------------------------------------------------------
-1. list_servers
+1. plan_engineering_task
+   - Converts an engineering objective into a staged plan using installed MCP capabilities.
+   - Returns intent, candidate servers, matching tools, dependencies, and safety boundaries.
+   - Planning only: does not execute child tools or modify project state.
+
+2. create_engineering_report
+   - Validates agent-collected evidence, project-relative source references, findings, test results, and unresolved questions.
+   - Writes paired Markdown and JSON reports under <project>/.mws/reports/engineering/.
+   - Does not execute tools or independently verify submitted evidence.
+
+3. parallel_execute
+   - Executes up to 32 independent or dependency-linked calls in one invocation.
+   - Cross-server calls can overlap; calls to the same child server remain serialized.
+   - Every child call passes through normal permission, scope, and session-context checks.
+   - Args: calls (ordered list of {id, server, tool, arguments?, depends_on?})
+
+4. list_servers
    - Dynamically lists all installed and available MCP servers without hardcoding.
    - Shows running status ('active' / 'idle'), dynamic live tool counts, and summaries.
    - Args: include_tools (bool, default: False), refresh (bool, default: False)
 
-2. search_tools
+5. search_tools
    - Search for tools across all servers using natural language keywords.
-   - Returns complete JSON parameter schemas and docstrings only for matching tools.
+   - Returns compact signatures by default; request detail=True for full schemas.
    - Args: query (str), server (optional str), limit (int, default: 10)
 
-3. describe_tool
+6. describe_tool
    - Fetches the complete parameter schema, types, and docstring for a specific tool.
    - Args: server (str), tool_name (str)
 
-4. call_tool
-   - Transparently executes a tool on a child MCP server.
-   - Lazily boots the server process if not running, proxies execution, and returns
-     clean structured results protected from context overflow.
+6. call_server
+   - Preferred explicit server/tool execution route; activates the server and can invoke a tool.
+   - Args: server (str), tool (optional str), arguments (optional dict)
+
+7. call_tool
+   - Legacy-compatible tool execution route with smart routing and context normalization.
    - Args: server (str), tool_name (str), arguments (optional dict)
 
-5. get_active_sessions
+8. get_active_sessions
    - Lists active warm child MCP processes, their PIDs, uptime, idle time, and tool call count.
 
-6. stop_server
+9. stop_server
    - Gracefully shuts down a running child process to release RAM or file locks.
    - Args: server (str)
 
