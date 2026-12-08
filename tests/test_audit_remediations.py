@@ -68,8 +68,59 @@ class TestCteMutationSafeguards:
         assert parsed is not None
         mock_cur = MagicMock()
         result = _capture_before_image(mock_cur, parsed, "postgres")
-        assert result is None
+        assert result is not None
+        assert result["undo_supported"] is False
+        assert "CTE" in result["capture_error"]
         mock_cur.execute.assert_not_called()
+
+    def test_capture_failure_rolls_back_savepoint_and_returns_reason(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement("UPDATE items SET active = false WHERE id = 1")
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(sql, *args):
+            if sql.startswith("SELECT * FROM"):
+                raise RuntimeError("snapshot relation alias missing")
+
+        mock_cur.execute.side_effect = execute_side_effect
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is False
+        assert "snapshot relation alias missing" in result["capture_error"]
+        executed = [call.args[0] for call in mock_cur.execute.call_args_list]
+        assert "SAVEPOINT mws_before_image" in executed
+        assert "ROLLBACK TO SAVEPOINT mws_before_image" in executed
+        assert "RELEASE SAVEPOINT mws_before_image" in executed
+
+    def test_execute_query_blocks_when_before_image_capture_fails(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        mock_cur = MagicMock()
+        mock_cur.execute.side_effect = lambda sql, *args: (
+            (_ for _ in ()).throw(RuntimeError("snapshot failed"))
+            if sql.startswith("SELECT * FROM")
+            else None
+        )
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1",
+                connection="test_pg",
+            )
+
+        assert result["error"] is True
+        assert "snapshot failed" in result["undoNotice"]
+        assert "UPDATE items SET active" not in [call.args[0] for call in mock_cur.execute.call_args_list]
 
     def test_execute_query_reports_undo_unsupported_for_cte_mutation(self, tmp_path):
         from mcp_win_stdio.db import server as db_server
@@ -94,9 +145,24 @@ class TestCteMutationSafeguards:
                 connection="test_pg",
             )
 
+        assert res.get("error") is True
+        assert res.get("undoSupported") is False
+        assert "accept_no_undo=True" in res.get("message", "")
+
+        # Explicit acceptance allows the irreversible CTE mutation to execute.
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", audit_file),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+        ):
+            res = db_server.execute_query(
+                sql="WITH target AS (SELECT id FROM items WHERE id = 1) DELETE FROM items WHERE id IN (SELECT id FROM target);",
+                connection="test_pg",
+                accept_no_undo=True,
+            )
         assert res.get("status") == "DELETE 2"
         assert res.get("undoSupported") is False
-        assert "not available" in res.get("undoNotice", "").lower()
+        assert "CTE" in res.get("undoNotice", "")
 
 
 # ==============================================================================

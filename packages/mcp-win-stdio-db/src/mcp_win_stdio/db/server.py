@@ -450,9 +450,17 @@ def _capture_before_image(
     engine: str,
     limit: int = 100,
 ) -> Optional[Dict[str, Any]]:
-    # Never execute or capture before-images on CTE statements to prevent sequence advancement or volatile side-effects
+    # Do not re-execute CTEs during capture: even read-only CTEs can contain volatile functions.
     if parsed.get("cte_prefix") or parsed.get("operation") in ("DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
-        return None
+        return {
+            "operation": parsed.get("operation"),
+            "table": parsed.get("table", "unknown"),
+            "rows": [],
+            "columns": [],
+            "cascaded_children": {},
+            "capture_error": "Before-image capture is intentionally unavailable for CTE mutations.",
+            "undo_supported": False,
+        }
 
     op = parsed.get("operation")
     if op not in ("UPDATE", "DELETE"):
@@ -468,11 +476,31 @@ def _capture_before_image(
     else:
         select_sql = f"SELECT * FROM {from_clause} LIMIT {limit}"
 
+    # Isolate snapshot work so a failed SELECT cannot poison the mutation transaction.
+    cur.execute("SAVEPOINT mws_before_image")
     try:
         cur.execute(select_sql)
         rows, _, col_names, _ = _fetch_rows_safe(cur, max_rows=limit, max_chars_per_cell=2000)
-    except Exception:
-        return None
+        cur.execute("RELEASE SAVEPOINT mws_before_image")
+    except Exception as capture_error:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT mws_before_image")
+            cur.execute("RELEASE SAVEPOINT mws_before_image")
+        except Exception as rollback_error:
+            raise RuntimeError(
+                f"Before-image capture failed ({capture_error}); savepoint recovery also failed "
+                f"({rollback_error}). The transaction cannot safely continue."
+            ) from rollback_error
+        return {
+            "operation": op,
+            "table": table,
+            "where": where,
+            "rows": [],
+            "columns": [],
+            "cascaded_children": {},
+            "capture_error": str(capture_error),
+            "undo_supported": False,
+        }
 
     result: Dict[str, Any] = {
         "operation": op,
@@ -481,9 +509,12 @@ def _capture_before_image(
         "rows": rows,
         "columns": col_names,
         "cascaded_children": {},
+        "capture_error": None,
+        "undo_supported": True,
     }
 
     if op == "DELETE" and engine == "postgres" and rows:
+        cur.execute("SAVEPOINT mws_cascaded_before_image")
         try:
             cur.execute(
                 """
@@ -525,8 +556,18 @@ def _capture_before_image(
                                 "rows": c_rows,
                                 "columns": c_cols,
                             }
-        except Exception:
-            pass
+            cur.execute("RELEASE SAVEPOINT mws_cascaded_before_image")
+        except Exception as cascade_error:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT mws_cascaded_before_image")
+                cur.execute("RELEASE SAVEPOINT mws_cascaded_before_image")
+                result["cascade_capture_error"] = str(cascade_error)
+                result["undo_supported"] = False
+            except Exception as rollback_error:
+                raise RuntimeError(
+                    f"Cascaded before-image capture failed ({cascade_error}); savepoint recovery also failed "
+                    f"({rollback_error}). The transaction cannot safely continue."
+                ) from rollback_error
 
     return result
 
@@ -2677,6 +2718,8 @@ def execute_query(
     allowUnfiltered: Optional[bool] = None,
     allow_destructive_ddl: bool = False,
     allowDestructiveDdl: Optional[bool] = None,
+    accept_no_undo: bool = False,
+    acceptNoUndo: Optional[bool] = None,
     lock_timeout_ms: Optional[int] = None,
     lockTimeoutMs: Optional[int] = None,
     statement_timeout_ms: Optional[int] = None,
@@ -2707,6 +2750,8 @@ def execute_query(
         allowUnfiltered: CamelCase alias for allow_unfiltered.
         allow_destructive_ddl: Set to True to intentionally permit destructive DDL (DROP COLUMN/TABLE/SCHEMA/DATABASE, TRUNCATE, DO/dynamic SQL).
         allowDestructiveDdl: CamelCase alias for allow_destructive_ddl.
+        accept_no_undo: Explicitly accept a live mutation that cannot be reversed through undo_query.
+        acceptNoUndo: CamelCase alias for accept_no_undo.
         lock_timeout_ms: Lock acquisition timeout in milliseconds for DDL (default 5000ms for DDL).
         lockTimeoutMs: CamelCase alias for lock_timeout_ms.
         statement_timeout_ms: Statement execution timeout in milliseconds (PostgreSQL only; default 30000ms for PostgreSQL DDL).
@@ -2717,6 +2762,7 @@ def execute_query(
     effective_dry_run = dry_run or (dryRun is True)
     effective_allow_unfiltered = allow_unfiltered or (allowUnfiltered is True)
     effective_allow_destructive_ddl = allow_destructive_ddl or (allowDestructiveDdl is True)
+    effective_accept_no_undo = accept_no_undo or (acceptNoUndo is True)
     raw_lock_ms = lock_timeout_ms if lock_timeout_ms is not None else lockTimeoutMs
     raw_stmt_ms = statement_timeout_ms if statement_timeout_ms is not None else statementTimeoutMs
     try:
@@ -2854,8 +2900,30 @@ def execute_query(
                         cur.execute(f"{set_scope} statement_timeout = '{int(eff_stmt_ms)}ms';")
 
                     before_img = None
-                    if parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE"):
+                    if parsed_single and parsed_single.get("operation") in (
+                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                    ):
                         before_img = _capture_before_image(cur, parsed_single, "postgres")
+                        undo_supported = bool(before_img and before_img.get("undo_supported", True))
+                        undo_reason = (
+                            (before_img or {}).get("capture_error")
+                            or (before_img or {}).get("cascade_capture_error")
+                            or "A complete before-image is not available for this mutation."
+                        )
+                        if not effective_dry_run and not undo_supported and not effective_accept_no_undo:
+                            conn.rollback()
+                            return {
+                                "error": True,
+                                "isError": True,
+                                "connection": info["name"],
+                                "undoSupported": False,
+                                "undoNotice": undo_reason,
+                                "message": (
+                                    "Mutation blocked before execution because undo protection is unavailable. "
+                                    "Review the reason and pass accept_no_undo=True to explicitly accept an "
+                                    "irreversible mutation."
+                                ),
+                            }
 
                     if params:
                         cur.execute(single_sql, tuple(params))
@@ -2883,6 +2951,16 @@ def execute_query(
                             "rowCount": rowcount,
                             "statusMessage": status,
                         }
+                        if parsed_single and parsed_single.get("operation") in (
+                            "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                        ):
+                            res_obj["undoSupported"] = bool(before_img and before_img.get("undo_supported", True))
+                            if not res_obj["undoSupported"]:
+                                res_obj["undoNotice"] = (
+                                    (before_img or {}).get("capture_error")
+                                    or (before_img or {}).get("cascade_capture_error")
+                                    or "A complete before-image is not available for this mutation."
+                                )
                         if parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE"):
                             res_obj["matchedRows"] = rowcount
                         if before_img:
@@ -2918,7 +2996,7 @@ def execute_query(
                                 "backup or other recovery mechanism."
                             )
                         elif parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
-                            if before_img and (before_img.get("rows") or before_img.get("cascaded_children")):
+                            if before_img and before_img.get("undo_supported", True) and (before_img.get("rows") or before_img.get("cascaded_children")):
                                 res_obj["undoSupported"] = True
                                 res_obj["beforeImageSummary"] = {
                                     "operation": before_img.get("operation"),
@@ -2978,8 +3056,30 @@ def execute_query(
                         cur.execute(f"SET SESSION lock_wait_timeout = {applied_lock_sec};")
                     cur.execute("START TRANSACTION;")
                     before_img = None
-                    if parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE"):
+                    if parsed_single and parsed_single.get("operation") in (
+                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                    ):
                         before_img = _capture_before_image(cur, parsed_single, "mysql")
+                        undo_supported = bool(before_img and before_img.get("undo_supported", True))
+                        undo_reason = (
+                            (before_img or {}).get("capture_error")
+                            or (before_img or {}).get("cascade_capture_error")
+                            or "A complete before-image is not available for this mutation."
+                        )
+                        if not effective_dry_run and not undo_supported and not effective_accept_no_undo:
+                            conn.rollback()
+                            return {
+                                "error": True,
+                                "isError": True,
+                                "connection": info["name"],
+                                "undoSupported": False,
+                                "undoNotice": undo_reason,
+                                "message": (
+                                    "Mutation blocked before execution because undo protection is unavailable. "
+                                    "Review the reason and pass accept_no_undo=True to explicitly accept an "
+                                    "irreversible mutation."
+                                ),
+                            }
 
                     if params:
                         cur.execute(single_sql, tuple(params))

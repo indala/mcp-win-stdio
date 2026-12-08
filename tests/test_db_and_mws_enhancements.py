@@ -103,7 +103,18 @@ def test_execute_query_read_only_guard():
 def test_execute_query_read_write_unlocked():
     """Verify that read_write mode does not lock the agent with arbitrary env confirm friction."""
     with patch("mcp_win_stdio.db.server._get_connection") as mock_get_conn, \
-         patch("mcp_win_stdio.db.server._get_pg_client") as mock_pg:
+         patch("mcp_win_stdio.db.server._get_pg_client") as mock_pg, \
+         patch(
+             "mcp_win_stdio.db.server._capture_before_image",
+             return_value={
+                 "operation": "DELETE",
+                 "table": "users",
+                 "rows": [{"id": 1}],
+                 "columns": ["id"],
+                 "cascaded_children": {},
+                 "undo_supported": True,
+             },
+         ):
         mock_get_conn.return_value = {
             "name": "aws_showreel",
             "engine": "postgres",

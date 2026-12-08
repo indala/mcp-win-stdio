@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from typing import Any, Dict, List, Optional, Union
 
 try:
@@ -63,6 +64,13 @@ _MAX_DESC_CHARS = 140
 _MAX_TOTAL_SUMMARY_CHARS = 2000
 _CONTEXT_SESSION_CLEANUP_LOCK = threading.Lock()
 _CONTEXT_SESSION_CLEANUP_STATE_KEY = "_mws_context_cleanup_session_id"
+_MODERN_STREAM_SESSIONS_LOCK = threading.Lock()
+_MODERN_STREAM_SESSIONS: "weakref.WeakKeyDictionary[Any, str]" = weakref.WeakKeyDictionary()
+
+try:
+    from mcp.server.connection import NotifyOnlyOutbound as _MCPNotifyOnlyOutbound
+except Exception:
+    _MCPNotifyOnlyOutbound = None  # type: ignore[assignment]
 
 
 def _sanitize_summary_text(text: str, max_len: int = _MAX_DESC_CHARS) -> str:
@@ -146,6 +154,7 @@ def _resolve_session_id(ctx: Any = None) -> str:
     if ctx is not None:
         conn = None
         session_id = None
+        is_modern_stream = False
         try:
             # 1. Inspect request_context and underlying connection
             req_ctx = getattr(ctx, "request_context", None) or getattr(ctx, "_request_context", None)
@@ -157,16 +166,32 @@ def _resolve_session_id(ctx: Any = None) -> str:
                     if transport_session_id:
                         session_id = str(transport_session_id)
                     else:
-                        state = getattr(conn, "state", None)
-                        if isinstance(state, dict):
-                            if "_mws_session_id" not in state:
-                                state["_mws_session_id"] = f"mcp_conn_{uuid.uuid4().hex[:12]}"
-                            session_id = str(state["_mws_session_id"])
+                        outbound = getattr(conn, "outbound", None)
+                        if _MCPNotifyOnlyOutbound is not None and isinstance(outbound, _MCPNotifyOnlyOutbound):
+                            # Modern (2026-07-28) duplex streams create a fresh Connection per request
+                            # and tear down conn.exit_stack at the end of every request, while sharing
+                            # one connection-scoped NotifyOnlyOutbound instance for the stream's lifetime.
+                            is_modern_stream = True
+                            with _MODERN_STREAM_SESSIONS_LOCK:
+                                existing = _MODERN_STREAM_SESSIONS.get(outbound)
+                                if existing:
+                                    session_id = existing
+                                else:
+                                    session_id = f"mcp_conn_{uuid.uuid4().hex[:12]}"
+                                    _MODERN_STREAM_SESSIONS[outbound] = session_id
+                                    weakref.finalize(outbound, GLOBAL_CONTEXT.release_session, session_id)
+                        else:
+                            state = getattr(conn, "state", None)
+                            if isinstance(state, dict):
+                                if "_mws_session_id" not in state:
+                                    state["_mws_session_id"] = f"mcp_conn_{uuid.uuid4().hex[:12]}"
+                                session_id = str(state["_mws_session_id"])
         except Exception:
             pass
 
         if conn is not None and session_id:
-            _register_context_session_cleanup(conn, session_id)
+            if not is_modern_stream:
+                _register_context_session_cleanup(conn, session_id)
             return session_id
 
         raise RuntimeError(

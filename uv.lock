@@ -1044,6 +1044,7 @@ db = [
 dev = [
     { name = "build" },
     { name = "hatchling" },
+    { name = "mcp" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "twine" },
@@ -1085,6 +1086,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
     { name = "jsonschema", specifier = ">=4.0.0" },
     { name = "mcp", specifier = ">=2.0.0" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=2.3.0" },
     { name = "mcp-win-stdio-arch", marker = "extra == 'all'", editable = "packages/mcp-win-stdio-arch" },
     { name = "mcp-win-stdio-arch", marker = "extra == 'arch'", editable = "packages/mcp-win-stdio-arch" },
     { name = "mcp-win-stdio-db", marker = "extra == 'all'", editable = "packages/mcp-win-stdio-db" },

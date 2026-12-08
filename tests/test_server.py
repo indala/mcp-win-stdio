@@ -1083,6 +1083,410 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
     assert all(sid not in GLOBAL_CONTEXT._sessions for sid in created_session_ids)
 
 
+def test_e2e_mcp_transport_terminal_persistence_and_isolation(tmp_path: Path):
+    """
+    End-to-end integration test exercising terminal configuration, workspace aliases,
+    command execution, manage_context, two-client isolation, and connection-close cleanup
+    over real MCP ClientSession transports.
+    """
+    import json
+    import sys
+    from unittest.mock import patch
+
+    import anyio
+    from mcp.client.session import ClientSession
+    from mcp.shared.memory import create_client_server_memory_streams
+
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.server.process_pool import GLOBAL_POOL
+    from mcp_win_stdio.server.server import mcp
+
+    ws_a = tmp_path / "client_a_ws"
+    ws_b = tmp_path / "client_b_ws"
+    ws_a.mkdir()
+    ws_b.mkdir()
+
+    lowlevel_server = getattr(mcp, "_lowlevel_server", None) or mcp._mcp_server
+    created_session_ids: list[str] = []
+
+    def _unwrap_client_result(res) -> dict:
+        raw = json.loads(res.content[0].text)
+        if isinstance(raw, dict) and isinstance(raw.get("content"), list):
+            for item in raw["content"]:
+                if isinstance(item, dict) and item.get("type") == "json" and isinstance(item.get("data"), dict):
+                    return item["data"]
+        return raw
+
+    async def scenario():
+        async with create_client_server_memory_streams() as (c1_stream, s1_stream):
+            async with anyio.create_task_group() as tg1:
+                tg1.start_soon(
+                    lowlevel_server.run,
+                    s1_stream[0],
+                    s1_stream[1],
+                    lowlevel_server.create_initialization_options(),
+                )
+                async with ClientSession(c1_stream[0], c1_stream[1]) as session_a:
+                    await session_a.initialize()
+
+                    # Capture Client A session_id
+                    a_info = _unwrap_client_result(
+                        await session_a.call_tool("manage_context", {"action": "session_info"})
+                    )
+                    sid_a = a_info["sessions"][0]["session_id"]
+                    created_session_ids.append(sid_a)
+
+                    # 1. Configure a terminal workspace
+                    cfg_a = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_configure", "arguments": {"workspace": str(ws_a)}},
+                        )
+                    )
+                    assert cfg_a["status"] == "success"
+                    assert Path(cfg_a["config"]["workspace"]).resolve() == ws_a.resolve()
+
+                    # 2. Register an alias with select=True
+                    add_a = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {
+                                "server": "terminal",
+                                "name": "terminal_workspace_add",
+                                "arguments": {"alias": "proj", "path": str(ws_a), "select": True},
+                            },
+                        )
+                    )
+                    assert add_a["status"] == "success"
+                    assert add_a["selected"] is True
+
+                    # 3. List workspaces and verify alias and active workspace are present
+                    list_a = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                        )
+                    )
+                    assert list_a["status"] == "success"
+                    assert list_a["count"] == 1
+                    assert Path(list_a["aliases"]["proj"]).resolve() == ws_a.resolve()
+                    assert Path(list_a["active_workspace"]).resolve() == ws_a.resolve()
+                    assert list_a["active_alias"] == "proj"
+
+                    # 4. Run a command without passing workspace; verify it executes in ws_a
+                    run_a = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {
+                                "server": "terminal",
+                                "name": "terminal_run",
+                                "arguments": {
+                                    "command": sys.executable,
+                                    "args": ["-c", "import os; print(os.getcwd())"],
+                                },
+                            },
+                        )
+                    )
+                    assert run_a["status"] == "success"
+                    assert run_a["success"] is True
+                    assert Path(run_a["steps"][0]["stdout"].strip()).resolve() == ws_a.resolve()
+
+                    # 5. Configure another terminal property without changing workspace; verify workspace & alias intact
+                    reconf_a = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {
+                                "server": "terminal",
+                                "name": "terminal_configure",
+                                "arguments": {"type": "cmd"},
+                            },
+                        )
+                    )
+                    assert reconf_a["status"] == "success"
+                    assert reconf_a["config"]["type"] == "cmd"
+                    assert Path(reconf_a["config"]["workspace"]).resolve() == ws_a.resolve()
+
+                    list_a2 = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                        )
+                    )
+                    assert list_a2["active_alias"] == "proj"
+                    assert Path(list_a2["active_workspace"]).resolve() == ws_a.resolve()
+
+                    # 6. Verify terminal context through manage_context
+                    ctx_a = _unwrap_client_result(
+                        await session_a.call_tool("manage_context", {"action": "get", "type": "terminal"})
+                    )
+                    assert ctx_a["status"] == "success"
+                    assert ctx_a["session_id"] == sid_a
+                    assert ctx_a["active"]["type"] == "cmd"
+                    assert ctx_a["active"]["active_alias"] == "proj"
+                    assert Path(ctx_a["active"]["workspace"]).resolve() == ws_a.resolve()
+
+                    # Client B, independent connection
+                    async with create_client_server_memory_streams() as (c2_stream, s2_stream):
+                        async with anyio.create_task_group() as tg2:
+                            tg2.start_soon(
+                                lowlevel_server.run,
+                                s2_stream[0],
+                                s2_stream[1],
+                                lowlevel_server.create_initialization_options(),
+                            )
+                            async with ClientSession(c2_stream[0], c2_stream[1]) as session_b:
+                                await session_b.initialize()
+
+                                b_info = _unwrap_client_result(
+                                    await session_b.call_tool("manage_context", {"action": "session_info"})
+                                )
+                                sid_b = b_info["sessions"][0]["session_id"]
+                                assert sid_b != sid_a
+                                created_session_ids.append(sid_b)
+
+                                # 1. Verify Client B starts with no terminal configuration or aliases
+                                list_b_init = _unwrap_client_result(
+                                    await session_b.call_tool(
+                                        "call_tool",
+                                        {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                                    )
+                                )
+                                assert list_b_init["status"] == "success"
+                                assert list_b_init["aliases"] == {}
+                                assert list_b_init["active_workspace"] is None
+                                assert list_b_init["active_alias"] is None
+                                assert list_b_init["count"] == 0
+
+                                ctx_b_init = _unwrap_client_result(
+                                    await session_b.call_tool("manage_context", {"action": "get", "type": "terminal"})
+                                )
+                                assert ctx_b_init["active"] is None
+
+                                # 2. Register its own alias using the same alias name ("proj") but ws_b
+                                add_b = _unwrap_client_result(
+                                    await session_b.call_tool(
+                                        "call_tool",
+                                        {
+                                            "server": "terminal",
+                                            "name": "terminal_workspace_add",
+                                            "arguments": {"alias": "proj", "path": str(ws_b), "select": True},
+                                        },
+                                    )
+                                )
+                                assert add_b["status"] == "success"
+                                assert add_b["selected"] is True
+
+                                # 3. Verify Client B's workspace and aliases are isolated from Client A
+                                list_b = _unwrap_client_result(
+                                    await session_b.call_tool(
+                                        "call_tool",
+                                        {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                                    )
+                                )
+                                assert list_b["count"] == 1
+                                assert Path(list_b["aliases"]["proj"]).resolve() == ws_b.resolve()
+                                assert Path(list_b["active_workspace"]).resolve() == ws_b.resolve()
+                                assert list_b["active_alias"] == "proj"
+
+                                run_b = _unwrap_client_result(
+                                    await session_b.call_tool(
+                                        "call_tool",
+                                        {
+                                            "server": "terminal",
+                                            "name": "terminal_run",
+                                            "arguments": {
+                                                "command": sys.executable,
+                                                "args": ["-c", "import os; print(os.getcwd())"],
+                                            },
+                                        },
+                                    )
+                                )
+                                assert run_b["status"] == "success"
+                                assert Path(run_b["steps"][0]["stdout"].strip()).resolve() == ws_b.resolve()
+                            tg2.cancel_scope.cancel()
+
+                    # Client B's connection closed -> its session must be cleaned up
+                    assert sid_b not in GLOBAL_CONTEXT._sessions
+
+                    # Recheck Client A: original alias and workspace must still exist and not be overwritten
+                    list_a_recheck = _unwrap_client_result(
+                        await session_a.call_tool(
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                        )
+                    )
+                    assert list_a_recheck["count"] == 1
+                    assert Path(list_a_recheck["aliases"]["proj"]).resolve() == ws_a.resolve()
+                    assert Path(list_a_recheck["active_workspace"]).resolve() == ws_a.resolve()
+                    assert list_a_recheck["active_alias"] == "proj"
+                tg1.cancel_scope.cancel()
+
+    try:
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            anyio.run(scenario)
+        assert all(sid not in GLOBAL_CONTEXT._sessions for sid in created_session_ids)
+    finally:
+        GLOBAL_POOL.stop_server("terminal")
+        for sid in created_session_ids:
+            GLOBAL_CONTEXT.release_session(sid)
+
+
+def test_e2e_mcp_modern_envelope_stream_terminal_persistence_and_isolation(tmp_path: Path):
+    """
+    End-to-end integration test over the MCP 2026-07-28 per-request-envelope stream
+    protocol (_serve_modern_stream, where Connection.from_envelope is built per request)
+    verifying terminal persistence, two-client isolation, and stream-close cleanup.
+    """
+    import gc
+    import json
+    from unittest.mock import patch
+
+    import anyio
+    from mcp import types
+    from mcp.shared.memory import create_client_server_memory_streams
+    from mcp.shared.message import SessionMessage
+
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.server.process_pool import GLOBAL_POOL
+    from mcp_win_stdio.server.server import mcp
+
+    ws_a = tmp_path / "modern_a"
+    ws_b = tmp_path / "modern_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+
+    lowlevel_server = getattr(mcp, "_lowlevel_server", None) or mcp._mcp_server
+    created_session_ids: list[str] = []
+
+    async def _modern_call(c_stream, req_id: int, tool_name: str, arguments: dict) -> dict:
+        req = types.JSONRPCRequest(
+            jsonrpc="2.0",
+            id=req_id,
+            method="tools/call",
+            params={
+                "name": tool_name,
+                "arguments": arguments,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        )
+        await c_stream[1].send(SessionMessage(req))
+        resp = await c_stream[0].receive()
+        raw = json.loads(resp.message.result["content"][0]["text"])
+        if isinstance(raw, dict) and isinstance(raw.get("content"), list):
+            for item in raw["content"]:
+                if isinstance(item, dict) and item.get("type") == "json" and isinstance(item.get("data"), dict):
+                    return item["data"]
+        return raw
+
+    async def scenario():
+        async with create_client_server_memory_streams() as (c1_stream, s1_stream):
+            async with anyio.create_task_group() as tg1:
+                tg1.start_soon(
+                    lowlevel_server.run,
+                    s1_stream[0],
+                    s1_stream[1],
+                    lowlevel_server.create_initialization_options(),
+                )
+                info_a = await _modern_call(c1_stream, 1, "manage_context", {"action": "session_info"})
+                sid_a = info_a["sessions"][0]["session_id"]
+                created_session_ids.append(sid_a)
+
+                cfg_a = await _modern_call(
+                    c1_stream,
+                    2,
+                    "call_tool",
+                    {"server": "terminal", "name": "terminal_configure", "arguments": {"workspace": str(ws_a)}},
+                )
+                assert cfg_a["status"] == "success"
+
+                add_a = await _modern_call(
+                    c1_stream,
+                    3,
+                    "call_tool",
+                    {
+                        "server": "terminal",
+                        "name": "terminal_workspace_add",
+                        "arguments": {"alias": "root", "path": str(ws_a), "select": True},
+                    },
+                )
+                assert add_a["status"] == "success"
+
+                list_a = await _modern_call(
+                    c1_stream,
+                    4,
+                    "call_tool",
+                    {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                )
+                assert list_a["count"] == 1
+                assert Path(list_a["aliases"]["root"]).resolve() == ws_a.resolve()
+                assert Path(list_a["active_workspace"]).resolve() == ws_a.resolve()
+                assert list_a["active_alias"] == "root"
+
+                async with create_client_server_memory_streams() as (c2_stream, s2_stream):
+                    async with anyio.create_task_group() as tg2:
+                        tg2.start_soon(
+                            lowlevel_server.run,
+                            s2_stream[0],
+                            s2_stream[1],
+                            lowlevel_server.create_initialization_options(),
+                        )
+                        info_b = await _modern_call(c2_stream, 1, "manage_context", {"action": "session_info"})
+                        sid_b = info_b["sessions"][0]["session_id"]
+                        assert sid_b != sid_a
+                        created_session_ids.append(sid_b)
+
+                        list_b_init = await _modern_call(
+                            c2_stream,
+                            2,
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                        )
+                        assert list_b_init["aliases"] == {}
+                        assert list_b_init["active_workspace"] is None
+
+                        await _modern_call(
+                            c2_stream,
+                            3,
+                            "call_tool",
+                            {
+                                "server": "terminal",
+                                "name": "terminal_workspace_add",
+                                "arguments": {"alias": "root", "path": str(ws_b), "select": True},
+                            },
+                        )
+                        list_b = await _modern_call(
+                            c2_stream,
+                            4,
+                            "call_tool",
+                            {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                        )
+                        assert Path(list_b["active_workspace"]).resolve() == ws_b.resolve()
+                        tg2.cancel_scope.cancel()
+
+                list_a_recheck = await _modern_call(
+                    c1_stream,
+                    5,
+                    "call_tool",
+                    {"server": "terminal", "name": "terminal_workspace_list", "arguments": {}},
+                )
+                assert Path(list_a_recheck["active_workspace"]).resolve() == ws_a.resolve()
+                assert list_a_recheck["active_alias"] == "root"
+                tg1.cancel_scope.cancel()
+
+    try:
+        with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"):
+            anyio.run(scenario)
+        gc.collect()
+        assert all(sid not in GLOBAL_CONTEXT._sessions for sid in created_session_ids)
+    finally:
+        GLOBAL_POOL.stop_server("terminal")
+        for sid in created_session_ids:
+            GLOBAL_CONTEXT.release_session(sid)
+
+
 def test_agent_server_tool_disambiguation():
     """Verify that confusing a server name for a tool name is gracefully intercepted."""
     # 1. Agent calls describe_tool(name="db")
