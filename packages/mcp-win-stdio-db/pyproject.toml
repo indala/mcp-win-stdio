@@ -33,6 +33,7 @@ dependencies = [
     "mcp>=2.0.0",
     "psycopg2-binary>=2.9.0",
     "pymysql>=1.1.0",
+    "sqlglot>=30.38.0",
 ]
 
 [project.scripts]

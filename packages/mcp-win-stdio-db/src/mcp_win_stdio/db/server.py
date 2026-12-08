@@ -4,6 +4,7 @@ Unified Database MCP Server for PostgreSQL and MySQL
 Part of mcp-win-stdio.
 """
 
+import base64
 import csv
 import decimal
 import json
@@ -16,6 +17,10 @@ from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 from urllib.parse import unquote, urlparse
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -44,6 +49,205 @@ except (ImportError, Exception):
     MY_ERROR = Exception
 
 mcp = FastMCP("database-mcp")
+
+
+_SNAPSHOT_ENCODING = "mws-lossless-values-v1"
+
+
+def _encode_snapshot_value(value: Any) -> List[Any]:
+    if value is None:
+        return ["null"]
+    if isinstance(value, bool):
+        return ["bool", value]
+    if isinstance(value, int):
+        return ["int", str(value)]
+    if isinstance(value, float):
+        return ["float", repr(value)]
+    if isinstance(value, str):
+        return ["str", value]
+    if isinstance(value, decimal.Decimal):
+        return ["decimal", str(value)]
+    if isinstance(value, bytes):
+        return ["bytes", base64.b64encode(value).decode("ascii")]
+    if isinstance(value, bytearray):
+        return ["bytearray", base64.b64encode(value).decode("ascii")]
+    if isinstance(value, memoryview):
+        return ["memoryview", base64.b64encode(value.tobytes()).decode("ascii")]
+    if isinstance(value, uuid.UUID):
+        return ["uuid", str(value)]
+    if isinstance(value, datetime):
+        return ["datetime", value.isoformat(), value.fold]
+    if isinstance(value, date):
+        return ["date", value.isoformat()]
+    if isinstance(value, time):
+        return ["time", value.isoformat(), value.fold]
+    if isinstance(value, list):
+        return ["list", [_encode_snapshot_value(item) for item in value]]
+    if isinstance(value, tuple):
+        return ["tuple", [_encode_snapshot_value(item) for item in value]]
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("Snapshot JSON/object values must use string keys.")
+        return ["dict", [[key, _encode_snapshot_value(item)] for key, item in value.items()]]
+    raise TypeError(f"Unsupported before-image value type: {type(value).__module__}.{type(value).__qualname__}")
+
+
+def _decode_snapshot_value(encoded: Any) -> Any:
+    if not isinstance(encoded, list) or not encoded or not isinstance(encoded[0], str):
+        raise ValueError("Malformed lossless before-image value.")
+
+    kind = encoded[0]
+    if kind == "null" and len(encoded) == 1:
+        return None
+    if kind == "bool" and len(encoded) == 2 and isinstance(encoded[1], bool):
+        return encoded[1]
+    if kind == "int" and len(encoded) == 2:
+        return int(encoded[1])
+    if kind == "float" and len(encoded) == 2:
+        return float(encoded[1])
+    if kind == "str" and len(encoded) == 2 and isinstance(encoded[1], str):
+        return encoded[1]
+    if kind == "decimal" and len(encoded) == 2:
+        return decimal.Decimal(encoded[1])
+    if kind in ("bytes", "bytearray", "memoryview") and len(encoded) == 2:
+        raw = base64.b64decode(encoded[1], validate=True)
+        if kind == "bytearray":
+            return bytearray(raw)
+        if kind == "memoryview":
+            return memoryview(raw)
+        return raw
+    if kind == "uuid" and len(encoded) == 2:
+        return uuid.UUID(encoded[1])
+    if kind == "datetime" and len(encoded) == 3:
+        return datetime.fromisoformat(encoded[1]).replace(fold=int(encoded[2]))
+    if kind == "date" and len(encoded) == 2:
+        return date.fromisoformat(encoded[1])
+    if kind == "time" and len(encoded) == 3:
+        return time.fromisoformat(encoded[1]).replace(fold=int(encoded[2]))
+    if kind in ("list", "tuple") and len(encoded) == 2 and isinstance(encoded[1], list):
+        values = [_decode_snapshot_value(item) for item in encoded[1]]
+        return values if kind == "list" else tuple(values)
+    if kind == "dict" and len(encoded) == 2 and isinstance(encoded[1], list):
+        decoded: Dict[str, Any] = {}
+        for pair in encoded[1]:
+            if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+                raise ValueError("Malformed lossless before-image object.")
+            decoded[pair[0]] = _decode_snapshot_value(pair[1])
+        return decoded
+    raise ValueError(f"Unknown or malformed lossless before-image value type: {kind}")
+
+
+def _encode_snapshot_rows(rows: Any) -> List[Dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise TypeError("Before-image rows must be a list.")
+    encoded_rows = []
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(column, str) for column in row):
+            raise TypeError("Before-image rows must be dictionaries with string column names.")
+        encoded_rows.append({column: _encode_snapshot_value(value) for column, value in row.items()})
+    return encoded_rows
+
+
+def _decode_snapshot_rows(rows: Any) -> List[Dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise ValueError("Malformed lossless before-image rows.")
+    decoded_rows = []
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(column, str) for column in row):
+            raise ValueError("Malformed lossless before-image row.")
+        decoded_rows.append({column: _decode_snapshot_value(value) for column, value in row.items()})
+    return decoded_rows
+
+
+def _encode_before_image(before_image: Dict[str, Any]) -> Dict[str, Any]:
+    encoded = dict(before_image)
+    if encoded.get("snapshot_encoding") == _SNAPSHOT_ENCODING:
+        raise ValueError("Before-image is already encoded.")
+    encoded["snapshot_encoding"] = _SNAPSHOT_ENCODING
+    encoded["rows"] = _encode_snapshot_rows(before_image.get("rows", []))
+    children = before_image.get("cascaded_children", {})
+    if not isinstance(children, dict):
+        raise TypeError("Before-image cascaded children must be an object.")
+    encoded_children = {}
+    for table, child_data in children.items():
+        if not isinstance(table, str) or not isinstance(child_data, dict):
+            raise TypeError("Before-image cascaded child entries must be named objects.")
+        encoded_child = dict(child_data)
+        encoded_child["rows"] = _encode_snapshot_rows(child_data.get("rows", []))
+        encoded_children[table] = encoded_child
+    encoded["cascaded_children"] = encoded_children
+    json.dumps(encoded, ensure_ascii=False, allow_nan=False)
+    return encoded
+
+
+def _decode_before_image(before_image: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(before_image, dict):
+        raise ValueError("Malformed before-image object.")
+    if before_image.get("snapshot_encoding") != _SNAPSHOT_ENCODING:
+        return before_image
+    decoded = dict(before_image)
+    decoded["rows"] = _decode_snapshot_rows(before_image.get("rows", []))
+    children = before_image.get("cascaded_children", {})
+    if not isinstance(children, dict):
+        raise ValueError("Malformed lossless before-image cascaded children.")
+    decoded_children = {}
+    for table, child_data in children.items():
+        if not isinstance(table, str) or not isinstance(child_data, dict):
+            raise ValueError("Malformed lossless before-image cascaded child.")
+        decoded_child = dict(child_data)
+        decoded_child["rows"] = _decode_snapshot_rows(child_data.get("rows", []))
+        decoded_children[table] = decoded_child
+    decoded["cascaded_children"] = decoded_children
+    return decoded
+
+
+def _validate_snapshot_values(
+    rows: List[Dict[str, Any]], column_types: Dict[str, Optional[int]], engine: str
+) -> None:
+    try:
+        for row in rows:
+            for column, value in row.items():
+                _encode_snapshot_value(value)
+                type_code = column_types.get(column)
+                is_json = (
+                    (engine == "postgres" and type_code in (114, 3802))
+                    or (engine == "mysql" and type_code == 245)
+                )
+                if is_json and value is None:
+                    raise ValueError(
+                        f"Cannot distinguish SQL NULL from JSON null in column '{column}'; "
+                        "lossless undo is unavailable."
+                    )
+                if is_json:
+                    json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, decimal.InvalidOperation) as serialization_error:
+        raise ValueError(f"Before-image value cannot be serialized safely: {serialization_error}") from serialization_error
+
+
+def _snapshot_bind_values(
+    row: Dict[str, Any], column_types: Optional[Dict[str, Any]], engine: str
+) -> List[Any]:
+    types = column_types or {}
+    values = []
+    for column, value in row.items():
+        type_code = types.get(column)
+        if value is None:
+            values.append(None)
+        elif engine == "postgres" and type_code in (114, 3802):
+            if psycopg2 is None:
+                raise RuntimeError("Cannot restore PostgreSQL JSON values without the psycopg2 driver.")
+            from psycopg2.extras import Json
+
+            values.append(Json(value))
+        elif engine == "mysql" and type_code == 245 and isinstance(value, (dict, list, tuple)):
+            values.append(json.dumps(value, ensure_ascii=False, allow_nan=False))
+        elif isinstance(value, memoryview):
+            values.append(value.tobytes())
+        elif isinstance(value, bytearray):
+            values.append(bytes(value))
+        else:
+            values.append(value)
+    return values
 
 try:
     from mcp_win_stdio.core.config import DB_CONNECTIONS_FILE, USER_DIR, ensure_workspace_dirs
@@ -163,7 +367,7 @@ def _log_statement_audit(
             "duration_ms": round(duration_ms, 2),
         }
         if before_image:
-            record["before_image"] = before_image
+            record["before_image"] = _encode_before_image(before_image)
         with open(audit_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
     except Exception:
@@ -177,82 +381,88 @@ def _clean_sql_comments(sql: str) -> str:
     return sql.strip()
 
 
-def _strip_cte_prefix(sql: str) -> Tuple[Optional[str], str]:
-    """
-    If sql begins with a CTE (WITH ...), strips the CTE definitions
-    and returns (cte_prefix, main_statement).
-    Otherwise returns (None, sql).
-    """
+def _sqlglot_read_dialect(engine: Optional[str]) -> Optional[str]:
+    if engine and "postgres" in engine.lower():
+        return "postgres"
+    if engine and "mysql" in engine.lower():
+        return "mysql"
+    return None
+
+
+def _unverified_mutation(sql: str, reason: Optional[str] = None) -> Dict[str, Any]:
     cleaned = _clean_sql_comments(sql)
-    if not re.match(r"^\s*WITH\b", cleaned, re.IGNORECASE):
-        return None, cleaned
-
-    in_single_quote = False
-    in_double_quote = False
-    depth = 0
-    i = 0
-    n = len(cleaned)
-    has_seen_open_paren = False
-
-    while i < n:
-        ch = cleaned[i]
-        if in_single_quote:
-            if ch == "'":
-                if i + 1 < n and cleaned[i + 1] == "'":
-                    i += 1
-                else:
-                    in_single_quote = False
-        elif in_double_quote:
-            if ch == '"':
-                if i + 1 < n and cleaned[i + 1] == '"':
-                    i += 1
-                else:
-                    in_double_quote = False
-        else:
-            if ch == "'":
-                in_single_quote = True
-            elif ch == '"':
-                in_double_quote = True
-            elif ch == "(":
-                depth += 1
-                has_seen_open_paren = True
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and has_seen_open_paren:
-                    rest = cleaned[i + 1:].lstrip()
-                    if rest.startswith(","):
-                        i += 1
-                        continue
-                    match = re.match(r"^(DELETE|UPDATE|INSERT|SELECT|TRUNCATE)\b", rest, re.IGNORECASE)
-                    if match:
-                        cte_part = cleaned[:i + 1].strip()
-                        main_part = rest.strip()
-                        return cte_part, main_part
-        i += 1
-
-    return None, cleaned
+    is_cte = bool(re.match(r"^\s*WITH\b", cleaned, re.IGNORECASE))
+    result: Dict[str, Any] = {
+        "operation": "UNVERIFIED_CTE_MUTATION" if is_cte else "UNVERIFIED_MUTATION",
+        "table": "unknown",
+        "where": None,
+    }
+    if reason:
+        result["parse_error"] = reason
+    return result
 
 
-MODIFYING_KEYWORDS_PATTERN = re.compile(
-    r"\b(DELETE\s+FROM|UPDATE\s+|INSERT\s+INTO|MERGE\s+INTO|TRUNCATE\s+|DROP\s+|ALTER\s+)\b",
-    re.IGNORECASE,
-)
+def _cte_contains_mutation(with_clause: Optional[exp.Expression]) -> bool:
+    if not with_clause:
+        return False
+    mutation_types = (exp.Delete, exp.Insert, exp.Merge, exp.TruncateTable, exp.Update)
+    return any(
+        isinstance(node, mutation_types)
+        for cte in with_clause.expressions
+        if isinstance(cte, exp.CTE)
+        for node in cte.this.walk()
+    )
 
 
-def _contains_modifying_verbs(sql: str) -> bool:
-    """Check if SQL text outside string literals contains data-modifying keywords."""
+def _mutation_target(
+    target_expr: exp.Expression, dialect: Optional[str]
+) -> Optional[Tuple[exp.Table, str, str]]:
+    base = target_expr.this if isinstance(target_expr, exp.Join) else target_expr
+    if not isinstance(base, exp.Table) or not isinstance(base.this, exp.Identifier):
+        return None
+
+    target_table = base.copy()
+    target_table.set("joins", None)
+    alias = target_table.args.get("alias")
+    qualifier = alias.this.copy() if isinstance(alias, exp.TableAlias) else base.this.copy()
+    table_expr = target_table.copy()
+    table_expr.set("alias", None)
+    table_sql = table_expr.sql(dialect=dialect)
+    target_ref = exp.Column(this=exp.Star(), table=qualifier).sql(dialect=dialect)
+    return target_table, table_sql, target_ref
+
+
+def _parse_modifying_statement(sql: str, engine: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    dialect = _sqlglot_read_dialect(engine)
     cleaned = _clean_sql_comments(sql)
-    no_strings = re.sub(r"'(?:''|[^'])*'", "''", cleaned)
-    no_strings = re.sub(r'"(?:""|[^"])*"', '""', no_strings)
-    return bool(MODIFYING_KEYWORDS_PATTERN.search(no_strings))
+    mutation_prefix = re.match(r"^\s*(?:UPDATE|DELETE|TRUNCATE)\b", cleaned, re.IGNORECASE)
+    cte_prefix = re.match(r"^\s*WITH\b", cleaned, re.IGNORECASE)
+    try:
+        expression = sqlglot.parse_one(sql, read=dialect, error_level=sqlglot.ErrorLevel.RAISE)
+        if expression is None:
+            return _unverified_mutation(sql, "The SQL parser did not produce a statement.") if mutation_prefix else None
+        return _classify_modifying_statement(sql, dialect, expression)
+    except SqlglotError as parse_error:
+        cte_mutation = False
+        if cte_prefix:
+            try:
+                cte_mutation = any(
+                    token.token_type.name in {"INSERT", "UPDATE", "DELETE", "MERGE"}
+                    for token in sqlglot.tokenize(sql, read=dialect)
+                )
+            except SqlglotError:
+                cte_mutation = False
+        if mutation_prefix or cte_mutation:
+            return _unverified_mutation(sql, str(parse_error))
+        return None
 
 
-def _parse_modifying_statement(sql: str) -> Optional[Dict[str, Any]]:
-    cleaned = _clean_sql_comments(sql)
-    cte_prefix, target_stmt = _strip_cte_prefix(cleaned)
-
-    # 1. Detect data-modifying CTEs (e.g. WITH d AS (DELETE FROM ... RETURNING ...))
-    if cte_prefix and _contains_modifying_verbs(cte_prefix):
+def _classify_modifying_statement(
+    sql: str, dialect: Optional[str], expression: exp.Expression
+) -> Optional[Dict[str, Any]]:
+    with_clause = expression.args.get("with_")
+    cte_prefix = with_clause.sql(dialect=dialect) if with_clause else None
+    if _cte_contains_mutation(with_clause):
         return {
             "operation": "DATA_MODIFYING_CTE",
             "table": "unknown",
@@ -260,68 +470,83 @@ def _parse_modifying_statement(sql: str) -> Optional[Dict[str, Any]]:
             "cte_prefix": cte_prefix,
         }
 
-    del_match = re.search(
-        r"^\s*DELETE\s+FROM\s+(?:ONLY\s+)?([`\"\w\.]+)(?:\s+(?:AS\s+)?([`\"\w]+))?(?:\s+WHERE\s+([\s\S]+?))?(?:\s+RETURNING\s+[\s\S]+)?\s*;?$",
-        target_stmt,
-        re.IGNORECASE,
-    )
-    if del_match:
-        table = del_match.group(1)
-        alias = del_match.group(2)
-        if alias and alias.upper() in ("WHERE", "RETURNING", "USING"):
-            alias = None
-        where = del_match.group(3)
-        return {
-            "operation": "DELETE",
-            "table": table,
-            "alias": alias,
-            "where": where.strip() if where else None,
-            "cte_prefix": cte_prefix,
-        }
-
-    upd_match = re.search(
-        r"^\s*UPDATE\s+(?:ONLY\s+)?([`\"\w\.]+)(?:\s+(?:AS\s+)?([`\"\w]+))?\s+SET\s+[\s\S]+?(?:\s+WHERE\s+([\s\S]+?))?(?:\s+RETURNING\s+[\s\S]+)?\s*;?$",
-        target_stmt,
-        re.IGNORECASE,
-    )
-    if upd_match:
-        table = upd_match.group(1)
-        alias = upd_match.group(2)
-        if alias and alias.upper() in ("SET", "WHERE", "RETURNING"):
-            alias = None
-        where = upd_match.group(3)
-        return {
-            "operation": "UPDATE",
-            "table": table,
-            "alias": alias,
-            "where": where.strip() if where else None,
-            "cte_prefix": cte_prefix,
-        }
-
-    trunc_match = re.search(
-        r"^\s*TRUNCATE\s+(?:TABLE\s+)?([`\"\w\.,\s]+?)(?:\s+(?:CASCADE|RESTRICT))?\s*;?$",
-        target_stmt,
-        re.IGNORECASE,
-    )
-    if trunc_match:
+    if isinstance(expression, exp.TruncateTable):
+        tables = expression.expressions
         return {
             "operation": "TRUNCATE",
-            "table": trunc_match.group(1).strip(),
+            "table": ", ".join(table.sql(dialect=dialect) for table in tables),
             "alias": None,
             "where": None,
             "cte_prefix": cte_prefix,
         }
 
-    # Conservative fail-closed fallback: if query contains CTE and modifying verbs anywhere
-    if cte_prefix or re.match(r"^\s*WITH\b", cleaned, re.IGNORECASE):
-        if _contains_modifying_verbs(cleaned):
-            return {
-                "operation": "UNVERIFIED_CTE_MUTATION",
-                "table": "unknown",
-                "where": None,
-                "cte_prefix": cte_prefix,
-            }
+    if isinstance(expression, (exp.Delete, exp.Update)):
+        target_expr = expression.this
+        target_info = _mutation_target(target_expr, dialect)
+        if not target_info:
+            return _unverified_mutation(sql, "The mutation target could not be identified.")
 
+        base, table_sql, target_ref = target_info
+        alias_expr = base.args.get("alias")
+        target_alias = alias_expr.this.name if isinstance(alias_expr, exp.TableAlias) else None
+        target_qualifier = target_alias or base.name
+        if isinstance(expression, exp.Delete):
+            delete_targets = expression.args.get("tables") or []
+            if len(delete_targets) > 1:
+                return _unverified_mutation(sql, "Multi-target DELETE statements are not supported.")
+            if delete_targets:
+                target_ref = delete_targets[0].sql(dialect=dialect)
+        elif not expression.expressions:
+            return _unverified_mutation(sql, "The UPDATE statement has no SET assignments.")
+        elif isinstance(target_expr, exp.Join) or target_expr.args.get("joins"):
+            for assignment in expression.expressions:
+                lhs = assignment.this if isinstance(assignment, exp.EQ) else None
+                if not isinstance(lhs, exp.Column) or (
+                    not lhs.table or lhs.table.casefold() != target_qualifier.casefold()
+                ):
+                    return _unverified_mutation(
+                        sql, "Joined UPDATE statements must assign columns only on the first target table."
+                    )
+
+        source_sql = target_expr.sql(dialect=dialect)
+        is_joined = isinstance(target_expr, exp.Join) or bool(target_expr.args.get("joins"))
+        if isinstance(expression, exp.Update):
+            from_clause = expression.args.get("from_")
+            if from_clause:
+                sources_list = []
+                from_target = from_clause.args.get("this")
+                if isinstance(from_target, exp.Expression):
+                    sources_list.append(from_target.sql(dialect=dialect))
+                sources_list.extend(
+                    item.sql(dialect=dialect)
+                    for item in from_clause.expressions
+                    if isinstance(item, exp.Expression)
+                )
+                sources = ", ".join(sources_list)
+                source_sql = f"{source_sql}, {sources}"
+                is_joined = True
+        else:
+            using = expression.args.get("using")
+            if isinstance(using, list) and using:
+                source_sql = f"{source_sql}, {', '.join(item.sql(dialect=dialect) for item in using)}"
+                is_joined = True
+
+        where_expr = expression.args.get("where")
+        return {
+            "operation": "UPDATE" if isinstance(expression, exp.Update) else "DELETE",
+            "table": table_sql,
+            "alias": target_alias,
+            "where": where_expr.this.sql(dialect=dialect) if isinstance(where_expr, exp.Where) else None,
+            "cte_prefix": cte_prefix,
+            "_target_ref": target_ref,
+            "_source_sql": source_sql,
+            "_joined": is_joined,
+            "_dialect": dialect,
+            "_table_expr": base.copy(),
+        }
+
+    if re.match(r"^\s*(?:UPDATE|DELETE|TRUNCATE)\b", _clean_sql_comments(sql), re.IGNORECASE):
+        return _unverified_mutation(sql, "The parsed statement is not a supported mutation form.")
     return None
 
 
@@ -344,7 +569,13 @@ def _check_write_policy(parsed: Optional[Dict[str, Any]], allow_unfiltered: bool
             f"Safety Guardrail: TRUNCATE is blocked on table '{table}' without explicit confirmation. "
             "Pass allow_unfiltered=True if you really intend to truncate."
         )
-    if op in ("DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION") and not allow_unfiltered:
+    if op in ("UNVERIFIED_MUTATION", "UNVERIFIED_CTE_MUTATION"):
+        detail = f" Parser error: {parsed['parse_error']}" if parsed.get("parse_error") else ""
+        return (
+            "Safety Guardrail: Mutation parsing is unsupported or ambiguous; execution is blocked until the SQL "
+            f"can be classified safely.{detail}"
+        )
+    if op == "DATA_MODIFYING_CTE" and not allow_unfiltered:
         return (
             f"Safety Guardrail: Data-modifying or unverified CTE statement ({op}) cannot be safely "
             "verified for WHERE clause boundaries and does not support automatic undo snapshots. "
@@ -444,6 +675,42 @@ def _is_ddl_statement(sql: str) -> bool:
     )
 
 
+def _get_primary_key_columns(cur: Any, parsed: Dict[str, Any], engine: str) -> List[str]:
+    table_expr = parsed["_table_expr"].copy()
+    table_expr.set("alias", None)
+    if engine == "postgres":
+        cur.execute(
+            """
+            SELECT a.attname AS column_name
+            FROM pg_index i
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+            WHERE i.indrelid = %s::regclass
+              AND i.indisprimary
+            ORDER BY a.attnum;
+            """,
+            (table_expr.sql(dialect="postgres"),),
+        )
+    else:
+        schema_expr = table_expr.args.get("db")
+        schema_name = schema_expr.name if isinstance(schema_expr, exp.Identifier) else None
+        cur.execute(
+            """
+            SELECT COLUMN_NAME AS column_name
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = COALESCE(%s, DATABASE())
+              AND TABLE_NAME = %s
+              AND CONSTRAINT_NAME = 'PRIMARY'
+            ORDER BY ORDINAL_POSITION;
+            """,
+            (schema_name, table_expr.name),
+        )
+
+    return [
+        row["column_name"] if isinstance(row, dict) else row[0]
+        for row in cur.fetchall()
+    ]
+
+
 def _capture_before_image(
     cur: Any,
     parsed: Dict[str, Any],
@@ -451,7 +718,11 @@ def _capture_before_image(
     limit: int = 100,
 ) -> Optional[Dict[str, Any]]:
     # Do not re-execute CTEs during capture: even read-only CTEs can contain volatile functions.
-    if parsed.get("cte_prefix") or parsed.get("operation") in ("DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
+    if parsed.get("cte_prefix") or parsed.get("operation") in (
+        "DATA_MODIFYING_CTE",
+        "UNVERIFIED_CTE_MUTATION",
+        "UNVERIFIED_MUTATION",
+    ):
         return {
             "operation": parsed.get("operation"),
             "table": parsed.get("table", "unknown"),
@@ -469,18 +740,65 @@ def _capture_before_image(
     table = parsed["table"]
     alias = parsed.get("alias")
     where = parsed.get("where")
-
-    from_clause = f"{table} AS {alias}" if alias else table
-    if where:
-        select_sql = f"SELECT * FROM {from_clause} WHERE {where} LIMIT {limit}"
-    else:
-        select_sql = f"SELECT * FROM {from_clause} LIMIT {limit}"
+    from_clause = parsed.get("_source_sql") or (f"{table} AS {alias}" if alias else table)
 
     # Isolate snapshot work so a failed SELECT cannot poison the mutation transaction.
     cur.execute("SAVEPOINT mws_before_image")
     try:
+        if parsed.get("_joined"):
+            primary_key_columns = _get_primary_key_columns(cur, parsed, engine)
+            if not primary_key_columns:
+                raise RuntimeError("Joined mutation snapshots require a primary key on the target table.")
+            target_table_expr = parsed["_table_expr"].copy()
+            target_alias = target_table_expr.args.get("alias")
+            target_qualifier = (
+                target_alias.this.copy()
+                if isinstance(target_alias, exp.TableAlias)
+                else target_table_expr.this.copy()
+            )
+            target_ref = parsed["_target_ref"]
+            if not target_ref.endswith(".*"):
+                target_ref = f"{target_ref}.*"
+            key_projection = ", ".join(
+                exp.Column(
+                    this=exp.Identifier(this=column, quoted=True),
+                    table=target_qualifier.copy(),
+                ).sql(dialect=parsed.get("_dialect"))
+                for column in primary_key_columns
+            )
+            keys_alias = "mws_before_image_keys"
+            if target_qualifier.name.casefold() == keys_alias.casefold():
+                keys_alias = f"{keys_alias}_source"
+            keys_alias_sql = exp.Identifier(this=keys_alias).sql(dialect=parsed.get("_dialect"))
+            join_conditions = " AND ".join(
+                f'{exp.Column(this=exp.Identifier(this=column, quoted=True), table=target_qualifier.copy()).sql(dialect=parsed.get("_dialect"))} = '
+                f'{exp.Column(this=exp.Identifier(this=column, quoted=True), table=exp.Identifier(this=keys_alias)).sql(dialect=parsed.get("_dialect"))}'
+                for column in primary_key_columns
+            )
+            target_from = target_table_expr.sql(dialect=parsed.get("_dialect"))
+            select_sql = (
+                f"SELECT {target_ref} FROM {target_from} JOIN "
+                f"(SELECT DISTINCT {key_projection} FROM {from_clause}"
+            )
+        else:
+            select_sql = f"SELECT * FROM {from_clause}"
+        if where:
+            select_sql += f" WHERE {where}"
+        if parsed.get("_joined"):
+            select_sql += f" LIMIT {limit + 1}) AS {keys_alias_sql} ON {join_conditions}"
+        else:
+            select_sql += f" LIMIT {limit + 1}"
+
         cur.execute(select_sql)
-        rows, _, col_names, _ = _fetch_rows_safe(cur, max_rows=limit, max_chars_per_cell=2000)
+        rows, has_more, col_names, column_types = _fetch_rows_for_snapshot(cur, limit)
+        if has_more:
+            raise RuntimeError(
+                f"Before-image snapshot was truncated: more than {limit} target rows matched; "
+                "undo is unavailable."
+            )
+        if parsed.get("_joined") and not set(primary_key_columns).issubset(col_names):
+            raise RuntimeError("Joined mutation snapshot did not include all target primary-key columns.")
+        _validate_snapshot_values(rows, column_types, engine)
         cur.execute("RELEASE SAVEPOINT mws_before_image")
     except Exception as capture_error:
         try:
@@ -497,6 +815,7 @@ def _capture_before_image(
             "where": where,
             "rows": [],
             "columns": [],
+            "column_types": {},
             "cascaded_children": {},
             "capture_error": str(capture_error),
             "undo_supported": False,
@@ -508,6 +827,7 @@ def _capture_before_image(
         "where": where,
         "rows": rows,
         "columns": col_names,
+        "column_types": column_types,
         "cascaded_children": {},
         "capture_error": None,
         "undo_supported": True,
@@ -545,16 +865,23 @@ def _capture_before_image(
                     parent_ids = list({r[pk_name] for r in rows if pk_name in r and r[pk_name] is not None})
                     if parent_ids:
                         cur.execute(
-                            f'SELECT * FROM {child_tbl} WHERE "{fk_name}" = ANY(%s) LIMIT 500;',
+                            f'SELECT * FROM {child_tbl} WHERE "{fk_name}" = ANY(%s) LIMIT 501;',
                             (parent_ids,),
                         )
-                        c_rows, _, c_cols, _ = _fetch_rows_safe(cur, max_rows=500, max_chars_per_cell=2000)
+                        c_rows, c_has_more, c_cols, c_types = _fetch_rows_for_snapshot(cur, 500)
+                        if c_has_more:
+                            raise RuntimeError(
+                                f"Cascaded before-image snapshot for {child_tbl} was truncated at 500 rows; "
+                                "undo is unavailable."
+                            )
+                        _validate_snapshot_values(c_rows, c_types, "postgres")
                         if c_rows:
                             result["cascaded_children"][child_tbl] = {
                                 "foreign_key": fk_name,
                                 "parent_key": pk_name,
                                 "rows": c_rows,
                                 "columns": c_cols,
+                                "column_types": c_types,
                             }
             cur.execute("RELEASE SAVEPOINT mws_cascaded_before_image")
         except Exception as cascade_error:
@@ -563,6 +890,9 @@ def _capture_before_image(
                 cur.execute("RELEASE SAVEPOINT mws_cascaded_before_image")
                 result["cascade_capture_error"] = str(cascade_error)
                 result["undo_supported"] = False
+                result["rows"] = []
+                result["columns"] = []
+                result["cascaded_children"] = {}
             except Exception as rollback_error:
                 raise RuntimeError(
                     f"Cascaded before-image capture failed ({cascade_error}); savepoint recovery also failed "
@@ -1164,6 +1494,24 @@ def _truncate_row(row: Any, max_chars: int = 500, mask_sensitive: bool = False) 
     return res
 
 
+def _preview_before_image(before_image: Dict[str, Any]) -> Dict[str, Any]:
+    preview = {
+        key: value
+        for key, value in before_image.items()
+        if key not in ("column_types", "snapshot_encoding")
+    }
+    preview["rows"] = [_truncate_row(row, 2000) for row in before_image.get("rows", [])]
+    preview_children = {}
+    for table, child_data in before_image.get("cascaded_children", {}).items():
+        preview_child = {
+            key: value for key, value in child_data.items() if key != "column_types"
+        }
+        preview_child["rows"] = [_truncate_row(row, 2000) for row in child_data.get("rows", [])]
+        preview_children[table] = preview_child
+    preview["cascaded_children"] = preview_children
+    return preview
+
+
 def _disambiguate_columns(col_names: List[str]) -> Tuple[List[str], List[str]]:
     """
     Ensure every column name is unique by appending __2, __3, etc. to duplicate names.
@@ -1207,6 +1555,35 @@ def _fetch_rows_safe(
         cleaned_rows.append(_truncate_row(row_dict, max_cell_chars))
 
     return cleaned_rows, has_more, unique_cols, duplicates
+
+
+def _fetch_rows_for_snapshot(
+    cur: Any, limit: int
+) -> Tuple[List[Dict[str, Any]], bool, List[str], Dict[str, Optional[int]]]:
+    """Fetch before-image rows without display truncation or value coercion."""
+    description = cur.description or []
+    col_names = [col[0] for col in description]
+    unique_cols, _ = _disambiguate_columns(col_names)
+    column_types = {
+        column: description[index][1]
+        if len(description[index]) > 1 and isinstance(description[index][1], int)
+        else None
+        for index, column in enumerate(unique_cols)
+    }
+    fetched = cur.fetchmany(limit + 1)
+    has_more = len(fetched) > limit
+    rows = []
+    for row in fetched[:limit]:
+        if isinstance(row, dict):
+            if any(column not in row for column in unique_cols):
+                raise ValueError("Database snapshot row does not match its column description.")
+            row_dict = {column: row[column] for column in unique_cols}
+        else:
+            if len(row) != len(unique_cols):
+                raise ValueError("Database snapshot row does not match its column description.")
+            row_dict = dict(zip(unique_cols, row))
+        rows.append(row_dict)
+    return rows, has_more, unique_cols, column_types
 
 
 # ==========================================
@@ -2799,9 +3176,20 @@ def execute_query(
         return {"error": True, "message": "SQL statement string is empty."}
 
     # 2. Policy guardrail checks across statements (naked writes & truncate protection)
-    if cfg_safe_writes:
-        for stmt_check in statements:
-            p_check = _parse_modifying_statement(stmt_check)
+    for stmt_check in statements:
+        p_check = _parse_modifying_statement(stmt_check, info.get("engine"))
+        if p_check and p_check.get("operation") in ("UNVERIFIED_MUTATION", "UNVERIFIED_CTE_MUTATION"):
+            p_err = _check_write_policy(p_check, allow_unfiltered=effective_allow_unfiltered)
+            return {
+                "error": True,
+                "isError": True,
+                "message": p_err,
+                "connection": conn_name,
+                "statement": stmt_check,
+                "undoSupported": False,
+                "undoNotice": "Mutation parsing is unsupported or ambiguous; no complete before-image can be guaranteed.",
+            }
+        if cfg_safe_writes:
             p_err = _check_write_policy(p_check, allow_unfiltered=effective_allow_unfiltered)
             if p_err:
                 return {
@@ -2875,12 +3263,39 @@ def execute_query(
             "message": "DROP DATABASE cannot run inside a multi-statement transaction batch; execute it as a single statement.",
         }
 
+    batch_mutations_without_undo = (
+        [
+            stmt
+            for stmt in statements
+            if (parsed := _parse_modifying_statement(stmt, info.get("engine")))
+            and parsed.get("operation")
+            in ("UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION")
+        ]
+        if len(statements) > 1
+        else []
+    )
+    if batch_mutations_without_undo and not effective_dry_run and not effective_accept_no_undo:
+        return {
+            "error": True,
+            "isError": True,
+            "connection": conn_name,
+            "undoSupported": False,
+            "undoNotice": (
+                "Multi-statement batches do not capture per-statement before-images and cannot be reversed "
+                "through undo_query."
+            ),
+            "message": (
+                "Mutation batch blocked before execution because undo protection is unavailable. "
+                "Review the reason and pass accept_no_undo=True to explicitly accept an irreversible batch."
+            ),
+        }
+
     # =========================================================================
     # SINGLE STATEMENT EXECUTION
     # =========================================================================
     if len(statements) == 1:
         single_sql = statements[0]
-        parsed_single = _parse_modifying_statement(single_sql)
+        parsed_single = _parse_modifying_statement(single_sql, info.get("engine"))
         if info["engine"] == "postgres":
             try:
                 conn = _get_pg_client(info)
@@ -2901,7 +3316,7 @@ def execute_query(
 
                     before_img = None
                     if parsed_single and parsed_single.get("operation") in (
-                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION"
                     ):
                         before_img = _capture_before_image(cur, parsed_single, "postgres")
                         undo_supported = bool(before_img and before_img.get("undo_supported", True))
@@ -2952,7 +3367,7 @@ def execute_query(
                             "statusMessage": status,
                         }
                         if parsed_single and parsed_single.get("operation") in (
-                            "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                            "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION"
                         ):
                             res_obj["undoSupported"] = bool(before_img and before_img.get("undo_supported", True))
                             if not res_obj["undoSupported"]:
@@ -2964,7 +3379,7 @@ def execute_query(
                         if parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE"):
                             res_obj["matchedRows"] = rowcount
                         if before_img:
-                            res_obj["beforeImage"] = before_img
+                            res_obj["beforeImage"] = _preview_before_image(before_img)
                         if returned_rows is not None:
                             res_obj["returned_rows"] = returned_rows
                         if cols_ret:
@@ -2995,7 +3410,9 @@ def execute_query(
                                 "This operation is not recoverable through undo_query; recovery requires a suitable "
                                 "backup or other recovery mechanism."
                             )
-                        elif parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
+                        elif parsed_single and parsed_single.get("operation") in (
+                            "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION"
+                        ):
                             if before_img and before_img.get("undo_supported", True) and (before_img.get("rows") or before_img.get("cascaded_children")):
                                 res_obj["undoSupported"] = True
                                 res_obj["beforeImageSummary"] = {
@@ -3006,11 +3423,12 @@ def execute_query(
                                 }
                             else:
                                 res_obj["undoSupported"] = False
-                                if parsed_single.get("cte_prefix") or parsed_single.get("operation") in ("DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
-                                    res_obj["undoNotice"] = (
-                                        "Before-image snapshot is not available for this CTE mutation. "
-                                        "Operation is not reversible via undo_query."
-                                    )
+                                res_obj["undoNotice"] = (
+                                    (before_img or {}).get("capture_error")
+                                    or (before_img or {}).get("cascade_capture_error")
+                                    or "Before-image snapshot is not available for this mutation. "
+                                    "Operation is not reversible via undo_query."
+                                )
                         if returned_rows is not None:
                             res_obj["returned_rows"] = returned_rows
                         if cols_ret:
@@ -3057,7 +3475,7 @@ def execute_query(
                     cur.execute("START TRANSACTION;")
                     before_img = None
                     if parsed_single and parsed_single.get("operation") in (
-                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"
+                        "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION"
                     ):
                         before_img = _capture_before_image(cur, parsed_single, "mysql")
                         undo_supported = bool(before_img and before_img.get("undo_supported", True))
@@ -3108,7 +3526,7 @@ def execute_query(
                             elif matched_rows == 0:
                                 res_obj["note"] = "0 rows matched WHERE clause."
                         if before_img:
-                            res_obj["beforeImage"] = before_img
+                            res_obj["beforeImage"] = _preview_before_image(before_img)
                         return res_obj
                     else:
                         cur.execute("COMMIT;")
@@ -3141,8 +3559,10 @@ def execute_query(
                                 "This operation is not recoverable through undo_query; recovery requires a suitable "
                                 "backup or other recovery mechanism."
                             )
-                        elif parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
-                            if before_img and before_img.get("rows"):
+                        elif parsed_single and parsed_single.get("operation") in (
+                            "UPDATE", "DELETE", "DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION", "UNVERIFIED_MUTATION"
+                        ):
+                            if before_img and before_img.get("undo_supported", True) and before_img.get("rows"):
                                 res_obj["undoSupported"] = True
                                 res_obj["beforeImageSummary"] = {
                                     "operation": before_img.get("operation"),
@@ -3151,11 +3571,12 @@ def execute_query(
                                 }
                             else:
                                 res_obj["undoSupported"] = False
-                                if parsed_single.get("cte_prefix") or parsed_single.get("operation") in ("DATA_MODIFYING_CTE", "UNVERIFIED_CTE_MUTATION"):
-                                    res_obj["undoNotice"] = (
-                                        "Before-image snapshot is not available for this CTE mutation. "
-                                        "Operation is not reversible via undo_query."
-                                    )
+                                res_obj["undoNotice"] = (
+                                    (before_img or {}).get("capture_error")
+                                    or (before_img or {}).get("cascade_capture_error")
+                                    or "Before-image snapshot is not available for this mutation. "
+                                    "Operation is not reversible via undo_query."
+                                )
                         return res_obj
             except Exception as e:
                 try:
@@ -3221,7 +3642,7 @@ def execute_query(
                 )
                 if effective_dry_run:
                     conn.rollback()
-                    return {
+                    batch_dry_run_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": True,
                         "status": "BATCH SUCCESS (ROLLED BACK)",
@@ -3229,6 +3650,13 @@ def execute_query(
                         "total_rows_affected": total_rows_affected,
                         "executed_statements": executed_statements,
                     }
+                    if batch_mutations_without_undo:
+                        batch_dry_run_res["undoSupported"] = False
+                        batch_dry_run_res["undoNotice"] = (
+                            "Multi-statement batches do not capture per-statement before-images and cannot be "
+                            "reversed through undo_query."
+                        )
+                    return batch_dry_run_res
                 else:
                     conn.commit()
                     batch_res: Dict[str, Any] = {
@@ -3250,6 +3678,12 @@ def execute_query(
                             "Before-image snapshot is not captured for DDL or TRUNCATE statements. "
                             "This operation is not recoverable through undo_query; recovery requires a suitable "
                             "backup or other recovery mechanism."
+                        )
+                    elif batch_mutations_without_undo:
+                        batch_res["undoSupported"] = False
+                        batch_res["undoNotice"] = (
+                            "Multi-statement batches do not capture per-statement before-images and cannot be "
+                            "reversed through undo_query."
                         )
                     return batch_res
         finally:
@@ -3315,7 +3749,7 @@ def execute_query(
                 )
                 if effective_dry_run:
                     cur.execute("ROLLBACK;")
-                    return {
+                    batch_mysql_dry_run_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": True,
                         "status": "BATCH SUCCESS (ROLLED BACK)",
@@ -3323,6 +3757,13 @@ def execute_query(
                         "total_rows_affected": total_rows_affected,
                         "executed_statements": executed_statements,
                     }
+                    if batch_mutations_without_undo:
+                        batch_mysql_dry_run_res["undoSupported"] = False
+                        batch_mysql_dry_run_res["undoNotice"] = (
+                            "Multi-statement batches do not capture per-statement before-images and cannot be "
+                            "reversed through undo_query."
+                        )
+                    return batch_mysql_dry_run_res
                 else:
                     cur.execute("COMMIT;")
                     batch_mysql_res: Dict[str, Any] = {
@@ -3346,6 +3787,12 @@ def execute_query(
                             "Before-image snapshot is not captured for DDL or TRUNCATE statements. "
                             "This operation is not recoverable through undo_query; recovery requires a suitable "
                             "backup or other recovery mechanism."
+                        )
+                    elif batch_mutations_without_undo:
+                        batch_mysql_res["undoSupported"] = False
+                        batch_mysql_res["undoNotice"] = (
+                            "Multi-statement batches do not capture per-statement before-images and cannot be "
+                            "reversed through undo_query."
                         )
                     return batch_mysql_res
         finally:
@@ -3484,15 +3931,17 @@ def _execute_undo_delete(
 ) -> Dict[str, Any]:
     engine = info["engine"]
     audit_id = record.get("audit_id", "unknown")
+    before_image = record.get("before_image", {})
     if engine == "postgres":
         conn = _get_pg_client(info)
         try:
             restored_main_count = 0
             restored_child_counts: Dict[str, int] = {}
+            before_image = record.get("before_image", {})
             with conn.cursor() as cur:
                 for r in rows:
                     cols = list(r.keys())
-                    vals = [r[c] for c in cols]
+                    vals = _snapshot_bind_values(r, before_image.get("column_types"), engine)
                     col_names = ", ".join(f'"{c}"' for c in cols)
                     placeholders = ", ".join(["%s"] * len(cols))
                     insert_sql = f'INSERT INTO {table} ({col_names}) VALUES ({placeholders}) ON CONFLICT DO NOTHING;'
@@ -3504,7 +3953,7 @@ def _execute_undo_delete(
                     c_count = 0
                     for cr in c_rows:
                         cols = list(cr.keys())
-                        vals = [cr[c] for c in cols]
+                        vals = _snapshot_bind_values(cr, child_data.get("column_types"), engine)
                         col_names = ", ".join(f'"{c}"' for c in cols)
                         placeholders = ", ".join(["%s"] * len(cols))
                         insert_sql = f'INSERT INTO {child_tbl} ({col_names}) VALUES ({placeholders}) ON CONFLICT DO NOTHING;'
@@ -3556,11 +4005,12 @@ def _execute_undo_delete(
         conn = _get_mysql_client(info)
         try:
             restored_main_count = 0
+            before_image = record.get("before_image", {})
             with conn.cursor() as cur:
                 cur.execute("START TRANSACTION;")
                 for r in rows:
                     cols = list(r.keys())
-                    vals = [r[c] for c in cols]
+                    vals = _snapshot_bind_values(r, before_image.get("column_types"), engine)
                     col_names = ", ".join(f'`{c}`' for c in cols)
                     placeholders = ", ".join(["%s"] * len(cols))
                     insert_sql = f'INSERT IGNORE INTO {table} ({col_names}) VALUES ({placeholders});'
@@ -3616,6 +4066,7 @@ def _execute_undo_update(
 ) -> Dict[str, Any]:
     engine = info["engine"]
     audit_id = record.get("audit_id", "unknown")
+    before_image = record.get("before_image", {})
     if engine == "postgres":
         conn = _get_pg_client(info)
         try:
@@ -3640,11 +4091,14 @@ def _execute_undo_update(
 
                 restored_count = 0
                 for r in rows:
+                    bind_values = dict(
+                        zip(r.keys(), _snapshot_bind_values(r, before_image.get("column_types"), engine))
+                    )
                     if pk_cols and all(pk in r for pk in pk_cols):
                         set_cols = [c for c in r.keys() if c not in pk_cols]
                         set_clause = ", ".join(f'"{c}" = %s' for c in set_cols)
                         where_clause = " AND ".join(f'"{c}" = %s' for c in pk_cols)
-                        vals = [r[c] for c in set_cols] + [r[c] for c in pk_cols]
+                        vals = [bind_values[c] for c in set_cols] + [bind_values[c] for c in pk_cols]
                         cur.execute(f'UPDATE {table} SET {set_clause} WHERE {where_clause};', tuple(vals))
                         restored_count += 1
                     else:
@@ -3653,8 +4107,11 @@ def _execute_undo_update(
                         where_clause = " AND ".join(f'("{c}" = %s OR ("{c}" IS NULL AND %s IS NULL))' for c in all_cols)
                         where_vals = []
                         for c in all_cols:
-                            where_vals.extend([r[c], r[c]])
-                        cur.execute(f'UPDATE {table} SET {set_clause} WHERE {where_clause};', tuple([r[c] for c in all_cols] + where_vals))
+                            where_vals.extend([bind_values[c], bind_values[c]])
+                        cur.execute(
+                            f'UPDATE {table} SET {set_clause} WHERE {where_clause};',
+                            tuple([bind_values[c] for c in all_cols] + where_vals),
+                        )
                         restored_count += 1
 
                 if dry_run:
@@ -3708,11 +4165,14 @@ def _execute_undo_update(
 
                 restored_count = 0
                 for r in rows:
+                    bind_values = dict(
+                        zip(r.keys(), _snapshot_bind_values(r, before_image.get("column_types"), engine))
+                    )
                     if pk_cols and all(pk in r for pk in pk_cols):
                         set_cols = [c for c in r.keys() if c not in pk_cols]
                         set_clause = ", ".join(f'`{c}` = %s' for c in set_cols)
                         where_clause = " AND ".join(f'`{c}` = %s' for c in pk_cols)
-                        vals = [r[c] for c in set_cols] + [r[c] for c in pk_cols]
+                        vals = [bind_values[c] for c in set_cols] + [bind_values[c] for c in pk_cols]
                         cur.execute(f'UPDATE {table} SET {set_clause} WHERE {where_clause};', tuple(vals))
                         restored_count += 1
 
@@ -3817,6 +4277,8 @@ def undo_query(
                     rec.get("connection") == conn_name
                     and not rec.get("dry_run")
                     and rec.get("before_image")
+                    and rec["before_image"].get("undo_supported", True) is not False
+                    and rec["before_image"].get("snapshot_encoding") == _SNAPSHOT_ENCODING
                     and rec.get("status") in ("SUCCESS", "OK")
                     and not rec.get("undone")
                 ):
@@ -3833,11 +4295,46 @@ def undo_query(
             "message": f"No undoable mutation record with before-image snapshot found for connection '{conn_name}'.",
         }
 
-    before_image = matched_record.get("before_image")
+    raw_before_image = matched_record.get("before_image")
+    if not isinstance(raw_before_image, dict):
+        return {
+            "error": True,
+            "undoSupported": False,
+            "message": f"Audit record '{matched_record.get('audit_id')}' has no valid before-image object.",
+        }
+    try:
+        before_image = _decode_before_image(raw_before_image)
+    except (TypeError, ValueError, decimal.InvalidOperation) as decode_error:
+        return {
+            "error": True,
+            "undoSupported": False,
+            "message": f"Audit record '{matched_record.get('audit_id')}' has an invalid before-image encoding: {decode_error}",
+        }
     if not before_image:
         return {
             "error": True,
             "message": f"Audit record '{matched_record.get('audit_id')}' does not have a before-image snapshot to restore.",
+        }
+    matched_record["before_image"] = before_image
+    if before_image.get("undo_supported", True) is False:
+        reason = (
+            before_image.get("capture_error")
+            or before_image.get("cascade_capture_error")
+            or "The recorded before-image is incomplete or unavailable."
+        )
+        return {
+            "error": True,
+            "undoSupported": False,
+            "message": f"Audit record '{matched_record.get('audit_id')}' cannot be undone: {reason}",
+        }
+    if before_image.get("snapshot_encoding") != _SNAPSHOT_ENCODING:
+        return {
+            "error": True,
+            "undoSupported": False,
+            "message": (
+                f"Audit record '{matched_record.get('audit_id')}' predates lossless snapshot encoding; "
+                "its values cannot be guaranteed to match the original database values."
+            ),
         }
 
     op = before_image.get("operation")
@@ -3904,7 +4401,11 @@ def get_audit_log(
             if target_conn and rec.get("connection", "").lower() != target_conn.lower():
                 continue
 
-            if not eff_include and "before_image" in rec:
+            if eff_include and "before_image" in rec:
+                rec["before_image"] = _preview_before_image(
+                    _decode_before_image(rec["before_image"])
+                )
+            elif not eff_include and "before_image" in rec:
                 bi = rec["before_image"]
                 rec["before_image_summary"] = {
                     "operation": bi.get("operation"),

@@ -94,6 +94,172 @@ class TestCteMutationSafeguards:
         assert "ROLLBACK TO SAVEPOINT mws_before_image" in executed
         assert "RELEASE SAVEPOINT mws_before_image" in executed
 
+    def test_capture_savepoint_recovery_failure_raises(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement("UPDATE items SET active = false WHERE id = 1")
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(sql, *args):
+            if sql.startswith("SELECT * FROM"):
+                raise RuntimeError("snapshot failed")
+            if sql == "ROLLBACK TO SAVEPOINT mws_before_image":
+                raise RuntimeError("savepoint rollback failed")
+
+        mock_cur.execute.side_effect = execute_side_effect
+        with pytest.raises(RuntimeError, match="snapshot failed.*savepoint recovery also failed.*savepoint rollback failed"):
+            _capture_before_image(mock_cur, parsed, "postgres")
+
+    def test_cascaded_capture_failure_recovers_and_disables_undo(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement("DELETE FROM parent WHERE id = 1")
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(sql, *args):
+            if sql.startswith("SELECT * FROM"):
+                mock_cur.description = [("id",)]
+            elif "FROM pg_constraint" in sql:
+                raise RuntimeError("foreign-key catalog unavailable")
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [(1,)]
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["rows"] == []
+        assert result["undo_supported"] is False
+        assert "foreign-key catalog unavailable" in result["cascade_capture_error"]
+        executed = [call.args[0] for call in mock_cur.execute.call_args_list]
+        assert "SAVEPOINT mws_cascaded_before_image" in executed
+        assert "ROLLBACK TO SAVEPOINT mws_cascaded_before_image" in executed
+        assert "RELEASE SAVEPOINT mws_cascaded_before_image" in executed
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_execute_query_requires_no_undo_acceptance_for_mutating_batch(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory) as mock_get_client,
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+            )
+
+        assert result["error"] is True
+        assert result["undoSupported"] is False
+        assert "accept_no_undo=True" in result["message"]
+        mock_get_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_unparseable_mutation_cannot_bypass_batch_no_undo_gate(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory) as mock_get_client,
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+            )
+
+        assert result["error"] is True
+        assert result["undoSupported"] is False
+        assert "Mutation parsing is unsupported or ambiguous" in result["message"]
+        mock_get_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_execute_query_reports_no_undo_for_accepted_mutating_batch(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 1
+        mock_cur.statusmessage = "UPDATE 1"
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+                accept_no_undo=True,
+            )
+
+        assert result["status"] == "BATCH SUCCESS"
+        assert result["undoSupported"] is False
+        assert "do not capture per-statement before-images" in result["undoNotice"]
+        if engine == "postgres":
+            mock_conn.commit.assert_called_once()
+        else:
+            assert "COMMIT;" in [call.args[0] for call in mock_cur.execute.call_args_list]
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_mutating_batch_dry_run_rolls_back_without_commit(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 1
+        mock_cur.statusmessage = "UPDATE 1"
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+                dry_run=True,
+            )
+
+        assert result["dryRun"] is True
+        assert result["status"] == "BATCH SUCCESS (ROLLED BACK)"
+        assert result["undoSupported"] is False
+        assert "do not capture per-statement before-images" in result["undoNotice"]
+        if engine == "postgres":
+            mock_conn.rollback.assert_called_once()
+            mock_conn.commit.assert_not_called()
+        else:
+            statements_run = [call.args[0] for call in mock_cur.execute.call_args_list]
+            assert "ROLLBACK;" in statements_run
+            assert "COMMIT;" not in statements_run
+
     def test_execute_query_blocks_when_before_image_capture_fails(self, tmp_path):
         from mcp_win_stdio.db import server as db_server
 
@@ -121,6 +287,92 @@ class TestCteMutationSafeguards:
         assert result["error"] is True
         assert "snapshot failed" in result["undoNotice"]
         assert "UPDATE items SET active" not in [call.args[0] for call in mock_cur.execute.call_args_list]
+
+    @pytest.mark.parametrize(("accept_no_undo", "blocked"), [(False, True), (True, False)])
+    def test_truncated_snapshot_requires_acceptance_and_reports_no_undo(
+        self, tmp_path, accept_no_undo, blocked
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 125
+        mock_cur.statusmessage = "UPDATE 125"
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        truncated_snapshot = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [],
+            "columns": [],
+            "cascaded_children": {},
+            "capture_error": "Before-image snapshot was truncated: more than 100 target rows matched; undo is unavailable.",
+            "undo_supported": False,
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=truncated_snapshot),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE active = true",
+                connection="test_pg",
+                accept_no_undo=accept_no_undo,
+            )
+
+        update_calls = [
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if call.args and call.args[0].startswith("UPDATE items")
+        ]
+        assert bool(result.get("error")) is blocked
+        if blocked:
+            assert result["undoSupported"] is False
+            assert "truncated" in result["undoNotice"]
+            assert update_calls == []
+        else:
+            assert result["undoSupported"] is False
+            assert "truncated" in result["undoNotice"]
+            assert update_calls == ["UPDATE items SET active = false WHERE active = true"]
+            mock_conn.commit.assert_called_once()
+
+    def test_undo_query_rejects_audit_record_with_incomplete_snapshot(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        audit_path = tmp_path / "db_audit.jsonl"
+        audit_path.write_text(
+            json.dumps(
+                {
+                    "audit_id": "aud_truncated",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "before_image": {
+                        "operation": "UPDATE",
+                        "table": "items",
+                        "rows": [],
+                        "cascaded_children": {},
+                        "undo_supported": False,
+                        "capture_error": "Snapshot truncated at 100 rows.",
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write"}
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_execute_undo_update") as mock_undo,
+        ):
+            result = db_server.undo_query(audit_id="aud_truncated", connection="test_pg")
+
+        assert result["error"] is True
+        assert result["undoSupported"] is False
+        assert "Snapshot truncated" in result["message"]
+        mock_undo.assert_not_called()
 
     def test_execute_query_reports_undo_unsupported_for_cte_mutation(self, tmp_path):
         from mcp_win_stdio.db import server as db_server
@@ -163,6 +415,676 @@ class TestCteMutationSafeguards:
         assert res.get("status") == "DELETE 2"
         assert res.get("undoSupported") is False
         assert "CTE" in res.get("undoNotice", "")
+
+
+class TestLosslessBeforeImageSnapshots:
+    def test_capture_preserves_long_text_json_null_and_binary_values(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        long_text = "x" * 2501
+        large_json = {"payload": "j" * 3000, "nested": [1, None, {"enabled": True}]}
+        binary_value = memoryview(b"\x00\x01\xff")
+        parsed = _parse_modifying_statement(
+            "UPDATE items SET body = 'changed' WHERE id = 1", "postgres"
+        )
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(statement, *args):
+            if statement.startswith("SELECT * FROM"):
+                mock_cur.description = [
+                    ("body", 25),
+                    ("document", 3802),
+                    ("nullable", 25),
+                    ("payload", 17),
+                ]
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [
+            (long_text, large_json, None, binary_value),
+        ]
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is True
+        assert result["rows"] == [
+            {
+                "body": long_text,
+                "document": large_json,
+                "nullable": None,
+                "payload": binary_value,
+            }
+        ]
+        assert result["column_types"] == {
+            "body": 25,
+            "document": 3802,
+            "nullable": 25,
+            "payload": 17,
+        }
+
+    def test_ambiguous_json_null_fails_closed_instead_of_becoming_sql_null(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(
+            "UPDATE items SET document = '{}' WHERE id = 1", "postgres"
+        )
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(statement, *args):
+            if statement.startswith("SELECT * FROM"):
+                mock_cur.description = [("document", 3802)]
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [(None,)]
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is False
+        assert result["rows"] == []
+        assert "Cannot distinguish SQL NULL from JSON null" in result["capture_error"]
+
+    def test_audit_round_trip_and_undo_query_preserve_snapshot_values(self, tmp_path):
+        from datetime import datetime, timezone
+        from decimal import Decimal
+
+        from mcp_win_stdio.db import server as db_server
+
+        long_text = "t" * 2501
+        large_json = {"content": "v" * 3000, "items": [None, 42, {"ok": True}]}
+        binary_value = memoryview(b"\x00\x80\xff")
+        timestamp = datetime(2026, 12, 8, 12, 30, 45, 123456, tzinfo=timezone.utc)
+        snapshot = {
+            "operation": "DELETE",
+            "table": "items",
+            "rows": [
+                {
+                    "id": 7,
+                    "body": long_text,
+                    "document": large_json,
+                    "nullable": None,
+                    "payload": binary_value,
+                    "amount": Decimal("12.3400"),
+                    "updated_at": timestamp,
+                }
+            ],
+            "columns": ["id", "body", "document", "nullable", "payload", "amount", "updated_at"],
+            "column_types": {
+                "id": 23,
+                "body": 25,
+                "document": 3802,
+                "nullable": 25,
+                "payload": 17,
+                "amount": 1700,
+                "updated_at": 1184,
+            },
+            "cascaded_children": {
+                "item_notes": {
+                    "foreign_key": "item_id",
+                    "parent_key": "id",
+                    "rows": [
+                        {
+                            "id": 9,
+                            "note": long_text,
+                            "document": large_json,
+                            "payload": binary_value,
+                            "nullable": None,
+                        }
+                    ],
+                    "column_types": {
+                        "id": 23,
+                        "note": 25,
+                        "document": 3802,
+                        "payload": 17,
+                        "nullable": 25,
+                    },
+                }
+            },
+            "undo_supported": True,
+        }
+        db_connections_file = tmp_path / "db_connections.json"
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", db_connections_file),
+            patch.object(db_server, "ensure_workspace_dirs"),
+        ):
+            audit_id = db_server._log_statement_audit(
+                "test_pg", "DELETE FROM items WHERE id = 7", 1, False, "SUCCESS",
+                before_image=snapshot,
+            )
+            audit_record = json.loads((tmp_path / "db_audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
+            encoded = audit_record["before_image"]
+            assert encoded["snapshot_encoding"] == db_server._SNAPSHOT_ENCODING
+            assert encoded["rows"][0]["body"] == ["str", long_text]
+
+            decoded = db_server._decode_before_image(encoded)
+            assert decoded["rows"] == snapshot["rows"]
+            assert (
+                decoded["cascaded_children"]["item_notes"]["rows"]
+                == snapshot["cascaded_children"]["item_notes"]["rows"]
+            )
+            assert type(decoded["rows"][0]["payload"]) is memoryview
+            assert type(decoded["rows"][0]["amount"]) is Decimal
+            assert type(decoded["rows"][0]["updated_at"]) is datetime
+
+            audit_view = db_server.get_audit_log(limit=1, include_snapshots=True)
+            displayed_before_image = audit_view["audit_records"][0]["before_image"]
+            assert displayed_before_image["rows"][0]["body"] == (
+                f"{long_text[:2000]}... [truncated 501 chars]"
+            )
+            assert displayed_before_image["rows"][0]["payload"] == "<binary data: 3 bytes>"
+            assert "column_types" not in displayed_before_image
+
+            mock_undo = MagicMock(return_value={"success": True})
+            with (
+                patch.object(
+                    db_server, "_get_connection",
+                    return_value={"name": "test_pg", "engine": "postgres", "mode": "read_write"},
+                ),
+                patch.object(db_server, "_execute_undo_delete", mock_undo),
+            ):
+                result = db_server.undo_query(audit_id=audit_id, connection="test_pg")
+
+        assert result["success"] is True
+        mock_undo.assert_called_once()
+        assert mock_undo.call_args.args[3] == snapshot["rows"]
+        assert mock_undo.call_args.args[4] == snapshot["cascaded_children"]
+        assert mock_undo.call_args.args[1]["before_image"]["column_types"]["updated_at"] == 1184
+
+    def test_json_and_binary_values_are_adapted_only_when_binding_for_restore(self):
+        from mcp_win_stdio.db.server import _execute_undo_update, _snapshot_bind_values
+        from psycopg2.extras import Json
+
+        value = {"large": "z" * 2100}
+        binary_value = memoryview(b"\x00\xfe")
+
+        bound_values = _snapshot_bind_values(
+            {"document": value, "payload": binary_value},
+            {"document": 3802, "payload": 17},
+            "postgres",
+        )
+
+        assert isinstance(bound_values[0], Json)
+        assert bound_values[0].adapted == value
+        assert bound_values[1] == b"\x00\xfe"
+
+        mysql_values = _snapshot_bind_values(
+            {"document": value, "payload": binary_value},
+            {"document": 245, "payload": 252},
+            "mysql",
+        )
+        assert mysql_values == [json.dumps(value, ensure_ascii=False), b"\x00\xfe"]
+
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = [{"column_name": "id"}]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        rows = [{"id": 7, "document": value, "payload": binary_value}]
+        record = {
+            "audit_id": "aud_json",
+            "before_image": {"column_types": {"id": 23, "document": 3802, "payload": 17}},
+        }
+        with patch("mcp_win_stdio.db.server._get_pg_client", return_value=mock_conn):
+            undo_result = _execute_undo_update(
+                {"name": "test_pg", "engine": "postgres"}, record, "items", rows, dry_run=True
+            )
+
+        update_call = next(
+            call for call in mock_cur.execute.call_args_list if call.args[0].startswith("UPDATE items")
+        )
+        assert isinstance(update_call.args[1][0], Json)
+        assert update_call.args[1][0].adapted == value
+        assert update_call.args[1][1] == b"\x00\xfe"
+        assert undo_result["dryRun"] is True
+        mock_conn.rollback.assert_called_once()
+
+    @pytest.mark.parametrize(("accept_no_undo", "blocked"), [(False, True), (True, False)])
+    def test_unserializable_snapshot_fails_closed_before_mutation(
+        self, tmp_path, accept_no_undo, blocked
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 1
+        mock_cur.statusmessage = "UPDATE 1"
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+        def execute_side_effect(statement, *args):
+            if statement.startswith("SELECT * FROM"):
+                mock_cur.description = [("id", 23), ("opaque", 25)]
+            elif statement.startswith("UPDATE items"):
+                mock_cur.description = None
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [(1, object())]
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "ensure_workspace_dirs"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET opaque = 'new' WHERE id = 1",
+                connection="test_pg",
+                accept_no_undo=accept_no_undo,
+            )
+
+        update_calls = [
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if call.args and call.args[0].startswith("UPDATE items")
+        ]
+        assert bool(result.get("error")) is blocked
+        if blocked:
+            assert result["undoSupported"] is False
+            assert "cannot be serialized safely" in result["undoNotice"]
+            assert update_calls == []
+        else:
+            assert result["undoSupported"] is False
+            assert "cannot be serialized safely" in result["undoNotice"]
+            assert update_calls == ["UPDATE items SET opaque = 'new' WHERE id = 1"]
+            mock_conn.commit.assert_called_once()
+
+    def test_legacy_audit_snapshot_is_not_assumed_lossless(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        audit_path = tmp_path / "db_audit.jsonl"
+        audit_path.write_text(
+            json.dumps(
+                {
+                    "audit_id": "aud_legacy",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "before_image": {
+                        "operation": "UPDATE",
+                        "table": "items",
+                        "rows": [{"id": 1, "body": "possibly truncated"}],
+                        "cascaded_children": {},
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(
+                db_server, "_get_connection",
+                return_value={"name": "test_pg", "engine": "postgres", "mode": "read_write"},
+            ),
+            patch.object(db_server, "_execute_undo_update") as mock_undo,
+        ):
+            result = db_server.undo_query(audit_id="aud_legacy", connection="test_pg")
+
+        assert result["undoSupported"] is False
+        assert "predates lossless snapshot encoding" in result["message"]
+        mock_undo.assert_not_called()
+
+
+class TestStructuralMutationParsing:
+    @pytest.mark.parametrize(
+        ("engine", "sql"),
+        [
+            (
+                "postgres",
+                "UPDATE items SET note = (SELECT note FROM changes WHERE changes.id = items.id)",
+            ),
+            (
+                "postgres",
+                "UPDATE items AS i SET note = (SELECT note FROM changes WHERE changes.id = i.id) "
+                "FROM prices AS p",
+            ),
+            ("postgres", "DELETE FROM items USING stale"),
+        ],
+    )
+    def test_only_top_level_where_satisfies_write_guardrail(self, engine, sql):
+        from mcp_win_stdio.db.server import _check_write_policy, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(sql, engine)
+
+        assert parsed is not None
+        assert parsed["where"] is None
+        assert _check_write_policy(parsed, allow_unfiltered=False) is not None
+
+    @pytest.mark.parametrize(
+        ("engine", "sql", "expected_from", "expected_where"),
+        [
+            (
+                "postgres",
+                "UPDATE items AS i SET note = (SELECT note FROM changes WHERE changes.id = i.id) "
+                "FROM prices AS p WHERE i.id = p.item_id",
+                "items AS i, prices AS p",
+                "i.id = p.item_id",
+            ),
+            (
+                "postgres",
+                "DELETE FROM items AS i USING stale AS s WHERE i.id = s.id",
+                "items AS i, stale AS s",
+                "i.id = s.id",
+            ),
+            (
+                "mysql",
+                "UPDATE items AS i JOIN prices AS p ON i.id = p.item_id "
+                "SET i.price = p.price WHERE p.active = 1",
+                "items AS i JOIN prices AS p ON i.id = p.item_id",
+                "p.active = 1",
+            ),
+            (
+                "mysql",
+                "DELETE i FROM items AS i JOIN stale AS s ON i.id = s.item_id WHERE s.old = 1",
+                "items AS i JOIN stale AS s ON i.id = s.item_id",
+                "s.old = 1",
+            ),
+        ],
+    )
+    def test_joined_mutation_snapshots_include_outer_filter_and_deduplicate(
+        self, engine, sql, expected_from, expected_where
+    ):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(sql, engine)
+        assert parsed is not None
+        assert parsed["where"] == expected_where
+        mock_cur = MagicMock()
+
+        def execute_side_effect(statement, *args):
+            if "FROM pg_constraint" in statement:
+                mock_cur.fetchall.return_value = []
+            elif "FROM pg_index" in statement or "KEY_COLUMN_USAGE" in statement:
+                mock_cur.fetchall.return_value = [{"column_name": "id"}]
+            elif "JOIN (SELECT DISTINCT " in statement:
+                mock_cur.description = [("id",), ("value",)]
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [(1, "before")]
+        result = _capture_before_image(mock_cur, parsed, engine)
+
+        assert result["undo_supported"] is True
+        assert result["rows"] == [{"id": 1, "value": "before"}]
+        snapshot_sql = next(
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if "JOIN (SELECT DISTINCT " in call.args[0]
+        )
+        assert "SELECT i.* FROM" in snapshot_sql or "SELECT items.* FROM" in snapshot_sql
+        pk_identifier = "i.`id`" if engine == "mysql" else 'i."id"'
+        assert f"SELECT DISTINCT {pk_identifier}" in snapshot_sql
+        assert "DISTINCT i.*" not in snapshot_sql and "DISTINCT items.*" not in snapshot_sql
+        assert f"FROM {expected_from}" in snapshot_sql
+        assert f"WHERE {expected_where}" in snapshot_sql
+        assert "LIMIT 101)" in snapshot_sql
+        if "changes" in sql:
+            assert "changes.id" not in snapshot_sql
+
+    @pytest.mark.parametrize(
+        ("operation", "joined"),
+        [
+            ("UPDATE", False),
+            ("DELETE", False),
+            ("UPDATE", True),
+            ("DELETE", True),
+        ],
+    )
+    def test_truncated_before_image_is_not_undoable(self, operation, joined):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        if joined:
+            sql = (
+                "UPDATE items AS i SET value = p.value FROM prices AS p WHERE i.id = p.item_id"
+                if operation == "UPDATE"
+                else "DELETE FROM items AS i USING stale AS s WHERE i.id = s.item_id"
+            )
+        else:
+            sql = (
+                "UPDATE items SET value = 2 WHERE active = true"
+                if operation == "UPDATE"
+                else "DELETE FROM items WHERE active = true"
+            )
+        parsed = _parse_modifying_statement(sql, "postgres")
+        assert parsed is not None
+        mock_cur = MagicMock()
+        mock_cur.description = [("id",), ("value",)]
+        mock_cur.fetchmany.return_value = [(row_id, "before") for row_id in range(101)]
+        if joined:
+            mock_cur.fetchall.return_value = [{"column_name": "id"}]
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is False
+        assert result["rows"] == []
+        assert "truncated" in result["capture_error"]
+        snapshot_sql = next(
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if call.args[0].startswith("SELECT ")
+        )
+        assert "LIMIT 101" in snapshot_sql
+        executed = [call.args[0] for call in mock_cur.execute.call_args_list]
+        assert "ROLLBACK TO SAVEPOINT mws_before_image" in executed
+        assert "RELEASE SAVEPOINT mws_before_image" in executed
+
+    def test_update_snapshot_under_limit_is_complete(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement("UPDATE items SET value = 2 WHERE active = true", "postgres")
+        assert parsed is not None
+        mock_cur = MagicMock()
+        mock_cur.description = [("id",), ("value",)]
+        mock_cur.fetchmany.return_value = [(row_id, "before") for row_id in range(99)]
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is True
+        assert len(result["rows"]) == 99
+        snapshot_sql = next(
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if call.args[0].startswith("SELECT ")
+        )
+        assert "LIMIT 101" in snapshot_sql
+
+    def test_joined_snapshot_uses_only_composite_primary_key_for_distinct(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(
+            'UPDATE "sales"."Line Items" AS "i" SET "value" = "p"."value" '
+            'FROM "catalog"."prices" AS "p", "audit"."eligible" AS "e" '
+            'WHERE "i"."id" = "p"."item_id" AND "e"."id" = "i"."id"',
+            "postgres",
+        )
+        assert parsed is not None
+        mock_cur = MagicMock()
+
+        def execute_side_effect(statement, *args):
+            if "FROM pg_index" in statement:
+                mock_cur.fetchall.return_value = [
+                    {"column_name": "item id"},
+                    {"column_name": "line"},
+                ]
+            elif "JOIN (SELECT DISTINCT " in statement:
+                mock_cur.description = [("item id",), ("line",), ("value",), ("metadata",)]
+
+        mock_cur.execute.side_effect = execute_side_effect
+        mock_cur.fetchmany.return_value = [(1, 2, 3, {"value": 4})]
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is True
+        snapshot_sql = next(
+            call.args[0]
+            for call in mock_cur.execute.call_args_list
+            if "JOIN (SELECT DISTINCT " in call.args[0]
+        )
+        assert 'SELECT DISTINCT "i"."item id", "i"."line"' in snapshot_sql
+        assert '"sales"."Line Items" AS "i"' in snapshot_sql
+        assert '"catalog"."prices" AS "p", "audit"."eligible" AS "e"' in snapshot_sql
+        assert "DISTINCT \"i\".*" not in snapshot_sql
+
+    @pytest.mark.parametrize(
+        ("engine", "sql", "expected_operation"),
+        [
+            (
+                "postgres",
+                "UPDATE items AS i SET note = (SELECT note FROM changes WHERE changes.id = i.id) "
+                "FROM prices AS p WHERE p.id = i.id",
+                "UPDATE",
+            ),
+            (
+                "postgres",
+                "UPDATE items AS i SET value = p.value FROM prices AS p, eligible AS e "
+                "WHERE p.id = i.id AND e.id = i.id",
+                "UPDATE",
+            ),
+            (
+                "postgres",
+                "DELETE FROM items AS i USING stale AS s, archived AS a "
+                "WHERE i.id = s.id AND a.id = i.id",
+                "DELETE",
+            ),
+            (
+                "postgres",
+                'UPDATE "sales"."Line Items" AS "i" SET "value" = "p"."value" '
+                'FROM "catalog"."prices" AS "p" WHERE "i"."id" = "p"."item_id"',
+                "UPDATE",
+            ),
+            (
+                "mysql",
+                "DELETE i FROM items AS i JOIN stale AS s ON i.id = s.id WHERE s.old = 1",
+                "DELETE",
+            ),
+            (
+                "mysql",
+                "UPDATE `store`.`items` AS i JOIN `store`.`prices` AS p ON i.id = p.item_id "
+                "SET i.value = p.value WHERE p.active = 1",
+                "UPDATE",
+            ),
+        ],
+    )
+    def test_requested_dialect_forms_are_classified_with_outer_where(
+        self, engine, sql, expected_operation
+    ):
+        from mcp_win_stdio.db.server import _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(sql, engine)
+
+        assert parsed is not None
+        assert parsed["operation"] == expected_operation
+        assert parsed["where"]
+        assert parsed["_joined"] is True
+
+    def test_postgres_multiple_update_sources_and_delete_using_sources_are_preserved(self):
+        from mcp_win_stdio.db.server import _parse_modifying_statement
+
+        update = _parse_modifying_statement(
+            "UPDATE items AS i SET value = p.value FROM prices AS p, eligible AS e "
+            "WHERE p.id = i.id AND e.id = i.id",
+            "postgres",
+        )
+        delete = _parse_modifying_statement(
+            "DELETE FROM items AS i USING stale AS s, archived AS a "
+            "WHERE i.id = s.id AND a.id = i.id",
+            "postgres",
+        )
+
+        assert update["_source_sql"] == "items AS i, prices AS p, eligible AS e"
+        assert update["alias"] == "i"
+        assert update["where"] == "p.id = i.id AND e.id = i.id"
+        assert delete["_source_sql"] == "items AS i, stale AS s, archived AS a"
+        assert delete["alias"] == "i"
+        assert delete["where"] == "i.id = s.id AND a.id = i.id"
+
+    def test_unsupported_mysql_multi_table_mutations_fail_closed(self):
+        from mcp_win_stdio.db.server import _check_write_policy, _parse_modifying_statement
+
+        statements = [
+            "UPDATE items AS i JOIN prices AS p ON i.id=p.id "
+            "SET i.value=p.value, p.value=0 WHERE i.id=1",
+            "DELETE i, p FROM items AS i JOIN prices AS p ON i.id=p.id WHERE i.id=1",
+        ]
+        for sql in statements:
+            parsed = _parse_modifying_statement(sql, "mysql")
+            assert parsed is not None
+            assert parsed["operation"] == "UNVERIFIED_MUTATION"
+            assert _check_write_policy(parsed, allow_unfiltered=True) is not None
+
+    def test_joined_snapshot_without_primary_key_is_not_undoable(self):
+        from mcp_win_stdio.db.server import _capture_before_image, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(
+            "UPDATE items AS i SET active = false FROM prices AS p WHERE i.id = p.item_id",
+            "postgres",
+        )
+        assert parsed is not None
+        mock_cur = MagicMock()
+        mock_cur.fetchall.return_value = []
+
+        result = _capture_before_image(mock_cur, parsed, "postgres")
+
+        assert result["undo_supported"] is False
+        assert "require a primary key" in result["capture_error"]
+        executed = [call.args[0] for call in mock_cur.execute.call_args_list]
+        assert "ROLLBACK TO SAVEPOINT mws_before_image" in executed
+        assert not any(statement.startswith("SELECT DISTINCT") for statement in executed)
+
+    def test_unparseable_mutation_fails_closed_even_with_safe_writes_disabled(self):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        with (
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch("mcp_win_stdio.core.config.is_safe_writes_enabled", return_value=False),
+            patch.object(db_server, "_get_pg_client") as mock_get_pg_client,
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET WHERE id = 1",
+                connection="test_pg",
+                allow_unfiltered=True,
+            )
+
+        assert result["error"] is True
+        assert "Mutation parsing is unsupported or ambiguous" in result["message"]
+        mock_get_pg_client.assert_not_called()
+
+    def test_sqlglot_error_family_fails_closed_without_reclassifying_read_only_sql(self):
+        from mcp_win_stdio.db import server as db_server
+        from sqlglot.errors import SqlglotError
+
+        with patch.object(
+            db_server.sqlglot, "parse_one", side_effect=SqlglotError("unsupported parser form")
+        ):
+            parsed_mutation = db_server._parse_modifying_statement(
+                "UPDATE items SET value = 1", "postgres"
+            )
+            parsed_read = db_server._parse_modifying_statement("SELECT * FROM items", "postgres")
+            parsed_read_cte = db_server._parse_modifying_statement(
+                "WITH current_rows AS (SELECT * FROM items) SELECT * FROM current_rows",
+                "postgres",
+            )
+            parsed_mutating_cte = db_server._parse_modifying_statement(
+                "WITH removed AS (DELETE FROM items RETURNING id) SELECT id FROM removed",
+                "postgres",
+            )
+
+        assert parsed_mutation["operation"] == "UNVERIFIED_MUTATION"
+        assert parsed_mutation["parse_error"] == "unsupported parser form"
+        assert parsed_read is None
+        assert parsed_read_cte is None
+        assert parsed_mutating_cte["operation"] == "UNVERIFIED_CTE_MUTATION"
+
+    def test_mysql_joined_update_requires_explicit_target_columns(self):
+        from mcp_win_stdio.db.server import _check_write_policy, _parse_modifying_statement
+
+        parsed = _parse_modifying_statement(
+            "UPDATE items AS i JOIN prices AS p ON i.id = p.item_id SET price = p.price WHERE p.active = 1",
+            "mysql",
+        )
+
+        assert parsed is not None
+        assert parsed["operation"] == "UNVERIFIED_MUTATION"
+        assert _check_write_policy(parsed, allow_unfiltered=True) is not None
 
 
 # ==============================================================================
