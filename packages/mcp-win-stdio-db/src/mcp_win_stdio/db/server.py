@@ -3878,7 +3878,10 @@ def execute_query(
     # SINGLE STATEMENT EXECUTION
     # =========================================================================
     if len(statements) == 1:
-        single_sql = statements[0]
+        # Preserve the caller's original statement text (including a trailing
+        # semicolon) for execution and audit correlation. The split form is
+        # still used for parsing and policy checks.
+        single_sql = sql.strip()
         parsed_single = _parse_modifying_statement(single_sql, info.get("engine"))
         if info["engine"] == "postgres":
             try:
