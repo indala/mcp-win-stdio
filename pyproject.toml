@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-win-stdio"
-version = "0.5.7"
+version = "0.5.8"
 description = "Universal Windows-optimized Model Context Protocol (MCP) suite & dynamic on-demand tool gateway for AI IDEs and CLI agents (Gemini, Claude, ChatGPT, Cursor, Windsurf, Kiro, OpenCode)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -43,50 +43,50 @@ dependencies = [
 
 [project.optional-dependencies]
 excel = [
-    "mcp-win-stdio-excel>=0.5.7",
+    "mcp-win-stdio-excel>=0.5.8",
 ]
 word = [
-    "mcp-win-stdio-word>=0.5.7",
+    "mcp-win-stdio-word>=0.5.8",
 ]
 explorer = [
-    "mcp-win-stdio-explorer>=0.5.7",
+    "mcp-win-stdio-explorer>=0.5.8",
 ]
 tsc = [
-    "mcp-win-stdio-tsc>=0.5.7",
+    "mcp-win-stdio-tsc>=0.5.8",
 ]
 db = [
-    "mcp-win-stdio-db>=0.5.7",
+    "mcp-win-stdio-db>=0.5.8",
 ]
 git = [
-    "mcp-win-stdio-git>=0.5.7",
+    "mcp-win-stdio-git>=0.5.8",
 ]
 ssh = [
-    "mcp-win-stdio-ssh>=0.5.7",
+    "mcp-win-stdio-ssh>=0.5.8",
 ]
 rag = [
-    "mcp-win-stdio-rag>=0.5.7",
+    "mcp-win-stdio-rag>=0.5.8",
 ]
 excel-db = [
-    "mcp-win-stdio-excel-db>=0.5.7",
+    "mcp-win-stdio-excel-db>=0.5.8",
 ]
 arch = [
-    "mcp-win-stdio-arch>=0.5.7",
+    "mcp-win-stdio-arch>=0.5.8",
 ]
 terminal = [
-    "mcp-win-stdio-terminal>=0.5.7",
+    "mcp-win-stdio-terminal>=0.5.8",
 ]
 all = [
-    "mcp-win-stdio-excel>=0.5.7",
-    "mcp-win-stdio-word>=0.5.7",
-    "mcp-win-stdio-explorer>=0.5.7",
-    "mcp-win-stdio-tsc>=0.5.7",
-    "mcp-win-stdio-db>=0.5.7",
-    "mcp-win-stdio-git>=0.5.7",
-    "mcp-win-stdio-ssh>=0.5.7",
-    "mcp-win-stdio-rag>=0.5.7",
-    "mcp-win-stdio-excel-db>=0.5.7",
-    "mcp-win-stdio-arch>=0.5.7",
-    "mcp-win-stdio-terminal>=0.5.7",
+    "mcp-win-stdio-excel>=0.5.8",
+    "mcp-win-stdio-word>=0.5.8",
+    "mcp-win-stdio-explorer>=0.5.8",
+    "mcp-win-stdio-tsc>=0.5.8",
+    "mcp-win-stdio-db>=0.5.8",
+    "mcp-win-stdio-git>=0.5.8",
+    "mcp-win-stdio-ssh>=0.5.8",
+    "mcp-win-stdio-rag>=0.5.8",
+    "mcp-win-stdio-excel-db>=0.5.8",
+    "mcp-win-stdio-arch>=0.5.8",
+    "mcp-win-stdio-terminal>=0.5.8",
 ]
 dev = [
     "mcp>=2.3.0",

@@ -16,7 +16,7 @@ CURRENT_ALLOW_SENSITIVE_READS: ContextVar[bool] = ContextVar("current_allow_sens
 # Request-scoped ContextVar for active ToolScopeFilter (granular server/tool whitelisting)
 CURRENT_SCOPE_FILTER: ContextVar[Optional["ToolScopeFilter"]] = ContextVar("current_scope_filter", default=None)
 
-# Strict server-qualified allowlist of audited safe read-only tools (131 tools).
+# Strict server-qualified allowlist of audited safe read-only tools (130 tools).
 # Any tool NOT explicitly in this set is treated as mutating and BLOCKED in read_only mode (fail-closed).
 SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # arch (5 tools)
@@ -158,8 +158,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("word", "read_word_document"),
     ("word", "search_word_document"),
 
-    # gateway (14 safe tools)
-    ("gateway", "call_server"),
+    # gateway (13 safe tools)
     ("gateway", "parallel_execute"),
     ("gateway", "describe_tool"),
     ("gateway", "get_active_sessions"),
@@ -175,8 +174,8 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("gateway", "search_tools"),
 }
 
-# Explicit catalog of mutating tools (128 tools).
-# Together with SAFE_READ_TOOLS (129 tools), accounts for all 257 runtime tools.
+# Explicit catalog of known mutating tools (127 tools).
+# Any runtime tool not in SAFE_READ_TOOLS is also treated as mutating (fail-closed).
 MUTATING_TOOLS: Set[Tuple[str, str]] = {
     # db (15 tools)
     ("db", "add_connection"),
@@ -241,12 +240,11 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("explorer", "replace_in_file"),
     ("explorer", "write_file"),
 
-    # gateway (5 tools)
+    # gateway (4 tools)
     ("gateway", "call_tool"),
     ("gateway", "delete_workflow"),
     ("gateway", "run_workflow"),
     ("gateway", "save_workflow"),
-    ("gateway", "stop_server"),
 
     # git (23 tools)
     ("git", "add_repo"),

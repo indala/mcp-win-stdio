@@ -31,7 +31,7 @@
   - The server lock protects process lookup and request write; it is released before waiting on the response queue, permitting overlapping requests.
   - This is a useful in-repository design reference, but the default gateway currently uses `GLOBAL_POOL`, not this supervisor path.
 - `src/mcp_win_stdio/server/server.py`:
-  - `call_server()` and `call_tool()` perform server discovery, scope checks, permission checks, argument/context resolution, and child invocation.
+  - `call_tool()` performs server discovery, scope checks, permission checks, argument/context resolution, and on-demand child invocation.
   - A future parallel dispatcher must preserve these checks for every individual call; it must not authorize a batch as one broad operation.
 
 ### Recommended design direction

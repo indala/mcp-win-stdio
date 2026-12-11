@@ -6,7 +6,7 @@ Tests:
 - Meta-gateway tool exemption (gateway tools always permitted for dynamic routing)
 - Dynamic catalog filtering in get_server_catalog()
 - Dynamic tool search filtering in search_tools()
-- Runtime execution rejection in call_tool() and call_server()
+- Runtime execution rejection in call_tool()
 - Snippet generation with scoping flags in generate_snippet()
 """
 
@@ -146,16 +146,6 @@ class TestCatalogAndExecutionFiltering:
             r2 = srv.call_tool(name="preview_sheet", server="excel")
             assert r2.get("isError") is True
             assert "Scope Denied" in r2.get("error")
-        finally:
-            CURRENT_SCOPE_FILTER.reset(token)
-
-    def test_execution_call_server_rejected(self):
-        f = ToolScopeFilter.from_cli_strings(allow_servers_str="excel")
-        token = CURRENT_SCOPE_FILTER.set(f)
-        try:
-            r = srv.call_server(server="db")
-            assert r.get("isError") is True
-            assert "Scope Denied" in r.get("error")
         finally:
             CURRENT_SCOPE_FILTER.reset(token)
 

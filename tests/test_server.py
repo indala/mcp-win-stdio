@@ -39,8 +39,6 @@ from mcp_win_stdio.server.server import (
     read_server_resource,
     run_workflow,
     save_workflow,
-    stop_server,
-    use_server,
 )
 
 
@@ -338,37 +336,41 @@ def test_process_pool_lazy_spawn_and_proxy():
     assert active[0]["server"] == "db"
     assert active[0]["tools_called"] >= 1
 
-    # Graceful stop_server
-    stop_res = stop_server("db")
-    assert stop_res["stopped"] is True
+    # Process shutdown remains an internal lifecycle operation, not an MCP tool.
+    assert GLOBAL_POOL.stop_server("db") is True
     assert len(GLOBAL_POOL.get_active_sessions()) == 0
 
 
 def test_call_tool_smart_routing():
-    """Verify smart routing infers server when omitted, supports use_server, dot-notation, and merges kwargs."""
+    """Resolve unique tools from the catalog without any active-server context."""
+    from unittest.mock import patch
+
     GLOBAL_POOL.shutdown_all()
 
-    # 1. Explicit use_server switches context
-    ctx = use_server("db")
-    assert ctx["success"] is True
-    assert ctx["active_server"] == "db"
-
-    # 2. Call list_connections without specifying server='db'
+    # A globally unique tool is routed without selecting/activating its server.
     res = call_tool(tool_name="list_connections")
     assert res is not None
     assert "content" in res
 
-    # 3. Call via dot-notation: 'db.list_connections'
+    # Dot notation remains an explicit, compact server-qualified route.
     dot_res = call_tool(tool_name="db.list_connections")
     assert dot_res is not None
     assert "content" in dot_res
 
-    # 4. Unknown tool returns helpful error with available hints
+    # Ambiguous names fail closed and cannot be disambiguated by stale server context.
+    with patch("mcp_win_stdio.server.server.find_servers_for_tool", return_value=["db", "excel"]):
+        ambiguous = call_tool(name="shared_tool")
+    assert ambiguous.get("isError") is True
+    assert ambiguous["candidate_servers"] == ["db", "excel"]
+    assert "Specify the 'server' parameter" in ambiguous["error"]
+    assert "active_server" not in ambiguous
+
     bad_res = call_tool(tool_name="unknown_tool_12345")
     assert bad_res.get("isError") is True
     assert "not found" in bad_res.get("error", "")
 
     GLOBAL_POOL.shutdown_all()
+
 
 
 def test_server_meta_tools_api():
@@ -649,6 +651,11 @@ def test_manage_context_and_stack_injection():
     assert res["status"] == "success"
     assert res["active"] == "test_pg_db"
 
+    # Server activation is no longer a session context; call_tool takes server directly.
+    server_context = manage_context(action="set", type="server", value="db")
+    assert server_context["status"] == "error"
+    assert "Pass the server directly to call_tool" in server_context["error"]
+
     check = manage_context(action="get", type="db_connection")
     assert check["active"] == "test_pg_db"
 
@@ -667,6 +674,7 @@ def test_manage_context_and_stack_injection():
     # 4. Snapshot contains all contexts
     snap = manage_context(action="get")
     assert "contexts" in snap
+    assert "server" not in snap["contexts"]
     assert snap["contexts"]["db_connection"]["active"] == "test_pg_db"
 
     # 5. List active sessions
@@ -681,9 +689,9 @@ def test_tool_schemas_anti_spoofing():
     """Verify public tools do NOT accept caller-supplied session_id."""
     import inspect
 
-    from mcp_win_stdio.server.server import call_tool, manage_context, use_server
+    from mcp_win_stdio.server.server import call_tool, manage_context
 
-    for fn in (use_server, manage_context, call_tool):
+    for fn in (manage_context, call_tool):
         sig = inspect.signature(fn)
         assert "session_id" not in sig.parameters
 
@@ -949,7 +957,7 @@ def test_streamable_http_session_termination_releases_context_session():
             GLOBAL_CONTEXT.release_session(session_id)
 
 
-def test_call_server_and_call_tool_share_transport_context_cleanup():
+def test_call_tool_and_manage_context_share_transport_context_cleanup():
     """Verify all gateway context-using entry points share one transport identity."""
     from contextlib import ExitStack
     from types import SimpleNamespace
@@ -985,10 +993,10 @@ def test_call_server_and_call_tool_share_transport_context_cleanup():
                 }
             },
         ):
-            server_result = server_module.call_server("arch", stack=False, ctx=ctx)
+            context_result = server_module.manage_context(action="get", ctx=ctx)
             tool_result = server_module.call_tool(name="", ctx=ctx)
 
-        assert server_result["active_context"]["workspace"]["active"] == "/shared/transport"
+        assert context_result["contexts"]["workspace"]["active"] == "/shared/transport"
         assert tool_result["isError"] is True
         assert set(GLOBAL_CONTEXT._sessions) - previous_sessions == {session_id}
         assert conn.state["_mws_session_id"] == session_id
@@ -1521,8 +1529,10 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
 
     tools_map = srv_mod.mcp._tool_manager._tools
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
-    assert len(tools_map) == 21
-    for tool_name in ("search_tools", "call_tool", "call_server"):
+    assert len(tools_map) == 19
+    assert "call_server" not in tools_map
+    assert "stop_server" not in tools_map
+    for tool_name in ("search_tools", "call_tool"):
         assert "Installed servers available via mws:" not in tools_map[tool_name].description
 
     fake_servers = {

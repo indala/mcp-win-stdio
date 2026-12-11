@@ -1,6 +1,6 @@
 # Complete MCP Servers & Tools Reference
 
-The 11 built-in child servers provide **243 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 20 meta-tools separately, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside them.
+The 11 built-in child servers provide **243 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 19 meta-tools separately, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside them.
 
 ---
 
@@ -8,7 +8,7 @@ The 11 built-in child servers provide **243 tools** across independently publish
 
 `plan_engineering_task(task, project_path?, max_tools_per_stage?)` classifies an engineering objective, maps investigation stages to installed MCP servers, and returns ranked tool recommendations with dependencies and safety boundaries. It is planning-only: it does not execute child tools, run commands, modify files, or access databases. The optional project path is recorded as scope context only; it does not change the active workspace.
 
-Start with this tool for cross-layer audits, bug investigations, security/performance reviews, feature design, and test-coverage planning. Unclassified requests return `needs_clarification` rather than silently guessing an intent. Every ready plan includes a `plan_id` for traceability. Review the plan, then discover exact schemas and execute approved operations separately through `call_server`.
+Start with this tool for cross-layer audits, bug investigations, security/performance reviews, feature design, and test-coverage planning. Unclassified requests return `needs_clarification` rather than silently guessing an intent. Every ready plan includes a `plan_id` for traceability. Review the plan, then discover exact schemas and execute approved operations separately through `call_tool` with an explicit server and tool.
 
 `create_engineering_report(task, project_path, intent?, plan_id?, planned_stage_ids?, evidence?, findings?, test_results?, unresolved_questions?)` accepts agent-collected evidence and writes paired Markdown/JSON files beneath `.mws/reports/engineering/`. Planned stage IDs can be included so evidence is checked against the selected plan. Evidence source references must be existing project-relative files with valid line ranges. Findings must link to submitted evidence IDs. Test outcomes are recorded separately from tool observations. The report explicitly marks submitted evidence as not independently verified; this tool does not execute tests or investigation steps.
 
@@ -16,7 +16,7 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 
 | Package | Standalone PyPI Distribution | Tools | Domain |
 | :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `mcp-win-stdio` | 20 (gateway) | Anti-bloat dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
+| **mws Server / Hub** | `mcp-win-stdio` | 19 (gateway) | Anti-bloat dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
 | **Git & GitHub** | `mcp-win-stdio-git` | 46 | Local repository operations, bookmarks, diffs, and GitHub CLI workflows |
 | **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
 | **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |

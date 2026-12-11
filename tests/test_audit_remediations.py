@@ -1739,3 +1739,851 @@ class TestArtifactLifecycleAndIsolation:
         finally:
             pool.shutdown_all()
             assert pool._reaper_thread is None
+
+
+# ==============================================================================
+# Phase 2: Audit Durability & Failure-Injection Remediations
+# ==============================================================================
+
+
+class TestAuditDurabilityRemediations:
+    def _mock_conn_and_cursor(self, engine: str, before_rows=None):
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 1
+        mock_cur.statusmessage = "UPDATE 1"
+        if before_rows is not None:
+            mock_cur.description = [("id", 23, None, None, None, None, None), ("name", 25, None, None, None, None, None)]
+            mock_cur.fetchall.return_value = before_rows
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        return mock_conn, mock_cur
+
+    def test_before_image_serialization_failure_rolls_back_and_blocks_no_default_str(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("postgres")
+        unserializable_before_image = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [{"id": 1, "bad": object()}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=unserializable_before_image),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET name = 'x' WHERE id = 1;",
+                connection="test_pg",
+            )
+
+        assert result["error"] is True
+        assert result["committed"] is False
+        assert result["auditDurable"] is False
+        assert result["auditComplete"] is False
+        assert result["undoSupported"] is False
+        assert "auditId" not in result
+        mock_conn.rollback.assert_called()
+        mock_conn.commit.assert_not_called()
+        assert not (tmp_path / "db_audit.jsonl").exists()
+
+    def test_audit_directory_creation_failure_rolls_back_mutation(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_conn, _ = self._mock_conn_and_cursor("postgres")
+        before_image = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+            patch.object(db_server, "_prepare_audit_directory", side_effect=PermissionError("access denied")),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET name = 'new' WHERE id = 1;",
+                connection="test_pg",
+            )
+
+        assert result["error"] is True
+        assert result["committed"] is False
+        assert result["auditDurable"] is False
+        assert result["undoSupported"] is False
+        assert "auditId" not in result
+        assert "access denied" in result["message"]
+        mock_conn.rollback.assert_called()
+        mock_conn.commit.assert_not_called()
+
+    @pytest.mark.parametrize("failure_mode", ["open", "write", "fsync"])
+    def test_audit_file_open_write_flush_failure_rolls_back_mutation(self, tmp_path, failure_mode):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_conn, _ = self._mock_conn_and_cursor("postgres")
+        before_image = {
+            "operation": "DELETE",
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        audit_file = tmp_path / "db_audit.jsonl"
+
+        fake_handle = MagicMock()
+        fake_handle.__enter__ = MagicMock(return_value=fake_handle)
+        fake_handle.__exit__ = MagicMock(return_value=False)
+        fake_handle.fileno.return_value = 99
+        if failure_mode == "write":
+            fake_handle.write.side_effect = OSError("disk full")
+
+        patches = [
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+            patch.object(db_server, "_prepare_audit_directory", return_value=audit_file),
+        ]
+        if failure_mode == "open":
+            patches.append(patch("builtins.open", side_effect=OSError("cannot open audit file")))
+        elif failure_mode == "write":
+            patches.append(patch("builtins.open", return_value=fake_handle))
+        elif failure_mode == "fsync":
+            patches.append(patch("builtins.open", return_value=fake_handle))
+            patches.append(patch.object(db_server.os, "fsync", side_effect=OSError("fsync failed")))
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            if len(patches) == 6:
+                with patches[5]:
+                    result = db_server.execute_query(
+                        sql="DELETE FROM items WHERE id = 1;",
+                        connection="test_pg",
+                    )
+            else:
+                with patches[5], patches[6]:
+                    result = db_server.execute_query(
+                        sql="DELETE FROM items WHERE id = 1;",
+                        connection="test_pg",
+                    )
+
+        assert result["error"] is True
+        assert result["committed"] is False
+        assert result["auditDurable"] is False
+        assert result["undoSupported"] is False
+        assert "auditId" not in result
+        mock_conn.rollback.assert_called()
+        mock_conn.commit.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_audit_failure_before_commit_rolls_back_pg_and_mysql(self, tmp_path, engine, client_factory):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor(engine)
+        before_image = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+            patch.object(
+                db_server,
+                "_append_durable_audit_record",
+                side_effect=db_server.AuditPersistenceError("disk offline", phase="pending"),
+            ),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET name = 'new' WHERE id = 1;",
+                connection="test_db",
+            )
+
+        assert result["error"] is True
+        assert result["committed"] is False
+        assert result["auditDurable"] is False
+        assert result["undoSupported"] is False
+        assert "auditId" not in result
+        if engine == "postgres":
+            mock_conn.rollback.assert_called()
+            mock_conn.commit.assert_not_called()
+        else:
+            executed = [c.args[0] for c in mock_cur.execute.call_args_list]
+            assert "ROLLBACK;" in executed
+            assert "COMMIT;" not in executed
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_final_audit_status_failure_after_commit_is_not_reported_undoable(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor(engine)
+        before_image = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        real_append = db_server._append_durable_audit_record
+        call_count = 0
+
+        def fail_on_committed_write(record):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return real_append(record)
+            raise db_server.AuditPersistenceError(
+                "audit status write failed after commit",
+                audit_id=record.get("audit_id"),
+                phase="committed",
+            )
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+            patch.object(db_server, "_append_durable_audit_record", side_effect=fail_on_committed_write),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET name = 'new' WHERE id = 1;",
+                connection="test_db",
+            )
+
+        assert result["error"] is True
+        assert result["isError"] is True
+        assert result["committed"] is True
+        assert result["auditDurable"] is True
+        assert result["auditComplete"] is False
+        assert result["auditPhase"] == "pending"
+        assert result["undoSupported"] is False
+        assert result["auditId"]
+        assert "Reconcile" in result["message"]
+
+        # Pending record is durable on disk, and undo_query refuses to undo it
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_res = db_server.undo_query(audit_id=result["auditId"], connection="test_db")
+
+        assert undo_res["error"] is True
+        assert undo_res["undoSupported"] is False
+        assert "pending" in undo_res["message"]
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_batch_audit_failure_before_commit_rolls_back(self, tmp_path, engine, client_factory):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor(engine)
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+            patch.object(
+                db_server,
+                "_append_durable_audit_record",
+                side_effect=db_server.AuditPersistenceError("batch audit failed", phase="pending"),
+            ),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+                accept_no_undo=True,
+            )
+
+        assert result["error"] is True
+        assert result["committed"] is False
+        assert result["auditDurable"] is False
+        assert "auditId" not in result
+        if engine == "postgres":
+            mock_conn.rollback.assert_called()
+            mock_conn.commit.assert_not_called()
+        else:
+            executed = [c.args[0] for c in mock_cur.execute.call_args_list]
+            assert "ROLLBACK;" in executed
+            assert "COMMIT;" not in executed
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_batch_statement_failure_rolls_back_without_commit(self, tmp_path, engine, client_factory):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor(engine)
+
+        def exec_side_effect(sql_stmt, *args):
+            if "DELETE FROM items" in sql_stmt:
+                raise RuntimeError("constraint violation")
+
+        mock_cur.execute.side_effect = exec_side_effect
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET active = false WHERE id = 1; DELETE FROM items WHERE id = 2;",
+                connection="test_db",
+                accept_no_undo=True,
+            )
+
+        assert result["error"] is True
+        assert result["batch_execution_failed"] is True
+        assert "auditId" not in result
+        if engine == "postgres":
+            mock_conn.rollback.assert_called()
+            mock_conn.commit.assert_not_called()
+        else:
+            executed = [c.args[0] for c in mock_cur.execute.call_args_list]
+            assert "ROLLBACK;" in executed
+            assert "COMMIT;" not in executed
+
+    def test_accepted_no_undo_distinguished_and_blocked_in_undo_query(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        mock_conn, _ = self._mock_conn_and_cursor("postgres")
+        no_undo_image = {
+            "operation": "DATA_MODIFYING_CTE",
+            "table": "items",
+            "rows": [],
+            "cascaded_children": {},
+            "undo_supported": False,
+            "capture_error": "CTE mutation",
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=no_undo_image),
+        ):
+            result = db_server.execute_query(
+                sql="WITH x AS (DELETE FROM old_items RETURNING id) UPDATE items SET active = false WHERE id IN (SELECT id FROM x);",
+                connection="test_pg",
+                allow_unfiltered=True,
+                accept_no_undo=True,
+            )
+
+        assert result["committed"] is True
+        assert result["auditComplete"] is True
+        assert result["auditDurable"] is True
+        assert result["undoProtection"] == "accepted_no_undo"
+        assert result["undoSupported"] is False
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_res = db_server.undo_query(audit_id=result["auditId"], connection="test_pg")
+
+        assert undo_res["error"] is True
+        assert undo_res["undoSupported"] is False
+        assert "accepted no-undo" in undo_res["message"]
+
+    def test_undo_query_folds_pending_and_failed_records_and_rejects_legacy(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        audit_file = tmp_path / "db_audit.jsonl"
+        encoded_img = db_server._encode_before_image(
+            {
+                "operation": "DELETE",
+                "table": "items",
+                "rows": [{"id": 1, "name": "a"}],
+                "cascaded_children": {},
+                "undo_supported": True,
+            }
+        )
+        lines = [
+            json.dumps(
+                {
+                    "audit_id": "aud_legacy",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "dry_run": False,
+                    "before_image": {
+                        "operation": "DELETE",
+                        "table": "items",
+                        "rows": [{"id": 99, "name": "legacy"}],
+                        "cascaded_children": {},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "audit_id": "aud_rolled_back",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "dry_run": False,
+                    "audit_phase": "pending",
+                    "mutation_outcome": "pending",
+                    "undo_protection": "protected",
+                    "before_image": encoded_img,
+                }
+            ),
+            json.dumps(
+                {
+                    "audit_id": "aud_rolled_back",
+                    "connection": "test_pg",
+                    "status": "FAILED",
+                    "dry_run": False,
+                    "audit_phase": "failed",
+                    "mutation_outcome": "rolled_back",
+                    "undo_protection": "protected",
+                }
+            ),
+        ]
+        audit_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            failed_res = db_server.undo_query(audit_id="aud_rolled_back", connection="test_pg")
+            legacy_res = db_server.undo_query(audit_id="aud_legacy", connection="test_pg")
+            latest_res = db_server.undo_query(connection="test_pg")
+
+        assert failed_res["error"] is True
+        assert "failed" in failed_res["message"]
+        assert legacy_res["error"] is True
+        assert "predates lossless snapshot encoding" in legacy_res["message"]
+        assert latest_res["error"] is True
+        assert "No undoable mutation record" in latest_res["message"]
+
+    def test_undo_query_folds_pending_and_committed_lines_for_successful_undo(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_pg", "engine": "postgres", "mode": "read_write", "env": "dev"}
+        audit_file = tmp_path / "db_audit.jsonl"
+        encoded_img = db_server._encode_before_image(
+            {
+                "operation": "DELETE",
+                "table": "items",
+                "rows": [{"id": 1, "name": "a"}],
+                "cascaded_children": {},
+                "undo_supported": True,
+            }
+        )
+        lines = [
+            json.dumps(
+                {
+                    "audit_id": "aud_ok",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "dry_run": False,
+                    "audit_phase": "pending",
+                    "mutation_outcome": "pending",
+                    "undo_protection": "protected",
+                    "before_image": encoded_img,
+                }
+            ),
+            json.dumps(
+                {
+                    "audit_id": "aud_ok",
+                    "connection": "test_pg",
+                    "status": "SUCCESS",
+                    "dry_run": False,
+                    "audit_phase": "committed",
+                    "mutation_outcome": "committed",
+                    "undo_protection": "protected",
+                }
+            ),
+        ]
+        audit_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        mock_conn, _ = self._mock_conn_and_cursor("postgres")
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_pg_client", return_value=mock_conn),
+        ):
+            res = db_server.undo_query(connection="test_pg")
+
+        assert res["success"] is True
+        assert res["auditId"] == "aud_ok"
+        assert res["auditComplete"] is True
+        assert res["auditDurable"] is True
+        assert res["mainRowsRestored"] == 1
+
+    @pytest.mark.parametrize(
+        ("engine", "client_factory"),
+        [("postgres", "_get_pg_client"), ("mysql", "_get_mysql_client")],
+    )
+    def test_commit_exception_marks_outcome_unknown_and_blocks_undo(
+        self, tmp_path, engine, client_factory
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_db", "engine": engine, "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor(engine)
+        if engine == "postgres":
+            mock_conn.commit.side_effect = ConnectionError("connection lost during commit")
+        else:
+            def mysql_exec(stmt, *args):
+                if stmt == "COMMIT;":
+                    raise ConnectionError("connection lost during commit")
+            mock_cur.execute.side_effect = mysql_exec
+
+        before_image = {
+            "operation": "UPDATE",
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, client_factory, return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+        ):
+            result = db_server.execute_query(
+                sql="UPDATE items SET name = 'new' WHERE id = 1;",
+                connection="test_db",
+            )
+
+        assert result["error"] is True
+        assert result["isError"] is True
+        assert result["committed"] is None
+        assert result["commitOutcomeUnknown"] is True
+        assert result["auditPhase"] == "unknown"
+        assert result["mutationOutcome"] == "commit_outcome_unknown"
+        assert result["auditComplete"] is False
+        assert result["auditDurable"] is True
+        assert result["undoSupported"] is False
+        assert result["auditId"]
+        assert "unknown" in result["message"].lower()
+
+        audit_lines = [
+            json.loads(line)
+            for line in (tmp_path / "db_audit.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [line["audit_phase"] for line in audit_lines] == ["pending", "unknown"]
+        assert audit_lines[1]["mutation_outcome"] == "commit_outcome_unknown"
+        folded = db_server._fold_audit_records(audit_lines)
+        assert len(folded) == 1
+        assert folded[0]["audit_phase"] == "unknown"
+        assert folded[0]["mutation_outcome"] == "commit_outcome_unknown"
+        assert "before_image" in folded[0]
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_by_id = db_server.undo_query(audit_id=result["auditId"], connection="test_db")
+            undo_latest = db_server.undo_query(connection="test_db")
+
+        assert undo_by_id["error"] is True
+        assert undo_by_id["undoSupported"] is False
+        assert "unknown" in undo_by_id["message"]
+        assert undo_latest["error"] is True
+
+    def test_mysql_batch_ddl_followed_by_failing_statement_marks_partial_and_blocks_undo(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_mysql", "engine": "mysql", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("mysql")
+
+        def exec_side_effect(stmt, *args):
+            if "UPDATE items" in stmt:
+                raise RuntimeError("deadlock or constraint failure")
+
+        mock_cur.execute.side_effect = exec_side_effect
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_mysql_client", return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="CREATE TABLE temp_items (id INT); UPDATE items SET active = false WHERE id = 1;",
+                connection="test_mysql",
+                accept_no_undo=True,
+                allow_destructive_ddl=True,
+            )
+
+        assert result["error"] is True
+        assert result["batch_execution_failed"] is True
+        assert result["partialCommitPossible"] is True
+        assert result["committed"] is None
+        assert result["undoSupported"] is False
+        assert result["auditPhase"] == "partial"
+        assert result["mutationOutcome"] == "partial_commit_possible"
+        assert result["auditComplete"] is False
+        assert result["auditDurable"] is True
+        assert result["auditId"]
+        assert "implicitly committed" in result["rollbackWarning"]
+
+        audit_lines = [
+            json.loads(line)
+            for line in (tmp_path / "db_audit.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [line["audit_phase"] for line in audit_lines] == ["pending", "partial"]
+        assert audit_lines[1]["mutation_outcome"] == "partial_commit_possible"
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_res = db_server.undo_query(audit_id=result["auditId"], connection="test_mysql")
+
+        assert undo_res["error"] is True
+        assert undo_res["undoSupported"] is False
+        assert "partial" in undo_res["message"]
+
+    def test_mysql_batch_failure_after_implicit_commit_stmt_marks_partial(self, tmp_path):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_mysql", "engine": "mysql", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("mysql")
+
+        def exec_side_effect(stmt, *args):
+            if "DELETE FROM items" in stmt:
+                raise RuntimeError("delete failed after implicit commit")
+
+        mock_cur.execute.side_effect = exec_side_effect
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_mysql_client", return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql="LOCK TABLES items WRITE; DELETE FROM items WHERE id = 999;",
+                connection="test_mysql",
+                accept_no_undo=True,
+            )
+
+        assert result["error"] is True
+        assert result["batch_execution_failed"] is True
+        assert result["partialCommitPossible"] is True
+        assert result["auditPhase"] == "partial"
+        assert result["mutationOutcome"] == "partial_commit_possible"
+        assert result["auditDurable"] is True
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_res = db_server.undo_query(audit_id=result["auditId"], connection="test_mysql")
+
+        assert undo_res["error"] is True
+        assert "partial" in undo_res["message"]
+
+    @pytest.mark.parametrize(
+        ("sql_stmt", "expected"),
+        [
+            ("CREATE USER 'alice'@'localhost' IDENTIFIED BY 'secret';", True),
+            ("ALTER USER 'alice'@'localhost' IDENTIFIED BY 'new';", True),
+            ("DROP USER 'alice'@'localhost';", True),
+            ("RENAME USER 'alice'@'localhost' TO 'bob'@'localhost';", True),
+            ("SET PASSWORD FOR 'alice'@'localhost' = 'newpass';", True),
+            ("SET DEFAULT ROLE ALL TO 'alice'@'localhost';", True),
+            ("CHECK TABLE items;", True),
+            ("IMPORT TABLE FROM 'items.cfg';", True),
+            ("INSTALL COMPONENT 'file://component_validate_password';", True),
+            ("UNINSTALL COMPONENT 'file://component_validate_password';", True),
+            ("XA START 'xid1';", True),
+            ("START REPLICA;", True),
+            ("STOP SLAVE;", True),
+            ("CHANGE REPLICATION SOURCE TO SOURCE_HOST='db2';", True),
+            ("PURGE BINARY LOGS BEFORE '2026-01-01 00:00:00';", True),
+            ("/* comment */ SET PASSWORD = 'abc';", True),
+            ("SELECT 1;", False),
+            ("UPDATE items SET name = 'x' WHERE id = 1;", False),
+            ("SET autocommit = 0;", False),
+        ],
+    )
+    def test_mysql_implicit_commit_detection_categories(self, sql_stmt, expected):
+        from mcp_win_stdio.db.server import _is_mysql_implicit_commit_statement
+
+        assert _is_mysql_implicit_commit_statement(sql_stmt) is expected
+
+    @pytest.mark.parametrize(
+        "implicit_sql",
+        [
+            "CREATE USER 'alice'@'localhost' IDENTIFIED BY 'secret';",
+            "ALTER USER 'alice'@'localhost' IDENTIFIED BY 'new';",
+            "DROP USER 'alice'@'localhost';",
+            "RENAME USER 'alice'@'localhost' TO 'bob'@'localhost';",
+            "SET PASSWORD FOR 'alice'@'localhost' = 'newpass';",
+            "CHECK TABLE items;",
+        ],
+    )
+    def test_mysql_implicit_commit_single_statement_persists_pending_before_sql_execution(
+        self, tmp_path, implicit_sql
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_mysql", "engine": "mysql", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("mysql")
+        events = []
+        real_append = db_server._append_durable_audit_record
+
+        def tracked_append(record):
+            events.append(("audit", record.get("audit_phase")))
+            return real_append(record)
+
+        def tracked_execute(stmt, *args):
+            if stmt == implicit_sql:
+                events.append(("sql", stmt))
+
+        mock_cur.execute.side_effect = tracked_execute
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_mysql_client", return_value=mock_conn),
+            patch.object(db_server, "_append_durable_audit_record", side_effect=tracked_append),
+        ):
+            result = db_server.execute_query(
+                sql=implicit_sql,
+                connection="test_mysql",
+                allow_destructive_ddl=True,
+            )
+
+        assert result["status"] == "SUCCESS"
+        assert result["auditComplete"] is True
+        assert result["auditDurable"] is True
+        assert events == [("audit", "pending"), ("sql", implicit_sql), ("audit", "committed")]
+        assert "COMMIT;" not in [c.args[0] for c in mock_cur.execute.call_args_list]
+
+    @pytest.mark.parametrize(
+        "implicit_sql",
+        [
+            "CREATE USER 'alice'@'localhost' IDENTIFIED BY 'secret';",
+            "ALTER USER 'alice'@'localhost' IDENTIFIED BY 'new';",
+            "DROP USER 'alice'@'localhost';",
+            "RENAME USER 'alice'@'localhost' TO 'bob'@'localhost';",
+            "SET PASSWORD FOR 'alice'@'localhost' = 'newpass';",
+            "CHECK TABLE items;",
+        ],
+    )
+    def test_mysql_batch_implicit_commit_followed_by_failure_marks_partial_and_blocks_undo(
+        self, tmp_path, implicit_sql
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_mysql", "engine": "mysql", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("mysql")
+
+        def exec_side_effect(stmt, *args):
+            if "DELETE FROM items" in stmt:
+                raise RuntimeError("later statement failed")
+
+        mock_cur.execute.side_effect = exec_side_effect
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_mysql_client", return_value=mock_conn),
+        ):
+            result = db_server.execute_query(
+                sql=f"{implicit_sql} DELETE FROM items WHERE id = 999;",
+                connection="test_mysql",
+                accept_no_undo=True,
+                allow_destructive_ddl=True,
+            )
+
+        assert result["error"] is True
+        assert result["batch_execution_failed"] is True
+        assert result["partialCommitPossible"] is True
+        assert result["committed"] is None
+        assert result["auditPhase"] == "partial"
+        assert result["mutationOutcome"] == "partial_commit_possible"
+        assert result["auditDurable"] is True
+
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+        ):
+            undo_res = db_server.undo_query(audit_id=result["auditId"], connection="test_mysql")
+
+        assert undo_res["error"] is True
+        assert undo_res["undoSupported"] is False
+        assert "partial" in undo_res["message"]
+
+    @pytest.mark.parametrize(
+        ("sql_stmt", "operation"),
+        [
+            ("UPDATE items SET name = 'new' WHERE id = 1;", "UPDATE"),
+            ("DELETE FROM items WHERE id = 1;", "DELETE"),
+        ],
+    )
+    def test_mysql_transactional_update_delete_uses_pending_before_commit_flow(
+        self, tmp_path, sql_stmt, operation
+    ):
+        from mcp_win_stdio.db import server as db_server
+
+        conn_info = {"name": "test_mysql", "engine": "mysql", "mode": "read_write", "env": "dev"}
+        mock_conn, mock_cur = self._mock_conn_and_cursor("mysql")
+        events = []
+        real_append = db_server._append_durable_audit_record
+        before_image = {
+            "operation": operation,
+            "table": "items",
+            "rows": [{"id": 1, "name": "old"}],
+            "cascaded_children": {},
+            "undo_supported": True,
+        }
+
+        def tracked_append(record):
+            events.append(("audit", record.get("audit_phase")))
+            return real_append(record)
+
+        def tracked_execute(stmt, *args):
+            if stmt == sql_stmt:
+                events.append(("sql", stmt))
+            elif stmt == "COMMIT;":
+                events.append(("commit", stmt))
+
+        mock_cur.execute.side_effect = tracked_execute
+        with (
+            patch.object(db_server, "DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"),
+            patch.object(db_server, "_get_connection", return_value=conn_info),
+            patch.object(db_server, "_get_mysql_client", return_value=mock_conn),
+            patch.object(db_server, "_capture_before_image", return_value=before_image),
+            patch.object(db_server, "_append_durable_audit_record", side_effect=tracked_append),
+        ):
+            result = db_server.execute_query(sql=sql_stmt, connection="test_mysql")
+
+        assert result["status"] == "SUCCESS"
+        assert result["auditComplete"] is True
+        assert result["undoSupported"] is True
+        assert events == [
+            ("sql", sql_stmt),
+            ("audit", "pending"),
+            ("commit", "COMMIT;"),
+            ("audit", "committed"),
+        ]
+
+
+

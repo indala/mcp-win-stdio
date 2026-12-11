@@ -47,20 +47,12 @@ Core Gateway Tools:
    - Fetches the complete parameter schema, types, and docstring for a specific tool.
    - Args: server (str), tool_name (str)
 
-6. call_server
-   - Preferred explicit server/tool execution route; activates the server and can invoke a tool.
-   - Args: server (str), tool (optional str), arguments (optional dict)
-
 7. call_tool
-   - Legacy-compatible tool execution route with smart routing and context normalization.
-   - Args: server (str), tool_name (str), arguments (optional dict)
+   - Executes a child tool directly; MWS starts or reuses its server automatically.
+   - Args: server (str), name (str), arguments (optional dict)
 
 8. get_active_sessions
    - Lists active warm child MCP processes, their PIDs, uptime, idle time, and tool call count.
-
-9. stop_server
-   - Gracefully shuts down a running child process to release RAM or file locks.
-   - Args: server (str)
 
 MCP Resources and Prompts:
 --------------------------------------------------------------------------------

@@ -222,106 +222,6 @@ def _register_context_session_cleanup(conn: Any, session_id: str) -> None:
         state[_CONTEXT_SESSION_CLEANUP_STATE_KEY] = session_id
 
 
-@mcp.tool()
-def call_server(
-    server: str,
-    tool: Optional[str] = None,
-    arguments: Optional[Union[Dict[str, Any], str]] = None,
-    stack: bool = True,
-    include_signatures: bool = True,
-    ctx: Optional[Context] = None,
-) -> Dict[str, Any]:
-    """
-    Select and stack target MCP server in session context, immediately returning
-    its tools, compact parameter signatures, active targets, and ready status.
-    If 'tool' is provided, validates child tool permissions and dynamically executes it.
-
-    Args:
-        server: Target MCP server name (e.g. 'db', 'excel', 'git', 'ssh', 'rag', 'word', 'tsc', 'arch', 'explorer').
-        tool: Optional tool name to execute directly on the target server.
-        arguments: Optional tool arguments if 'tool' is provided.
-        stack: Whether to set/stack this server as active in session context (default True).
-        include_signatures: Include compact parameter signatures for each tool (default True).
-    """
-    clean = canonicalize_server_name(server)
-    available = discover_available_servers()
-    if clean not in available:
-        return {
-            "isError": True,
-            "error": f"Unknown server '{server}'. Available servers: {list(available.keys())}",
-            "server": clean,
-        }
-
-    # Check granular scope filter for call_server target
-    from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
-
-    scope_filter = CURRENT_SCOPE_FILTER.get()
-    if scope_filter and not scope_filter.is_server_allowed(clean):
-        return {
-            "isError": True,
-            "error": f"Scope Denied: Server '{clean}' is not permitted by active scope.",
-            "server": clean,
-        }
-
-    # If child tool invocation is requested via call_server, enforce child permissions
-    if tool:
-        clean_tool = tool.strip()
-        from mcp_win_stdio.core.config import get_effective_mode
-        from mcp_win_stdio.core.permissions import check_tool_permission
-
-        eff_mode = get_effective_mode()
-        permitted, perm_err = check_tool_permission(clean, clean_tool, mode=eff_mode)
-        if not permitted:
-            return {
-                "isError": True,
-                "error": perm_err,
-                "server": clean,
-                "tool": clean_tool,
-            }
-
-        catalog_data = get_server_catalog(server=clean, include_tools=True)
-        raw_tools = catalog_data.get("servers", {}).get(clean, {}).get("tools", [])
-        srv_tools = [t if isinstance(t, str) else t.get("name") for t in raw_tools]
-        if srv_tools and clean_tool not in srv_tools:
-            return {
-                "isError": True,
-                "error": f"Tool '{clean_tool}' not found on server '{clean}'.",
-                "server": clean,
-                "tool": clean_tool,
-            }
-
-        return call_tool(name=clean_tool, arguments=arguments, server=clean, ctx=ctx)
-
-    sid = _resolve_session_id(ctx)
-    session = GLOBAL_CONTEXT.get_session(sid)
-    if stack:
-        session.set("server", clean)
-
-    catalog_data = get_server_catalog(
-        server=clean,
-        include_tools=True,
-        include_signatures=include_signatures,
-    )
-    server_info = catalog_data.get("servers", {}).get(clean, {})
-    tools = server_info.get("tools", [])
-
-    return {
-        "success": True,
-        "active_server": clean,
-        "status": server_info.get("status", "ready"),
-        "installed": server_info.get("installed", True),
-        "total_tools": len(tools),
-        "description": server_info.get("description", ""),
-        "active_context": session.snapshot(),
-        "tools": tools,
-        "message": f"Server '{clean}' active ({len(tools)} tools available). Subsequent call_tool calls can omit 'server'.",
-    }
-
-
-def use_server(server: str, ctx: Optional[Context] = None) -> Dict[str, Any]:
-    """Legacy compatibility redirect to call_server."""
-    return call_server(server=server, ctx=ctx)
-
 
 def _proxy_server_capability(server: str, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
     clean_server = canonicalize_server_name(server)
@@ -476,8 +376,6 @@ def manage_context(
       - 'list_sessions': Alias for 'session_info' (intentionally scoped to the caller's session to prevent cross-client session enumeration).
 
     Supported Types & Injection Scope:
-      - 'server':        Active MCP server namespace for call_tool routing (e.g. 'db', 'excel', 'ssh', 'git', 'arch').
-      - 'tool':          Active tool name for stacked call_tool fallback (e.g. 'read_query').
       - 'db_connection': Active database connection alias (injected into 'db' and 'excel-db').
       - 'ssh_host':      Active remote SSH host alias (injected into 'ssh').
       - 'workspace':     Active project/workspace directory (injected only into tools with workspace/directory params, and as terminal fallback).
@@ -487,6 +385,19 @@ def manage_context(
     act = action.lower().strip()
     sid = _resolve_session_id(ctx)
     session = GLOBAL_CONTEXT.get_session(sid)
+
+    if type and act != "clear":
+        norm_type = type.lower().strip()
+        if norm_type == "server":
+            return {
+                "status": "error",
+                "error": "Server activation context is not supported. Pass the server directly to call_tool.",
+            }
+        if norm_type == "tool":
+            return {
+                "status": "error",
+                "error": "Tool activation context is not supported. Pass 'name' directly to call_tool.",
+            }
 
     if act in ("list_sessions", "session_info"):
         now = time.time()
@@ -662,8 +573,8 @@ def list_servers(
 ) -> Dict[str, Any]:
     """
     Dynamically lists all available MCP servers or inspects a specific server.
-    Returns installed status, real-time execution status ('active' if running, 'inactive' if dormant),
-    dynamic tool counts, and capability descriptions.
+    Returns installed status, diagnostic process state ('active' if running, 'inactive' if dormant;
+    servers start on demand automatically via call_tool), dynamic tool counts, and capability descriptions.
 
     Args:
         server: Optional server name to inspect (e.g. 'excel', 'db', 'tsc'). When provided, only returns that server.
@@ -708,7 +619,7 @@ def describe_tool(
 ) -> Dict[str, Any]:
     """
     Get full parameter schema, data types, required fields, and docstring for a specific tool.
-    Do NOT pass server names (e.g. 'db', 'excel', 'ssh') as 'name'; to inspect a server, use call_server(server='db').
+    Pass the server name when a tool exists on multiple servers. Use search_tools for discovery.
 
     Args:
         name: The tool name to describe (e.g. 'read_query', 'get_workbook_info', 'ssh_exec').
@@ -744,7 +655,7 @@ def describe_tool(
             "server": clean_target,
             "description": srv_info.get("description", ""),
             "tool_count": len(tools_list),
-            "hint": f"To activate this server and view tools in context, call call_server(server='{clean_target}'). To describe a specific tool, pass its name, e.g. describe_tool(name='{sample_name}', server='{clean_target}').",
+            "hint": f"Search for a specific capability with search_tools, or describe a tool using describe_tool(name='{sample_name}', server='{clean_target}'). Execute it directly with call_tool(name='{sample_name}', server='{clean_target}', arguments={{...}}).",
             "available_tools": tools_list[:15],
             "has_more_tools": len(tools_list) > 15,
         }
@@ -817,15 +728,17 @@ def call_tool(
     forwards the execution, and returns structured results with context protection.
     Automatically normalizes parameter aliases and camelCase names.
 
-    Smart Routing & Context Stack:
-    - If 'server' is omitted, 'call_tool' automatically routes using the active server or tool catalog.
+    Routing & Context:
+    - If 'server' is omitted, 'call_tool' resolves a unique match from the tool catalog.
+    - If a tool exists on multiple servers, specify 'server' explicitly.
+    - Child servers are started on demand and reused automatically.
     - Contextual parameters ('connection', 'host', 'workspace', 'workbook') are auto-injected from session context.
     - Supports dot notation (e.g. 'db.read_query', 'excel.preview_sheet').
     - Accepts 'name' (primary) as well as legacy aliases ('tool_name', 'tool').
     - Sessions are isolated via transport-level session identity to prevent multi-agent crosstalk.
 
     Args:
-        name: The tool name to execute (e.g. 'read_query', 'preview_sheet', 'get_workbook_info'). Do NOT pass server names like 'db' or 'ssh' as the tool name; to explore a server, use call_server(server='db').
+        name: The tool name to execute (e.g. 'read_query', 'preview_sheet', 'get_workbook_info'). Use search_tools to discover names.
         arguments: Dictionary of arguments matching the tool's parameter schema.
         server: Optional target server name (e.g. 'db', 'excel', 'word', 'tsc', 'ssh', 'git', 'arch').
         tool_name: Alias for name.
@@ -871,12 +784,6 @@ def call_tool(
             "error": f"Invalid 'arguments' parameter: expected a dictionary/object, got {type(arguments).__name__}.",
         }
 
-    # Stacking fallback: check session stack for active tool if omitted
-    if not target_tool:
-        stacked_tool = session.get("tool") or session.get("active_tool")
-        if stacked_tool:
-            target_tool = str(stacked_tool).strip()
-
     # 1. Handle dot notation (e.g. 'db.read_query' or 'excel.preview_sheet')
     if "." in target_tool:
         prefix, actual_tool = target_tool.split(".", 1)
@@ -912,7 +819,7 @@ def call_tool(
             "isError": True,
             "error": f"'{target_tool}' is a sub-server, not a tool.",
             "server": confused_server,
-            "hint": f"To run a tool on '{confused_server}', specify the tool name. E.g.: call_tool(name='{sample_tool}', server='{confused_server}') or activate it first via call_server(server='{confused_server}').",
+            "hint": f"Run a child tool directly with call_tool(name='{sample_tool}', server='{confused_server}', arguments={{...}}), or search_tools(server='{confused_server}') to discover capabilities.",
             "available_tools": tools_list[:15],
             "total_tools": len(tools_list),
         }
@@ -923,34 +830,23 @@ def call_tool(
             "error": "Missing 'name' parameter. Please specify the name of the tool to execute (e.g. name='read_query').",
         }
 
-    # 3. If target_server is still missing, check active server context from session
-    active_ctx_server = session.get("server")
+    # 3. Resolve the target server from the global catalog. No active-server
+    # context is maintained; ambiguous tool names require an explicit server.
     if not target_server:
-        if active_ctx_server and active_ctx_server in available_servers:
-            candidates = find_servers_for_tool(target_tool)
-            if active_ctx_server in candidates:
-                target_server = active_ctx_server
-
-        # Otherwise resolve via unique global catalog match
-        if not target_server:
-            candidates = find_servers_for_tool(target_tool)
-            if len(candidates) == 1:
-                target_server = candidates[0]
-            elif len(candidates) > 1:
-                if active_ctx_server in candidates:
-                    target_server = active_ctx_server
-                else:
-                    return {
-                        "isError": True,
-                        "error": f"Tool '{target_tool}' exists on multiple servers: {candidates}. Please specify 'server' or call call_server('{candidates[0]}').",
-                        "candidate_servers": candidates,
-                        "active_server": active_ctx_server,
-                    }
-            else:
-                return {
-                    "isError": True,
-                    "error": f"Tool '{target_tool}' was not found on any registered MCP server. Use search_tools('{target_tool}') to find available tools.",
-                }
+        candidates = find_servers_for_tool(target_tool)
+        if len(candidates) == 1:
+            target_server = candidates[0]
+        elif len(candidates) > 1:
+            return {
+                "isError": True,
+                "error": f"Tool '{target_tool}' exists on multiple servers: {candidates}. Specify the 'server' parameter.",
+                "candidate_servers": candidates,
+            }
+        else:
+            return {
+                "isError": True,
+                "error": f"Tool '{target_tool}' was not found on any registered MCP server. Use search_tools('{target_tool}') to find available tools.",
+            }
 
     # 4. Context resolution: auto-inject contextual params (connection, host, workspace, workbook)
     meta = catalog_describe_tool(target_server, target_tool)
@@ -1210,36 +1106,6 @@ def get_active_sessions() -> List[Dict[str, Any]]:
     PID, uptime in seconds, idle duration, and total tool calls executed.
     """
     return GLOBAL_POOL.get_active_sessions()
-
-
-@mcp.tool()
-def stop_server(server: str) -> Dict[str, Any]:
-    """
-    Gracefully shuts down an active warm child MCP process to immediately release RAM and file locks.
-
-    Args:
-        server: Server name to terminate (e.g. 'excel', 'db').
-    """
-    from mcp_win_stdio.core.config import get_effective_mode
-    from mcp_win_stdio.core.permissions import check_tool_permission
-
-    eff_mode = get_effective_mode()
-    permitted, perm_err = check_tool_permission("gateway", "stop_server", mode=eff_mode)
-    if not permitted:
-        return {
-            "isError": True,
-            "error": perm_err,
-            "server": "gateway",
-            "tool": "stop_server",
-        }
-
-    clean_server = canonicalize_server_name(server)
-    stopped = GLOBAL_POOL.stop_server(clean_server)
-    return {
-        "server": clean_server,
-        "stopped": stopped,
-        "message": f"Server '{clean_server}' process terminated." if stopped else f"Server '{clean_server}' was not running.",
-    }
 
 
 @mcp.tool()

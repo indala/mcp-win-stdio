@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-win-stdio-terminal"
-version = "0.5.7"
+version = "0.5.8"
 description = "Windows-optimized Workspace Terminal MCP server: multi-shell execution, session-isolated workspace context, sequential steps, and bounded process lifecycle."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp-win-stdio>=0.5.7",
+    "mcp-win-stdio>=0.5.8",
     "mcp>=2.0.0",
     "typing-extensions>=4.6.0",
 ]

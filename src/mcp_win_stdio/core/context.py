@@ -1,9 +1,8 @@
 """
 Session Context Manager for mcp-win-stdio (mws).
 Provides in-memory, typed, session-isolated context stacking across AI agents.
-Allows agents to set or push active targets (database connections, SSH hosts,
-workspaces, workbooks, servers) once and have subsequent tool invocations
-inherit those values automatically without argument repetition or cross-agent pollution.
+Allows agents to set or push reusable resource context (database connections, SSH hosts,
+workspaces, workbooks, and terminal configuration) without cross-agent pollution.
 """
 
 import copy
@@ -12,8 +11,6 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 SUPPORTED_CONTEXT_TYPES = {
-    "server": "Active MCP server namespace (e.g. 'db', 'excel', 'ssh', 'git')",
-    "tool": "Active tool name for stacked execution (e.g. 'execute_query', 'read_query')",
     "db_connection": "Active database connection alias (e.g. 'postgres_prod', 'ijitest')",
     "ssh_host": "Active SSH remote host alias (e.g. 'hostinger-prod', 'staging')",
     "workspace": "Active workspace or repository directory path",

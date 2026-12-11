@@ -205,7 +205,6 @@ def test_call_tool_json_string_argument_parsing():
 def test_call_tool_stacking_fallback():
     # If tool is omitted, it should fall back to session's stacked active tool
     session = SessionContext(session_id="agent_stack_test")
-    session.set("server", "db")
     session.set("tool", "read_query")
 
     with patch("mcp_win_stdio.server.server.GLOBAL_CONTEXT") as mock_ctx:

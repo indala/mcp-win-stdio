@@ -29,7 +29,7 @@ It is built for developers and teams who use AI coding assistants and desktop/we
 
 1. **MCP tool bloat:** Connecting many MCP servers directly to an AI client floods the model's context window with hundreds of tool schemas on every turn. MWS keeps the upfront surface small (`mws server`) and resolves schemas only when an agent searches for or describes a tool.
 2. **Repeated MCP configuration across AI clients:** Instead of duplicating server commands, paths, and credentials across Claude Desktop, Cursor, Gemini CLI, Windsurf, and Kiro, you configure MWS once and point each client to `mws server`.
-3. **Difficult server lifecycle management:** Separate stdio servers stay running or fail silently across clients. MWS pools child processes, tracks live PIDs/idle times, reaps idle servers, and supports explicit `stop_server` cleanup and Windows Job Object process-tree termination.
+3. **Difficult server lifecycle management:** Separate stdio servers stay running or fail silently across clients. MWS pools child processes, tracks live PIDs/idle times, reaps idle servers, and manages graceful process cleanup internally with Windows Job Object process-tree termination.
 4. **Managing credentials and environment variables:** MWS keeps connection profiles, SSH hosts, and foreign MCP environment maps inside `~/.mcp-win-stdio/` and `./.mws/` rather than scattering secrets across client JSON files.
 5. **Lack of centralized control over local MCP servers:** Local-first execution, permission ceilings (`read_only` default on remote tunnels), granular `ToolScopeFilter` rules, and audit logging sit in one enforcement layer before any child tool runs.
 
@@ -64,10 +64,10 @@ MWS separates **gateway orchestration** from **child-server execution**. Your AI
 +-----------------------------------+ +---------------------------------+
 ```
 
-- **Gateway architecture:** `mws server` exposes 21 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `plan_engineering_task`, `create_engineering_report`, `call_tool`, `call_server`, `manage_context`, `stop_server`, `get_active_sessions`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, `parallel_execute`, plus MCP resource and prompt proxies).
+- **Gateway architecture:** `mws server` exposes 19 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `plan_engineering_task`, `create_engineering_report`, `call_tool`, `manage_context`, `get_active_sessions`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, `parallel_execute`, plus MCP resource and prompt proxies).
 - **Bounded parallel execution:** `parallel_execute` runs up to 32 independent or dependency-linked child calls through the existing DAG scheduler. Independent cross-server calls can overlap; same-server calls overlap only for explicitly audited parallel-safe tools. Unknown tools remain serialized. Every child call passes through the normal gateway permission, scope, and session-context checks.
 - **Intent-based engineering planning:** `plan_engineering_task` turns a natural-language audit, investigation, feature, security, performance, or testing objective into a staged plan grounded in installed server capabilities. It is planning-only and never executes child tools. `create_engineering_report` validates agent-collected evidence, project-relative source references, linked findings, test outcomes, and unresolved questions, then writes durable Markdown and JSON reports under `.mws/reports/engineering/`.
-- **On-demand discovery and execution:** Tool schemas are cached cleanly and queried with `search_tools` / `describe_tool`. Child servers are spawned only when `call_tool`, `call_server`, or capability proxies target them.
+- **On-demand discovery and execution:** Tool schemas are cached cleanly and queried with `search_tools` / `describe_tool`. Child servers are spawned on demand when `call_tool` or capability proxies target them.
 - **Child servers remain separate:** Each built-in or foreign server runs in its own isolated stdio subprocess and can also be launched directly with `mws run <server>`.
 - **Session-isolated context:** `SessionContext` stores active database connections, SSH hosts, workbooks, Terminal shell/env settings, and Workspace Aliases per transport session—never in child-server globals.
 
@@ -260,7 +260,7 @@ mws mcp remove filesystem
 
 - **Configuration file:** `%USERPROFILE%\.mcp-win-stdio\foreign_mcp.json` using the standard `mcpServers` JSON structure (`command`, `args`, optional `env`, `cwd`, `description`, and `disabled`).
 - **Validation & collision protection:** `add` and `edit` spawn the server and verify `initialize` + `tools/list` before saving. Canonicalized name collisions with built-in servers, plugins, or existing foreign entries are rejected.
-- **Gateway proxying & security:** Enabled foreign servers appear in `list_servers` and run via `call_tool` / `call_server` / `stop_server`. Because MWS cannot statically classify third-party tools as read-only, foreign MCP tools are fail-closed in `read_only` mode and require `--mode read_write` (and authentication on tunnels).
+- **Gateway proxying & security:** Enabled foreign servers appear in `list_servers` and run via `call_tool`; child-process lifecycle is managed internally by MWS. Because MWS cannot statically classify third-party tools as read-only, foreign MCP tools are fail-closed in `read_only` mode and require `--mode read_write` (and authentication on tunnels).
 
 ### Custom Python Plugins
 
@@ -346,7 +346,7 @@ Full threat model and implementation details live in [Security Architecture & De
 ## Troubleshooting, FAQ & Contributing
 
 - **`mws` command not found after `pip install`:** Run `python -m mcp_win_stdio.cli doctor --fix-path` and restart your terminal.
-- **Child server fails or hangs:** Inspect with `mws doctor`, check `get_active_sessions`, or reset a warm child process with `stop_server`.
+- **Child server fails or hangs:** Inspect with `mws doctor` and `get_active_sessions`. For manual local maintenance, use the administrative CLI command `mws server stop <server>`.
 - **Why didn't `cd` persist across two `terminal_run` calls?** Each `terminal_run` runs in a fresh subprocess. Use `terminal_workspace_add` / `terminal_workspace_select` (or `terminal_run(..., workspace="alias")`) for repositories, and `steps` for short multi-command sequences.
 - **Documentation & Governance:**
   - [Complete Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)

@@ -553,15 +553,7 @@ def test_oauth_permission_ceiling_enforcement():
         init_resp = client_ro.post("/mcp", json=init_payload, headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"})
         sess_id = init_resp.headers.get("mcp-session-id")
 
-        # Mutating tool (stop_server) MUST be blocked because server ceiling is read_only!
-        call_mut = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "stop_server", "arguments": {"server": "excel"}},
-        }
-        resp_mut = client_ro.post("/mcp", json=call_mut, headers={"Authorization": f"Bearer {token}", "mcp-session-id": sess_id, "Accept": "application/json, text/event-stream"})
-        assert "Permission Denied" in resp_mut.text
+        assert 'stop_server' not in mcp._tool_manager._tools
 
 
 def test_oauth_unauthenticated_mcp_returns_401_with_www_authenticate():

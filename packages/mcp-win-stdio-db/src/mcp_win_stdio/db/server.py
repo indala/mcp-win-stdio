@@ -341,6 +341,446 @@ def _hydrate_conn_info(entry: Union[str, Dict[str, Any]], name: str, url: str) -
     return info
 
 
+class AuditPersistenceError(Exception):
+    """Raised when a required audit record cannot be serialized or durably stored."""
+
+    def __init__(self, message: str, *, audit_id: Optional[str] = None, phase: Optional[str] = None):
+        super().__init__(message)
+        self.audit_id = audit_id
+        self.phase = phase
+
+
+class CommitOutcomeUnknownError(Exception):
+    """Raised when commit() fails and the transaction's commit state cannot be confirmed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        audit_id: str,
+        protection: str,
+        original_error: Exception,
+    ):
+        super().__init__(message)
+        self.audit_id = audit_id
+        self.protection = protection
+        self.original_error = original_error
+
+
+def _new_audit_id() -> str:
+    return f"aud_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+
+def _audit_file_path() -> Path:
+    return DB_CONNECTIONS_FILE.parent / "db_audit.jsonl"
+
+
+def _prepare_audit_directory() -> Path:
+    """Create the audit directory. Failures must surface; they are not optional."""
+    ensure_workspace_dirs()
+    audit_file = _audit_file_path()
+    audit_file.parent.mkdir(parents=True, exist_ok=True)
+    return audit_file
+
+
+def _append_durable_audit_record(record: Dict[str, Any]) -> None:
+    """Append one JSONL audit line and fsync it. Never coerce unknown values with default=str."""
+    audit_id = record.get("audit_id") if isinstance(record.get("audit_id"), str) else None
+    phase = record.get("audit_phase") if isinstance(record.get("audit_phase"), str) else None
+    try:
+        payload = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+    except (TypeError, ValueError) as exc:
+        raise AuditPersistenceError(
+            f"Audit record could not be serialized without lossy conversion: {exc}",
+            audit_id=audit_id,
+            phase=phase,
+        ) from exc
+    try:
+        audit_file = _prepare_audit_directory()
+    except Exception as exc:
+        raise AuditPersistenceError(
+            f"Audit directory could not be created: {exc}",
+            audit_id=audit_id,
+            phase=phase,
+        ) from exc
+    try:
+        with open(audit_file, "a", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception as exc:
+        raise AuditPersistenceError(
+            f"Audit record could not be durably written: {exc}",
+            audit_id=audit_id,
+            phase=phase,
+        ) from exc
+
+
+def _snapshot_is_undo_protected(before_image: Optional[Dict[str, Any]], engine: str) -> bool:
+    if not before_image or before_image.get("undo_supported", True) is False:
+        return False
+    if engine == "mysql":
+        return bool(before_image.get("rows"))
+    return bool(before_image.get("rows") or before_image.get("cascaded_children"))
+
+
+def _undo_protection_for(
+    before_image: Optional[Dict[str, Any]], accept_no_undo: bool, engine: str
+) -> str:
+    if _snapshot_is_undo_protected(before_image, engine):
+        return "protected"
+    if accept_no_undo:
+        return "accepted_no_undo"
+    return "not_applicable"
+
+
+def _build_mutation_audit_record(
+    *,
+    audit_id: str,
+    connection: str,
+    sql: str,
+    rows_affected: int,
+    dry_run: bool,
+    status: str,
+    phase: str,
+    outcome: str,
+    protection: str,
+    duration_ms: float = 0.0,
+    before_image: Optional[Dict[str, Any]] = None,
+    include_before_image: bool = False,
+) -> Dict[str, Any]:
+    record: Dict[str, Any] = {
+        "audit_id": audit_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "connection": connection,
+        "sql": sql,
+        "rows_affected": rows_affected,
+        "dry_run": dry_run,
+        "status": status,
+        "duration_ms": round(duration_ms, 2),
+        "audit_phase": phase,
+        "mutation_outcome": outcome,
+        "undo_protection": protection,
+    }
+    if include_before_image and protection == "protected":
+        if not isinstance(before_image, dict):
+            raise AuditPersistenceError(
+                "Undo-protected mutation is missing a complete before-image.",
+                audit_id=audit_id,
+                phase=phase,
+            )
+        try:
+            record["before_image"] = _encode_before_image(before_image)
+        except (TypeError, ValueError) as exc:
+            raise AuditPersistenceError(
+                f"Before-image could not be serialized without lossy conversion: {exc}",
+                audit_id=audit_id,
+                phase=phase,
+            ) from exc
+    return record
+
+
+def _audit_persistence_failure_response(
+    exc: AuditPersistenceError, connection: str
+) -> Dict[str, Any]:
+    return {
+        "error": True,
+        "isError": True,
+        "connection": connection,
+        "committed": False,
+        "undoSupported": False,
+        "auditComplete": False,
+        "auditDurable": False,
+        "auditPhase": exc.phase,
+        "message": str(exc),
+    }
+
+
+def _commit_outcome_unknown_response(
+    exc: CommitOutcomeUnknownError, connection: str
+) -> Dict[str, Any]:
+    return {
+        "error": True,
+        "isError": True,
+        "connection": connection,
+        "committed": None,
+        "commitOutcomeUnknown": True,
+        "undoSupported": False,
+        "auditId": exc.audit_id,
+        "auditPhase": "unknown",
+        "mutationOutcome": "commit_outcome_unknown",
+        "auditComplete": False,
+        "auditDurable": True,
+        "undoProtection": exc.protection,
+        "message": (
+            f"Database commit raised an error ({exc}); the commit outcome is unknown and cannot be "
+            "assumed rolled back. The pending audit record is durable; reconcile the database state "
+            "before retrying or attempting undo_query."
+        ),
+    }
+
+
+def _incomplete_audit_response(audit_result: Dict[str, Any], connection: str) -> Dict[str, Any]:
+    return {
+        "error": True,
+        "isError": True,
+        "connection": connection,
+        "committed": True,
+        "undoSupported": False,
+        "auditId": audit_result.get("auditId"),
+        "auditPhase": "pending",
+        "auditComplete": False,
+        "auditDurable": True,
+        "undoProtection": audit_result.get("undoProtection"),
+        "auditError": audit_result.get("auditError"),
+        "message": audit_result.get("message"),
+    }
+
+
+def _apply_durable_audit(res_obj: Dict[str, Any], audit_result: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge a durable-audit result. An incomplete final status is never reported as undoable."""
+    res_obj["auditId"] = audit_result.get("auditId")
+    res_obj["auditPhase"] = audit_result.get("auditPhase")
+    res_obj["auditComplete"] = audit_result.get("auditComplete")
+    res_obj["auditDurable"] = audit_result.get("auditDurable")
+    res_obj["undoProtection"] = audit_result.get("undoProtection")
+    res_obj["committed"] = audit_result.get("committed", False)
+    if not audit_result.get("auditComplete"):
+        res_obj["error"] = True
+        res_obj["isError"] = True
+        res_obj["undoSupported"] = False
+        res_obj["committed"] = True
+        res_obj["auditPhase"] = "pending"
+        res_obj["message"] = audit_result.get("message")
+        res_obj["auditError"] = audit_result.get("auditError")
+    return res_obj
+
+
+def _finish_mutation_audit(
+    *,
+    audit_id: str,
+    connection: str,
+    sql: str,
+    rows_affected: int,
+    status: str,
+    protection: str,
+    before_image: Optional[Dict[str, Any]],
+    duration_ms: float = 0.0,
+) -> Dict[str, Any]:
+    """Append the post-commit status line. Failure leaves the pending line as the durable record."""
+    try:
+        _append_durable_audit_record(
+            _build_mutation_audit_record(
+                audit_id=audit_id,
+                connection=connection,
+                sql=sql,
+                rows_affected=rows_affected,
+                dry_run=False,
+                status=status,
+                phase="committed",
+                outcome="committed",
+                protection=protection,
+                duration_ms=duration_ms,
+                before_image=before_image,
+                include_before_image=False,
+            )
+        )
+    except AuditPersistenceError as exc:
+        return {
+            "auditId": audit_id,
+            "auditPhase": "pending",
+            "auditComplete": False,
+            "auditDurable": True,
+            "undoProtection": protection,
+            "committed": True,
+            "auditError": str(exc),
+            "message": (
+                "The database mutation committed, but the final audit-status record could not be persisted. "
+                "The pending audit record is durable and is not a completed undo snapshot. "
+                "Reconcile it before attempting undo_query."
+            ),
+        }
+    return {
+        "auditId": audit_id,
+        "auditPhase": "committed",
+        "auditComplete": True,
+        "auditDurable": True,
+        "undoProtection": protection,
+        "committed": True,
+    }
+
+
+def _persist_pending_mutation_audit(
+    *,
+    connection: str,
+    sql: str,
+    rows_affected: int,
+    status: str,
+    before_image: Optional[Dict[str, Any]],
+    accept_no_undo: bool,
+    engine: str,
+    duration_ms: float = 0.0,
+    audit_id: Optional[str] = None,
+) -> Tuple[str, str]:
+    protection = _undo_protection_for(before_image, accept_no_undo, engine)
+    eff_audit_id = audit_id or _new_audit_id()
+    _append_durable_audit_record(
+        _build_mutation_audit_record(
+            audit_id=eff_audit_id,
+            connection=connection,
+            sql=sql,
+            rows_affected=rows_affected,
+            dry_run=False,
+            status=status,
+            phase="pending",
+            outcome="pending",
+            protection=protection,
+            duration_ms=duration_ms,
+            before_image=before_image,
+            include_before_image=True,
+        )
+    )
+    return eff_audit_id, protection
+
+
+def _mark_audit_failed(
+    audit_id: str,
+    connection: str,
+    sql: str,
+    status: str,
+    protection: str,
+) -> None:
+    _append_durable_audit_record(
+        _build_mutation_audit_record(
+            audit_id=audit_id,
+            connection=connection,
+            sql=sql,
+            rows_affected=-1,
+            dry_run=False,
+            status=status,
+            phase="failed",
+            outcome="rolled_back",
+            protection=protection,
+            include_before_image=False,
+        )
+    )
+
+
+def _mark_audit_unknown(
+    audit_id: str,
+    connection: str,
+    sql: str,
+    status: str,
+    protection: str,
+    *,
+    outcome: str = "commit_outcome_unknown",
+) -> None:
+    _append_durable_audit_record(
+        _build_mutation_audit_record(
+            audit_id=audit_id,
+            connection=connection,
+            sql=sql,
+            rows_affected=-1,
+            dry_run=False,
+            status=status,
+            phase="unknown",
+            outcome=outcome,
+            protection=protection,
+            include_before_image=False,
+        )
+    )
+
+
+def _mark_audit_partial(
+    audit_id: str,
+    connection: str,
+    sql: str,
+    status: str,
+    protection: str,
+) -> None:
+    _append_durable_audit_record(
+        _build_mutation_audit_record(
+            audit_id=audit_id,
+            connection=connection,
+            sql=sql,
+            rows_affected=-1,
+            dry_run=False,
+            status=status,
+            phase="partial",
+            outcome="partial_commit_possible",
+            protection=protection,
+            include_before_image=False,
+        )
+    )
+
+
+def _commit_with_required_audit(
+    *,
+    connection: str,
+    sql: str,
+    rows_affected: int,
+    status: str,
+    before_image: Optional[Dict[str, Any]],
+    accept_no_undo: bool,
+    engine: str,
+    commit: Any,
+    rollback: Any,
+    duration_ms: float = 0.0,
+) -> Dict[str, Any]:
+    """Persist the pending audit, then commit. A failed pending write rolls the mutation back."""
+    try:
+        audit_id, protection = _persist_pending_mutation_audit(
+            connection=connection,
+            sql=sql,
+            rows_affected=rows_affected,
+            status=status,
+            before_image=before_image,
+            accept_no_undo=accept_no_undo,
+            engine=engine,
+            duration_ms=duration_ms,
+        )
+    except AuditPersistenceError:
+        try:
+            rollback()
+        except Exception:
+            pass
+        raise
+    try:
+        commit()
+    except Exception as commit_exc:
+        try:
+            rollback()
+        except Exception:
+            pass
+        try:
+            _mark_audit_unknown(
+                audit_id,
+                connection,
+                sql,
+                "COMMIT OUTCOME UNKNOWN",
+                protection,
+                outcome="commit_outcome_unknown",
+            )
+        except AuditPersistenceError:
+            pass
+        raise CommitOutcomeUnknownError(
+            str(commit_exc),
+            audit_id=audit_id,
+            protection=protection,
+            original_error=commit_exc,
+        ) from commit_exc
+    return _finish_mutation_audit(
+        audit_id=audit_id,
+        connection=connection,
+        sql=sql,
+        rows_affected=rows_affected,
+        status=status,
+        protection=protection,
+        before_image=before_image,
+        duration_ms=duration_ms,
+    )
+
+
 def _log_statement_audit(
     connection: str,
     sql: str,
@@ -350,29 +790,132 @@ def _log_statement_audit(
     duration_ms: float = 0.0,
     before_image: Optional[Dict[str, Any]] = None,
     audit_id: Optional[str] = None,
+    audit_phase: Optional[str] = None,
+    mutation_outcome: Optional[str] = None,
+    undo_protection: Optional[str] = None,
 ) -> str:
-    """Append non-SELECT SQL execution records to persistent ~/.mcp-win-stdio/db_audit.jsonl."""
-    eff_audit_id = audit_id or f"aud_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    try:
-        ensure_workspace_dirs()
-        audit_file = DB_CONNECTIONS_FILE.parent / "db_audit.jsonl"
-        record: Dict[str, Any] = {
-            "audit_id": eff_audit_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "connection": connection,
-            "sql": sql,
-            "rows_affected": rows_affected,
-            "dry_run": dry_run,
-            "status": status,
-            "duration_ms": round(duration_ms, 2),
-        }
-        if before_image:
+    """Append one durable audit line. Raises AuditPersistenceError instead of swallowing it."""
+    eff_audit_id = audit_id or _new_audit_id()
+    record: Dict[str, Any] = {
+        "audit_id": eff_audit_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "connection": connection,
+        "sql": sql,
+        "rows_affected": rows_affected,
+        "dry_run": dry_run,
+        "status": status,
+        "duration_ms": round(duration_ms, 2),
+    }
+    if audit_phase is not None:
+        record["audit_phase"] = audit_phase
+    if mutation_outcome is not None:
+        record["mutation_outcome"] = mutation_outcome
+    if undo_protection is not None:
+        record["undo_protection"] = undo_protection
+    if before_image:
+        try:
             record["before_image"] = _encode_before_image(before_image)
-        with open(audit_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, default=str) + "\n")
-    except Exception:
-        pass
+        except (TypeError, ValueError) as exc:
+            raise AuditPersistenceError(
+                f"Before-image could not be serialized without lossy conversion: {exc}",
+                audit_id=eff_audit_id,
+                phase=audit_phase,
+            ) from exc
+    _append_durable_audit_record(record)
     return eff_audit_id
+
+
+def _record_noncommitting_audit(
+    connection: str,
+    sql: str,
+    rows_affected: int,
+    status: str,
+    *,
+    before_image: Optional[Dict[str, Any]] = None,
+    undo_protection: str = "not_applicable",
+    phase: str = "dry_run",
+    outcome: str = "rolled_back",
+) -> Optional[Dict[str, Any]]:
+    """Record a rolled-back or validated statement. Returns an error payload, or None on success."""
+    try:
+        _log_statement_audit(
+            connection,
+            sql,
+            rows_affected,
+            True,
+            status,
+            before_image=before_image,
+            audit_phase=phase,
+            mutation_outcome=outcome,
+            undo_protection=undo_protection,
+        )
+    except AuditPersistenceError as exc:
+        return {
+            "error": True,
+            "isError": True,
+            "auditComplete": False,
+            "auditDurable": False,
+            "undoSupported": False,
+            "committed": False,
+            "auditError": str(exc),
+            "message": str(exc),
+        }
+    return None
+
+
+def _fold_audit_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Collapse JSONL lines that share an audit_id. Later lines overlay earlier ones.
+
+    A completion line may omit before_image; the pending line's image is kept.
+    """
+    folded: Dict[str, Dict[str, Any]] = {}
+    last_pos: Dict[str, int] = {}
+    for index, rec in enumerate(records):
+        audit_id = rec.get("audit_id")
+        key = audit_id if isinstance(audit_id, str) and audit_id else f"__line_{index}"
+        if key not in folded:
+            folded[key] = dict(rec)
+        else:
+            previous_image = folded[key].get("before_image")
+            folded[key].update(rec)
+            if "before_image" not in rec and previous_image is not None:
+                folded[key]["before_image"] = previous_image
+        last_pos[key] = index
+    order = sorted(folded, key=lambda item: last_pos[item])
+    return [folded[key] for key in order]
+
+
+def _audit_record_undo_block(rec: Dict[str, Any]) -> Optional[str]:
+    """Return why this effective audit record must not be treated as safely undoable."""
+    phase = rec.get("audit_phase")
+    outcome = rec.get("mutation_outcome")
+    protection = rec.get("undo_protection")
+    audit_id = rec.get("audit_id", "unknown")
+    if rec.get("dry_run") is True or phase == "dry_run":
+        return f"Audit record '{audit_id}' is a dry run and does not represent a committed mutation."
+    if phase in ("pending", "failed", "rolled_back", "unknown", "partial") or outcome in (
+        "pending",
+        "rolled_back",
+        "not_executed",
+        "commit_outcome_unknown",
+        "partial_commit_possible",
+    ):
+        state = phase or outcome
+        return (
+            f"Audit record '{audit_id}' is {state} and is not a completed undo snapshot. "
+            "Reconcile it before attempting undo_query."
+        )
+    if protection == "accepted_no_undo":
+        return (
+            f"Audit record '{audit_id}' is an explicitly accepted no-undo mutation. "
+            "It is not reversible through undo_query."
+        )
+    if phase == "committed" and protection not in (None, "protected"):
+        return (
+            f"Audit record '{audit_id}' is committed without undo protection "
+            f"('{protection}') and cannot be reversed through undo_query."
+        )
+    return None
 
 
 def _clean_sql_comments(sql: str) -> str:
@@ -669,6 +1212,38 @@ def _is_ddl_statement(sql: str) -> bool:
     return bool(
         re.match(
             r"^\s*(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|DO|COMMENT|GRANT|REVOKE)\b",
+            cleaned,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_mysql_implicit_commit_statement(sql: str) -> bool:
+    """Return True if a statement can cause an implicit commit in MySQL."""
+    if _is_ddl_statement(sql):
+        return True
+    cleaned = _clean_sql_comments(sql)
+    return bool(
+        re.match(
+            r"^\s*(?:"
+            # Account-management statements
+            r"CREATE\s+USER|ALTER\s+USER|DROP\s+USER|RENAME\s+USER|"
+            r"SET\s+(?:PASSWORD|DEFAULT\s+ROLE)\b|"
+            # Transaction-control and locking statements
+            r"START\s+TRANSACTION|BEGIN|COMMIT|LOCK\s+TABLES|UNLOCK\s+TABLES|"
+            r"XA\s+(?:START|BEGIN|END|PREPARE|COMMIT|ROLLBACK|RECOVER)|"
+            r"SET\s+(?:@@?(?:session\.)?)?autocommit\s*=\s*(?:1|ON|TRUE)\b|"
+            # Table maintenance, administration, and plugin/component statements
+            r"ANALYZE\s+TABLE|CHECK\s+TABLE|OPTIMIZE\s+TABLE|REPAIR\s+TABLE|"
+            r"CACHE\s+INDEX|LOAD\s+INDEX|IMPORT\s+TABLE|"
+            r"FLUSH|RESET|"
+            r"INSTALL\s+(?:PLUGIN|COMPONENT)|UNINSTALL\s+(?:PLUGIN|COMPONENT)|"
+            # Replication statements
+            r"START\s+(?:SLAVE|REPLICA|GROUP_REPLICATION)|"
+            r"STOP\s+(?:SLAVE|REPLICA|GROUP_REPLICATION)|"
+            r"CHANGE\s+(?:MASTER|REPLICATION)|"
+            r"PURGE\s+(?:BINARY|MASTER)\s+LOGS"
+            r")\b",
             cleaned,
             re.IGNORECASE,
         )
@@ -3213,8 +3788,14 @@ def execute_query(
 
     # Never execute destructive DDL or MySQL DDL (which implicitly commits) on dry_run=True
     if effective_dry_run and (destructive_hits or (info.get("engine") == "mysql" and has_ddl)):
-        _log_statement_audit(conn_name, sql, -1, True, "DRY RUN VALIDATED (NOT EXECUTED)")
-        return {
+        audit_problem = _record_noncommitting_audit(
+            conn_name,
+            sql,
+            -1,
+            "DRY RUN VALIDATED (NOT EXECUTED)",
+            undo_protection="not_applicable",
+        )
+        validated = {
             "connection": conn_name,
             "dryRun": True,
             "executed": False,
@@ -3230,6 +3811,9 @@ def execute_query(
                 "undo_query; recovery once committed requires a suitable backup or other recovery mechanism."
             ),
         }
+        if audit_problem:
+            validated.update(audit_problem)
+        return validated
 
     # Fail closed on live destructive/ambiguous DDL unless allow_destructive_ddl=True
     if cfg_safe_writes and not effective_dry_run and destructive_hits and not effective_allow_destructive_ddl:
@@ -3306,6 +3890,8 @@ def execute_query(
             if is_drop_db:
                 conn.autocommit = True
 
+            implicit_audit_id = None
+            implicit_protection = "not_applicable"
             try:
                 with conn.cursor() as cur:
                     set_scope = "SET" if is_drop_db else "SET LOCAL"
@@ -3340,6 +3926,27 @@ def execute_query(
                                 ),
                             }
 
+                    implicit_commit = bool(is_drop_db)
+                    implicit_audit_id = None
+                    implicit_protection = "not_applicable"
+                    if implicit_commit and not effective_dry_run:
+                        try:
+                            implicit_audit_id, implicit_protection = _persist_pending_mutation_audit(
+                                connection=info["name"],
+                                sql=single_sql,
+                                rows_affected=-1,
+                                status="PENDING",
+                                before_image=before_img,
+                                accept_no_undo=effective_accept_no_undo,
+                                engine="postgres",
+                            )
+                        except AuditPersistenceError as audit_exc:
+                            try:
+                                conn.rollback()
+                            except Exception:
+                                pass
+                            return _audit_persistence_failure_response(audit_exc, info["name"])
+
                     if params:
                         cur.execute(single_sql, tuple(params))
                     else:
@@ -3358,7 +3965,16 @@ def execute_query(
 
                     if effective_dry_run:
                         conn.rollback()
-                        _log_statement_audit(info["name"], single_sql, rowcount, True, f"{status} (ROLLED BACK)", before_image=before_img)
+                        audit_problem = _record_noncommitting_audit(
+                            info["name"],
+                            single_sql,
+                            rowcount,
+                            f"{status} (ROLLED BACK)",
+                            before_image=before_img,
+                            undo_protection=_undo_protection_for(
+                                before_img, effective_accept_no_undo, "postgres"
+                            ),
+                        )
                         res_obj = {
                             "connection": info["name"],
                             "dryRun": True,
@@ -3386,16 +4002,41 @@ def execute_query(
                             res_obj["columns"] = cols_ret
                         if dups_ret:
                             res_obj["warning"] = f"Duplicate column names in RETURNING clause: {dups_ret}."
+                        if audit_problem:
+                            res_obj.update(audit_problem)
                         return res_obj
                     else:
-                        if not is_drop_db:
-                            conn.commit()
-                        audit_id = _log_statement_audit(info["name"], single_sql, rowcount, False, status, before_image=before_img)
+                        try:
+                            if implicit_commit:
+                                audit_result = _finish_mutation_audit(
+                                    audit_id=implicit_audit_id or _new_audit_id(),
+                                    connection=info["name"],
+                                    sql=single_sql,
+                                    rows_affected=rowcount,
+                                    status=status,
+                                    protection=implicit_protection,
+                                    before_image=before_img,
+                                )
+                            else:
+                                audit_result = _commit_with_required_audit(
+                                    connection=info["name"],
+                                    sql=single_sql,
+                                    rows_affected=rowcount,
+                                    status=status,
+                                    before_image=before_img,
+                                    accept_no_undo=effective_accept_no_undo,
+                                    engine="postgres",
+                                    commit=conn.commit,
+                                    rollback=conn.rollback,
+                                )
+                        except AuditPersistenceError as audit_exc:
+                            return _audit_persistence_failure_response(audit_exc, info["name"])
+                        except CommitOutcomeUnknownError as unknown_exc:
+                            return _commit_outcome_unknown_response(unknown_exc, info["name"])
                         res_obj = {
                             "connection": info["name"],
                             "status": status,
                             "rowCount": rowcount,
-                            "auditId": audit_id,
                         }
                         if eff_lock_ms is not None and eff_lock_ms > 0:
                             res_obj["lockTimeoutMs"] = int(eff_lock_ms)
@@ -3435,12 +4076,25 @@ def execute_query(
                             res_obj["columns"] = cols_ret
                         if dups_ret:
                             res_obj["warning"] = f"Duplicate column names in RETURNING clause: {dups_ret}."
-                        return res_obj
+                        return _apply_durable_audit(res_obj, audit_result)
+            except AuditPersistenceError as audit_exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                return _audit_persistence_failure_response(audit_exc, info["name"])
             except Exception as e:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
+                if implicit_audit_id:
+                    try:
+                        _mark_audit_failed(
+                            implicit_audit_id, info["name"], single_sql, "FAILED", implicit_protection
+                        )
+                    except AuditPersistenceError:
+                        pass
                 return _format_db_error(e, "postgres", single_sql)
             finally:
                 if is_drop_db:
@@ -3458,6 +4112,8 @@ def execute_query(
 
             prev_lock_wait: Optional[int] = None
             applied_lock_sec: Optional[int] = None
+            mysql_audit_id = None
+            mysql_protection = "not_applicable"
             try:
                 with conn.cursor() as cur:
                     if eff_lock_ms is not None and eff_lock_ms > 0:
@@ -3499,6 +4155,25 @@ def execute_query(
                                 ),
                             }
 
+                    mysql_implicit = bool(destructive_hits) or _is_mysql_implicit_commit_statement(single_sql)
+                    if mysql_implicit and not effective_dry_run:
+                        try:
+                            mysql_audit_id, mysql_protection = _persist_pending_mutation_audit(
+                                connection=info["name"],
+                                sql=single_sql,
+                                rows_affected=-1,
+                                status="PENDING",
+                                before_image=before_img,
+                                accept_no_undo=effective_accept_no_undo,
+                                engine="mysql",
+                            )
+                        except AuditPersistenceError as audit_exc:
+                            try:
+                                conn.rollback()
+                            except Exception:
+                                pass
+                            return _audit_persistence_failure_response(audit_exc, info["name"])
+
                     if params:
                         cur.execute(single_sql, tuple(params))
                     else:
@@ -3509,7 +4184,16 @@ def execute_query(
                     status = "SUCCESS (ROLLED BACK)" if effective_dry_run else "SUCCESS"
                     if effective_dry_run:
                         cur.execute("ROLLBACK;")
-                        _log_statement_audit(info["name"], single_sql, rowcount, True, status, before_image=before_img)
+                        audit_problem = _record_noncommitting_audit(
+                            info["name"],
+                            single_sql,
+                            rowcount,
+                            status,
+                            before_image=before_img,
+                            undo_protection=_undo_protection_for(
+                                before_img, effective_accept_no_undo, "mysql"
+                            ),
+                        )
                         res_obj = {
                             "connection": info["name"],
                             "dryRun": True,
@@ -3527,15 +4211,41 @@ def execute_query(
                                 res_obj["note"] = "0 rows matched WHERE clause."
                         if before_img:
                             res_obj["beforeImage"] = _preview_before_image(before_img)
+                        if audit_problem:
+                            res_obj.update(audit_problem)
                         return res_obj
                     else:
-                        cur.execute("COMMIT;")
-                        audit_id = _log_statement_audit(info["name"], single_sql, rowcount, False, status, before_image=before_img)
+                        try:
+                            if mysql_implicit:
+                                audit_result = _finish_mutation_audit(
+                                    audit_id=mysql_audit_id or _new_audit_id(),
+                                    connection=info["name"],
+                                    sql=single_sql,
+                                    rows_affected=rowcount,
+                                    status=status,
+                                    protection=mysql_protection,
+                                    before_image=before_img,
+                                )
+                            else:
+                                audit_result = _commit_with_required_audit(
+                                    connection=info["name"],
+                                    sql=single_sql,
+                                    rows_affected=rowcount,
+                                    status=status,
+                                    before_image=before_img,
+                                    accept_no_undo=effective_accept_no_undo,
+                                    engine="mysql",
+                                    commit=lambda: cur.execute("COMMIT;"),
+                                    rollback=lambda: cur.execute("ROLLBACK;"),
+                                )
+                        except AuditPersistenceError as audit_exc:
+                            return _audit_persistence_failure_response(audit_exc, info["name"])
+                        except CommitOutcomeUnknownError as unknown_exc:
+                            return _commit_outcome_unknown_response(unknown_exc, info["name"])
                         res_obj = {
                             "connection": info["name"],
                             "status": "SUCCESS",
                             "rowCount": rowcount,
-                            "auditId": audit_id,
                         }
                         if matched_rows is not None:
                             res_obj["matchedRows"] = matched_rows
@@ -3577,12 +4287,25 @@ def execute_query(
                                     or "Before-image snapshot is not available for this mutation. "
                                     "Operation is not reversible via undo_query."
                                 )
-                        return res_obj
+                        return _apply_durable_audit(res_obj, audit_result)
+            except AuditPersistenceError as audit_exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                return _audit_persistence_failure_response(audit_exc, info["name"])
             except Exception as e:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
+                if mysql_audit_id:
+                    try:
+                        _mark_audit_failed(
+                            mysql_audit_id, info["name"], single_sql, "FAILED", mysql_protection
+                        )
+                    except AuditPersistenceError:
+                        pass
                 return _format_db_error(e, "mysql", single_sql)
             finally:
                 if prev_lock_wait is not None:
@@ -3633,15 +4356,20 @@ def execute_query(
                         err_res["failed_statement"] = stmt
                         return err_res
 
-                audit_id = _log_statement_audit(
-                    info["name"],
-                    f"BATCH: {len(statements)} statements",
-                    total_rows_affected,
-                    effective_dry_run,
-                    "BATCH SUCCESS (ROLLED BACK)" if effective_dry_run else "BATCH SUCCESS",
-                )
                 if effective_dry_run:
                     conn.rollback()
+                    batch_protection = (
+                        "accepted_no_undo"
+                        if (batch_mutations_without_undo and effective_accept_no_undo)
+                        else "not_applicable"
+                    )
+                    audit_problem = _record_noncommitting_audit(
+                        info["name"],
+                        f"BATCH: {len(statements)} statements",
+                        total_rows_affected,
+                        "BATCH SUCCESS (ROLLED BACK)",
+                        undo_protection=batch_protection,
+                    )
                     batch_dry_run_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": True,
@@ -3656,14 +4384,30 @@ def execute_query(
                             "Multi-statement batches do not capture per-statement before-images and cannot be "
                             "reversed through undo_query."
                         )
+                    if audit_problem:
+                        batch_dry_run_res.update(audit_problem)
                     return batch_dry_run_res
                 else:
-                    conn.commit()
+                    try:
+                        audit_result = _commit_with_required_audit(
+                            connection=info["name"],
+                            sql=f"BATCH: {len(statements)} statements",
+                            rows_affected=total_rows_affected,
+                            status="BATCH SUCCESS",
+                            before_image=None,
+                            accept_no_undo=bool(effective_accept_no_undo),
+                            engine="postgres",
+                            commit=conn.commit,
+                            rollback=conn.rollback,
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
                     batch_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": False,
                         "status": "BATCH SUCCESS",
-                        "auditId": audit_id,
                         "total_statements": len(statements),
                         "total_rows_affected": total_rows_affected,
                         "executed_statements": executed_statements,
@@ -3685,7 +4429,7 @@ def execute_query(
                             "Multi-statement batches do not capture per-statement before-images and cannot be "
                             "reversed through undo_query."
                         )
-                    return batch_res
+                    return _apply_durable_audit(batch_res, audit_result)
         finally:
             conn.close()
     else:
@@ -3713,9 +4457,35 @@ def execute_query(
                         prev_batch_lock_wait = None
                     cur.execute(f"SET SESSION lock_wait_timeout = {applied_batch_lock_sec};")
                 cur.execute("START TRANSACTION;")
+                mysql_batch_implicit = bool(destructive_hits) or any(
+                    _is_mysql_implicit_commit_statement(s) for s in statements
+                )
+                mysql_batch_audit_id: Optional[str] = None
+                mysql_batch_protection = "accepted_no_undo" if effective_accept_no_undo else "not_applicable"
+                if mysql_batch_implicit and not effective_dry_run:
+                    try:
+                        mysql_batch_audit_id, mysql_batch_protection = _persist_pending_mutation_audit(
+                            connection=info["name"],
+                            sql=f"BATCH: {len(statements)} statements",
+                            rows_affected=-1,
+                            status="PENDING",
+                            before_image=None,
+                            accept_no_undo=bool(effective_accept_no_undo),
+                            engine="mysql",
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        try:
+                            cur.execute("ROLLBACK;")
+                        except Exception:
+                            pass
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                implicit_commit_seen = False
                 for idx, stmt in enumerate(statements):
+                    stmt_can_implicit_commit = _is_mysql_implicit_commit_statement(stmt)
                     try:
                         cur.execute(stmt)
+                        if stmt_can_implicit_commit:
+                            implicit_commit_seen = True
                         rc = cur.rowcount if cur.rowcount != -1 else 0
                         matched_rc, changed_rc = _extract_mysql_matched_changed_rows(cur, conn)
                         total_rows_affected += rc
@@ -3731,24 +4501,69 @@ def execute_query(
                             stmt_record["changed_rows"] = changed_rc
                         executed_statements.append(stmt_record)
                     except Exception as stmt_err:
-                        cur.execute("ROLLBACK;")
+                        partial_commit_possible = implicit_commit_seen or (stmt_can_implicit_commit and idx > 0)
+                        try:
+                            cur.execute("ROLLBACK;")
+                        except Exception:
+                            pass
                         err_res = _format_db_error(stmt_err, "mysql", stmt, statement_idx=idx + 1)
                         err_res["batch_execution_failed"] = True
                         err_res["total_statements"] = len(statements)
                         err_res["successful_statements_count"] = idx
                         err_res["executed_statements"] = executed_statements
                         err_res["failed_statement"] = stmt
+                        if partial_commit_possible:
+                            if mysql_batch_audit_id:
+                                try:
+                                    _mark_audit_partial(
+                                        mysql_batch_audit_id,
+                                        info["name"],
+                                        f"BATCH: {len(statements)} statements",
+                                        "BATCH PARTIAL (IMPLICIT COMMIT)",
+                                        mysql_batch_protection,
+                                    )
+                                except AuditPersistenceError:
+                                    pass
+                            err_res["partialCommitPossible"] = True
+                            err_res["committed"] = None
+                            err_res["undoSupported"] = False
+                            err_res["auditId"] = mysql_batch_audit_id
+                            err_res["auditPhase"] = "partial"
+                            err_res["mutationOutcome"] = "partial_commit_possible"
+                            err_res["auditComplete"] = False
+                            err_res["auditDurable"] = bool(mysql_batch_audit_id)
+                            err_res["rollbackWarning"] = (
+                                "Earlier statements in this MySQL batch may have implicitly committed and "
+                                "cannot be rolled back. Reconcile the database state before retrying."
+                            )
+                        else:
+                            if mysql_batch_audit_id:
+                                try:
+                                    _mark_audit_failed(
+                                        mysql_batch_audit_id,
+                                        info["name"],
+                                        f"BATCH: {len(statements)} statements",
+                                        "BATCH FAILED",
+                                        mysql_batch_protection,
+                                    )
+                                except AuditPersistenceError:
+                                    pass
                         return err_res
 
-                audit_id = _log_statement_audit(
-                    info["name"],
-                    f"BATCH: {len(statements)} statements",
-                    total_rows_affected,
-                    effective_dry_run,
-                    "BATCH SUCCESS (ROLLED BACK)" if effective_dry_run else "BATCH SUCCESS",
-                )
                 if effective_dry_run:
                     cur.execute("ROLLBACK;")
+                    batch_protection = (
+                        "accepted_no_undo"
+                        if (batch_mutations_without_undo and effective_accept_no_undo)
+                        else "not_applicable"
+                    )
+                    audit_problem = _record_noncommitting_audit(
+                        info["name"],
+                        f"BATCH: {len(statements)} statements",
+                        total_rows_affected,
+                        "BATCH SUCCESS (ROLLED BACK)",
+                        undo_protection=batch_protection,
+                    )
                     batch_mysql_dry_run_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": True,
@@ -3763,14 +4578,69 @@ def execute_query(
                             "Multi-statement batches do not capture per-statement before-images and cannot be "
                             "reversed through undo_query."
                         )
+                    if audit_problem:
+                        batch_mysql_dry_run_res.update(audit_problem)
                     return batch_mysql_dry_run_res
                 else:
-                    cur.execute("COMMIT;")
+                    try:
+                        if mysql_batch_implicit:
+                            eff_batch_audit_id = mysql_batch_audit_id or _new_audit_id()
+                            try:
+                                cur.execute("COMMIT;")
+                            except Exception as commit_exc:
+                                try:
+                                    cur.execute("ROLLBACK;")
+                                except Exception:
+                                    pass
+                                try:
+                                    _mark_audit_unknown(
+                                        eff_batch_audit_id,
+                                        info["name"],
+                                        f"BATCH: {len(statements)} statements",
+                                        "COMMIT OUTCOME UNKNOWN",
+                                        mysql_batch_protection,
+                                        outcome="commit_outcome_unknown",
+                                    )
+                                except AuditPersistenceError:
+                                    pass
+                                return _commit_outcome_unknown_response(
+                                    CommitOutcomeUnknownError(
+                                        str(commit_exc),
+                                        audit_id=eff_batch_audit_id,
+                                        protection=mysql_batch_protection,
+                                        original_error=commit_exc,
+                                    ),
+                                    info["name"],
+                                )
+                            audit_result = _finish_mutation_audit(
+                                audit_id=eff_batch_audit_id,
+                                connection=info["name"],
+                                sql=f"BATCH: {len(statements)} statements",
+                                rows_affected=total_rows_affected,
+                                status="BATCH SUCCESS",
+                                protection=mysql_batch_protection,
+                                before_image=None,
+                            )
+                        else:
+                            audit_result = _commit_with_required_audit(
+                                connection=info["name"],
+                                sql=f"BATCH: {len(statements)} statements",
+                                rows_affected=total_rows_affected,
+                                status="BATCH SUCCESS",
+                                before_image=None,
+                                accept_no_undo=bool(effective_accept_no_undo),
+                                engine="mysql",
+                                commit=lambda: cur.execute("COMMIT;"),
+                                rollback=lambda: cur.execute("ROLLBACK;"),
+                            )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
                     batch_mysql_res: Dict[str, Any] = {
                         "connection": info["name"],
                         "dryRun": False,
                         "status": "BATCH SUCCESS",
-                        "auditId": audit_id,
                         "total_statements": len(statements),
                         "total_rows_affected": total_rows_affected,
                         "executed_statements": executed_statements,
@@ -3794,7 +4664,7 @@ def execute_query(
                             "Multi-statement batches do not capture per-statement before-images and cannot be "
                             "reversed through undo_query."
                         )
-                    return batch_mysql_res
+                    return _apply_durable_audit(batch_mysql_res, audit_result)
         finally:
             if prev_batch_lock_wait is not None:
                 try:
@@ -3921,6 +4791,24 @@ def execute_sql_file(
     return res
 
 
+def _finalize_undo_commit_response(undo_res: Dict[str, Any], audit_result: Dict[str, Any]) -> Dict[str, Any]:
+    """Attach durable-audit status to an undo response without overwriting the undone target auditId."""
+    undo_res["undoAuditId"] = audit_result.get("auditId")
+    undo_res["auditPhase"] = audit_result.get("auditPhase")
+    undo_res["auditComplete"] = audit_result.get("auditComplete")
+    undo_res["auditDurable"] = audit_result.get("auditDurable")
+    undo_res["committed"] = audit_result.get("committed", True)
+    if not audit_result.get("auditComplete"):
+        undo_res["error"] = True
+        undo_res["isError"] = True
+        undo_res["success"] = False
+        undo_res["undoSupported"] = False
+        undo_res["auditPhase"] = "pending"
+        undo_res["auditError"] = audit_result.get("auditError")
+        undo_res["message"] = audit_result.get("message")
+    return undo_res
+
+
 def _execute_undo_delete(
     info: Dict[str, Any],
     record: Dict[str, Any],
@@ -3975,24 +4863,35 @@ def _execute_undo_delete(
                         "sampleRestoredRows": rows[:5],
                     }
                 else:
-                    conn.commit()
-                    _log_statement_audit(
-                        info["name"],
-                        f"UNDO DELETE (audit: {audit_id}) on {table}",
-                        restored_main_count,
-                        dry_run=False,
-                        status="UNDO SUCCESS",
+                    try:
+                        audit_result = _commit_with_required_audit(
+                            connection=info["name"],
+                            sql=f"UNDO DELETE (audit: {audit_id}) on {table}",
+                            rows_affected=restored_main_count,
+                            status="UNDO SUCCESS",
+                            before_image=None,
+                            accept_no_undo=False,
+                            engine="postgres",
+                            commit=conn.commit,
+                            rollback=conn.rollback,
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
+                    return _finalize_undo_commit_response(
+                        {
+                            "connection": info["name"],
+                            "success": True,
+                            "status": "UNDO SUCCESS",
+                            "auditId": audit_id,
+                            "table": table,
+                            "operation": "DELETE",
+                            "mainRowsRestored": restored_main_count,
+                            "cascadedRowsRestored": restored_child_counts,
+                        },
+                        audit_result,
                     )
-                    return {
-                        "connection": info["name"],
-                        "success": True,
-                        "status": "UNDO SUCCESS",
-                        "auditId": audit_id,
-                        "table": table,
-                        "operation": "DELETE",
-                        "mainRowsRestored": restored_main_count,
-                        "cascadedRowsRestored": restored_child_counts,
-                    }
         except Exception as e:
             try:
                 conn.rollback()
@@ -4030,23 +4929,34 @@ def _execute_undo_delete(
                         "sampleRestoredRows": rows[:5],
                     }
                 else:
-                    cur.execute("COMMIT;")
-                    _log_statement_audit(
-                        info["name"],
-                        f"UNDO DELETE (audit: {audit_id}) on {table}",
-                        restored_main_count,
-                        dry_run=False,
-                        status="UNDO SUCCESS",
+                    try:
+                        audit_result = _commit_with_required_audit(
+                            connection=info["name"],
+                            sql=f"UNDO DELETE (audit: {audit_id}) on {table}",
+                            rows_affected=restored_main_count,
+                            status="UNDO SUCCESS",
+                            before_image=None,
+                            accept_no_undo=False,
+                            engine="mysql",
+                            commit=lambda: cur.execute("COMMIT;"),
+                            rollback=lambda: cur.execute("ROLLBACK;"),
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
+                    return _finalize_undo_commit_response(
+                        {
+                            "connection": info["name"],
+                            "success": True,
+                            "status": "UNDO SUCCESS",
+                            "auditId": audit_id,
+                            "table": table,
+                            "operation": "DELETE",
+                            "mainRowsRestored": restored_main_count,
+                        },
+                        audit_result,
                     )
-                    return {
-                        "connection": info["name"],
-                        "success": True,
-                        "status": "UNDO SUCCESS",
-                        "auditId": audit_id,
-                        "table": table,
-                        "operation": "DELETE",
-                        "mainRowsRestored": restored_main_count,
-                    }
         except Exception as e:
             try:
                 conn.rollback()
@@ -4127,23 +5037,34 @@ def _execute_undo_update(
                         "sampleRestoredRows": rows[:5],
                     }
                 else:
-                    conn.commit()
-                    _log_statement_audit(
-                        info["name"],
-                        f"UNDO UPDATE (audit: {audit_id}) on {table}",
-                        restored_count,
-                        dry_run=False,
-                        status="UNDO SUCCESS",
+                    try:
+                        audit_result = _commit_with_required_audit(
+                            connection=info["name"],
+                            sql=f"UNDO UPDATE (audit: {audit_id}) on {table}",
+                            rows_affected=restored_count,
+                            status="UNDO SUCCESS",
+                            before_image=None,
+                            accept_no_undo=False,
+                            engine="postgres",
+                            commit=conn.commit,
+                            rollback=conn.rollback,
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
+                    return _finalize_undo_commit_response(
+                        {
+                            "connection": info["name"],
+                            "success": True,
+                            "status": "UNDO SUCCESS",
+                            "auditId": audit_id,
+                            "table": table,
+                            "operation": "UPDATE",
+                            "rowsRestored": restored_count,
+                        },
+                        audit_result,
                     )
-                    return {
-                        "connection": info["name"],
-                        "success": True,
-                        "status": "UNDO SUCCESS",
-                        "auditId": audit_id,
-                        "table": table,
-                        "operation": "UPDATE",
-                        "rowsRestored": restored_count,
-                    }
         except Exception as e:
             try:
                 conn.rollback()
@@ -4188,23 +5109,34 @@ def _execute_undo_update(
                         "rowsRestored": restored_count,
                     }
                 else:
-                    cur.execute("COMMIT;")
-                    _log_statement_audit(
-                        info["name"],
-                        f"UNDO UPDATE (audit: {audit_id}) on {table}",
-                        restored_count,
-                        dry_run=False,
-                        status="UNDO SUCCESS",
+                    try:
+                        audit_result = _commit_with_required_audit(
+                            connection=info["name"],
+                            sql=f"UNDO UPDATE (audit: {audit_id}) on {table}",
+                            rows_affected=restored_count,
+                            status="UNDO SUCCESS",
+                            before_image=None,
+                            accept_no_undo=False,
+                            engine="mysql",
+                            commit=lambda: cur.execute("COMMIT;"),
+                            rollback=lambda: cur.execute("ROLLBACK;"),
+                        )
+                    except AuditPersistenceError as audit_exc:
+                        return _audit_persistence_failure_response(audit_exc, info["name"])
+                    except CommitOutcomeUnknownError as unknown_exc:
+                        return _commit_outcome_unknown_response(unknown_exc, info["name"])
+                    return _finalize_undo_commit_response(
+                        {
+                            "connection": info["name"],
+                            "success": True,
+                            "status": "UNDO SUCCESS",
+                            "auditId": audit_id,
+                            "table": table,
+                            "operation": "UPDATE",
+                            "rowsRestored": restored_count,
+                        },
+                        audit_result,
                     )
-                    return {
-                        "connection": info["name"],
-                        "success": True,
-                        "status": "UNDO SUCCESS",
-                        "auditId": audit_id,
-                        "table": table,
-                        "operation": "UPDATE",
-                        "rowsRestored": restored_count,
-                    }
         except Exception as e:
             try:
                 conn.rollback()
@@ -4251,7 +5183,7 @@ def undo_query(
             "message": f"Connection '{conn_name}' is read-only (mode='read_only'). Cannot perform undo on read-only connection.",
         }
 
-    audit_file = DB_CONNECTIONS_FILE.parent / "db_audit.jsonl"
+    audit_file = _audit_file_path()
     if not audit_file.exists():
         return {"error": True, "message": f"No statement audit history found at {audit_file}."}
 
@@ -4259,7 +5191,8 @@ def undo_query(
     try:
         with open(audit_file, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        for line in reversed(lines):
+        parsed_records: List[Dict[str, Any]] = []
+        for line in lines:
             line_str = line.strip()
             if not line_str:
                 continue
@@ -4267,7 +5200,11 @@ def undo_query(
                 rec = json.loads(line_str)
             except Exception:
                 continue
+            if isinstance(rec, dict):
+                parsed_records.append(rec)
 
+        effective_records = _fold_audit_records(parsed_records)
+        for rec in reversed(effective_records):
             if eff_audit_id:
                 if rec.get("audit_id") == eff_audit_id:
                     matched_record = rec
@@ -4275,8 +5212,9 @@ def undo_query(
             else:
                 if (
                     rec.get("connection") == conn_name
+                    and _audit_record_undo_block(rec) is None
                     and not rec.get("dry_run")
-                    and rec.get("before_image")
+                    and isinstance(rec.get("before_image"), dict)
                     and rec["before_image"].get("undo_supported", True) is not False
                     and rec["before_image"].get("snapshot_encoding") == _SNAPSHOT_ENCODING
                     and rec.get("status") in ("SUCCESS", "OK")
@@ -4293,6 +5231,16 @@ def undo_query(
         return {
             "error": True,
             "message": f"No undoable mutation record with before-image snapshot found for connection '{conn_name}'.",
+        }
+
+    block_reason = _audit_record_undo_block(matched_record)
+    if block_reason:
+        return {
+            "error": True,
+            "undoSupported": False,
+            "auditId": matched_record.get("audit_id"),
+            "auditPhase": matched_record.get("audit_phase"),
+            "message": block_reason,
         }
 
     raw_before_image = matched_record.get("before_image")
@@ -4380,7 +5328,7 @@ def get_audit_log(
         includeSnapshots: CamelCase alias for include_snapshots.
     """
     eff_include = include_snapshots or (includeSnapshots is True)
-    audit_file = DB_CONNECTIONS_FILE.parent / "db_audit.jsonl"
+    audit_file = _audit_file_path()
     if not audit_file.exists():
         return {"audit_records": [], "count": 0, "file": str(audit_file)}
 
@@ -4389,7 +5337,8 @@ def get_audit_log(
     try:
         with open(audit_file, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        for line in reversed(lines):
+        parsed_records: List[Dict[str, Any]] = []
+        for line in lines:
             line_str = line.strip()
             if not line_str:
                 continue
@@ -4397,22 +5346,29 @@ def get_audit_log(
                 rec = json.loads(line_str)
             except Exception:
                 continue
+            if isinstance(rec, dict):
+                parsed_records.append(rec)
 
+        for rec in reversed(_fold_audit_records(parsed_records)):
             if target_conn and rec.get("connection", "").lower() != target_conn.lower():
                 continue
 
             if eff_include and "before_image" in rec:
-                rec["before_image"] = _preview_before_image(
-                    _decode_before_image(rec["before_image"])
-                )
+                try:
+                    rec["before_image"] = _preview_before_image(
+                        _decode_before_image(rec["before_image"])
+                    )
+                except Exception:
+                    pass
             elif not eff_include and "before_image" in rec:
                 bi = rec["before_image"]
-                rec["before_image_summary"] = {
-                    "operation": bi.get("operation"),
-                    "table": bi.get("table"),
-                    "rows_count": len(bi.get("rows", [])),
-                    "cascaded_tables": list(bi.get("cascaded_children", {}).keys()),
-                }
+                if isinstance(bi, dict):
+                    rec["before_image_summary"] = {
+                        "operation": bi.get("operation"),
+                        "table": bi.get("table"),
+                        "rows_count": len(bi.get("rows", [])),
+                        "cascaded_tables": list(bi.get("cascaded_children", {}).keys()),
+                    }
                 del rec["before_image"]
 
             records.append(rec)

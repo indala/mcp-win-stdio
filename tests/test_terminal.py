@@ -29,7 +29,6 @@ from mcp_win_stdio.core.permissions import (
 from mcp_win_stdio.server.discovery import discover_available_servers
 from mcp_win_stdio.server.server import (
     _resolve_session_id,
-    call_server,
     call_tool,
     list_servers,
     manage_context,
@@ -453,15 +452,17 @@ class TestTerminalSecurityAndDiscovery:
         found = search_tools(query="terminal_run", server="terminal")
         assert any(t["tool"] == "terminal_run" for t in found)
 
-        activated = call_server(server="terminal")
-        assert activated["success"] is True
-        tool_names = [t["name"] if isinstance(t, dict) else t for t in activated["tools"]]
-        assert "terminal_configure" in tool_names
-        assert "terminal_run" in tool_names
-        assert "terminal_workspace_add" in tool_names
-        assert "terminal_workspace_list" in tool_names
-        assert "terminal_workspace_remove" in tool_names
-        assert "terminal_workspace_select" in tool_names
+        # Child tools are invoked directly; MWS starts the terminal server on demand.
+        from mcp_win_stdio.server.process_pool import GLOBAL_POOL
+
+        try:
+            terminal_result = call_tool(server="terminal", name="terminal_workspace_list")
+            assert terminal_result is not None
+            assert terminal_result.get("isError") is not True
+            assert "content" in terminal_result
+        finally:
+            # Tests must not leave a warm child process attached to the pytest process tree.
+            GLOBAL_POOL.stop_server("terminal")
 
 
 class TestTerminalWorkspaceAliases:

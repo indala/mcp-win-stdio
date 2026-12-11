@@ -8,7 +8,7 @@ Covers:
 4. Automated completeness test verifying all 264 registered runtime tools.
 5. Unknown tools and unclassified newly registered tools fail closed.
 6. Same tool name on two different servers independently classified.
-7. Direct gateway tools (delete_workflow, stop_server, save_workflow) guarded.
+7. Direct gateway mutating tools (delete_workflow, save_workflow) guarded.
 8. Workflow execution protection (nested dispatch and direct default caller).
 9. OAuth CLI startup clean error exit without launching Uvicorn or Cloudflare.
 """
@@ -49,7 +49,6 @@ from mcp_win_stdio.server.server import (
     delete_workflow,
     run_workflow,
     save_workflow,
-    stop_server,
 )
 
 # ---------------------------------------------------------------------------
@@ -173,7 +172,7 @@ def test_local_stdio_unaffected_by_tunnel():
 
 def test_automated_264_tool_completeness_audit():
     """
-    Automated check of all 264 registered tools across all 10 servers and the gateway
+    Automated check of all 262 registered tools across all 10 servers and the gateway
     against the SAFE_READ_TOOLS allowlist.
     Ensures every tool is accounted for and no new tool silently inherits read-only access.
     """
@@ -204,7 +203,7 @@ def test_automated_264_tool_completeness_audit():
     tools_by_server["gateway"] = sorted(gw_tools)
 
     total_runtime_tools = sum(len(t) for t in tools_by_server.values())
-    assert total_runtime_tools == 264, f"Expected 264 tools, found {total_runtime_tools}"
+    assert total_runtime_tools == 262, f"Expected 262 tools, found {total_runtime_tools}"
 
     safe_count = 0
     mutating_count = 0
@@ -222,9 +221,9 @@ def test_automated_264_tool_completeness_audit():
                 assert ok is False, f"Tool ({srv}, {tool}) is mutating but was permitted in read_only mode!"
                 assert "Permission Denied" in err
 
-    assert safe_count == 131
-    assert mutating_count == 133
-    assert safe_count + mutating_count == 264
+    assert safe_count == 130
+    assert mutating_count == 132
+    assert safe_count + mutating_count == 262
 
 
 def test_unknown_and_unclassified_tools_fail_closed():
@@ -292,26 +291,10 @@ def test_direct_gateway_tools_guarded_in_read_only():
         assert del_res.get("isError") is True
         assert "Permission Denied" in del_res.get("error", "")
 
-        # stop_server
-        stop_res = stop_server("excel")
-        assert stop_res.get("isError") is True
-        assert "Permission Denied" in stop_res.get("error", "")
-
         # save_workflow
         save_res = save_workflow("wf_name", {"title": "t", "steps": []})
         assert save_res.get("isError") is True
         assert "Permission Denied" in save_res.get("error", "")
-    finally:
-        CURRENT_PERMISSION_MODE.reset(token)
-
-
-def test_direct_gateway_tools_permitted_in_read_write():
-    """Verify direct gateway tools succeed in read_write mode."""
-    token = CURRENT_PERMISSION_MODE.set("read_write")
-    try:
-        # stop_server for non-running server returns clean status without permission error
-        stop_res = stop_server("non_existent_mock_server")
-        assert "Permission Denied" not in stop_res.get("error", "")
     finally:
         CURRENT_PERMISSION_MODE.reset(token)
 
@@ -469,19 +452,7 @@ def test_mcp_streamable_http_end_to_end_permission_enforcement():
         assert "blueprint_audit" in resp_safe.text
         assert "Permission Denied" not in resp_safe.text
 
-        # 2. Mutating tool: stop_server (must be blocked)
-        call_mutating = {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "stop_server", "arguments": {"server": "excel"}},
-        }
-        resp_mutating = client.post("/mcp", json=call_mutating, headers={"mcp-session-id": sess_id, "Accept": "application/json, text/event-stream"})
-        assert resp_mutating.status_code == 200
-        assert "Permission Denied" in resp_mutating.text
-        assert '"isError": true' in resp_mutating.text or '"isError":true' in resp_mutating.text
-
-        # 3. Call tool through gateway: explorer write_file (must be blocked)
+        # 2. Call tool through gateway: explorer write_file (must be blocked)
         call_write = {
             "jsonrpc": "2.0",
             "id": 4,
@@ -491,94 +462,6 @@ def test_mcp_streamable_http_end_to_end_permission_enforcement():
         resp_write = client.post("/mcp", json=call_write, headers={"mcp-session-id": sess_id, "Accept": "application/json, text/event-stream"})
         assert resp_write.status_code == 200
         assert "Permission Denied" in resp_write.text
-
-
-def test_mcp_streamable_http_concurrent_two_tunnels_isolation():
-    """
-    Integration test: verify two separate HTTP FastMCP instances with different permission modes
-    (Tunnel A: read_only, Tunnel B: read_write) maintain independent permission boundaries over HTTP.
-    """
-    from mcp.server.transport_security import TransportSecuritySettings
-    from starlette.testclient import TestClient
-
-    from mcp_win_stdio.server.server import mcp
-
-    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-
-    # App A: read_only (unauthenticated)
-    app_a = mcp.streamable_http_app(transport_security=sec)
-    app_a.add_middleware(TunnelAuthMiddleware, auth_provider=NoneAuthProvider(), permission_mode="read_only")
-
-    # App B: read_write (bearer auth)
-    app_b = mcp.streamable_http_app(transport_security=sec)
-    app_b.add_middleware(TunnelAuthMiddleware, auth_provider=BearerAuthProvider(token="rw_tok"), permission_mode="read_write")
-
-    with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
-        # Init on A
-        resp_a = client_a.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "client-a", "version": "1.0"}}},
-            headers={"Accept": "application/json, text/event-stream"},
-        )
-        sess_a = resp_a.headers.get("mcp-session-id")
-
-        # Init on B
-        resp_b = client_b.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "client-b", "version": "1.0"}}},
-            headers={"authorization": "Bearer rw_tok", "Accept": "application/json, text/event-stream"},
-        )
-        sess_b = resp_b.headers.get("mcp-session-id")
-
-        # Call stop_server on A (must be blocked)
-        call_a = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "stop_server", "arguments": {"server": "non_running_srv"}}}
-        res_a = client_a.post("/mcp", json=call_a, headers={"mcp-session-id": sess_a, "Accept": "application/json, text/event-stream"})
-        assert "Permission Denied" in res_a.text
-
-        # Call stop_server on B (must be permitted through to pool)
-        call_b = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "stop_server", "arguments": {"server": "non_running_srv"}}}
-        res_b = client_b.post("/mcp", json=call_b, headers={"authorization": "Bearer rw_tok", "mcp-session-id": sess_b, "Accept": "application/json, text/event-stream"})
-        assert "Permission Denied" not in res_b.text
-        assert "was not running" in res_b.text or "terminated" in res_b.text
-
-
-def test_gateway_call_server_child_authorization():
-    """
-    Verify gateway.call_server enforces child-tool permissions and does not
-    allow authorization bypass for mutating tools.
-    """
-    from mcp_win_stdio.server.server import call_server
-
-    token = CURRENT_PERMISSION_MODE.set("read_only")
-    try:
-        # 1. explorer.read_file allowed
-        with patch("mcp_win_stdio.server.server.call_tool") as mock_ct:
-            mock_ct.return_value = {"content": "sample content"}
-            res_safe = call_server(server="explorer", tool="read_file", arguments={"path": "a.txt"})
-            assert res_safe.get("isError") is not True
-            mock_ct.assert_called_once_with(name="read_file", arguments={"path": "a.txt"}, server="explorer", ctx=None)
-
-        # 2. explorer.write_file denied
-        res_write = call_server(server="explorer", tool="write_file", arguments={"path": "a.txt", "content": "bad"})
-        assert res_write.get("isError") is True
-        assert "Permission Denied" in res_write.get("error", "")
-
-        # 3. ssh.ssh_exec denied
-        res_ssh = call_server(server="ssh", tool="ssh_exec", arguments={"command": "reboot"})
-        assert res_ssh.get("isError") is True
-        assert "Permission Denied" in res_ssh.get("error", "")
-
-        # 4. Unknown child server denied
-        res_unknown_srv = call_server(server="unknown_cloud_srv", tool="some_tool")
-        assert res_unknown_srv.get("isError") is True
-        assert "Unknown server" in res_unknown_srv.get("error", "")
-
-        # 5. Unknown child tool denied
-        res_unknown_tool = call_server(server="explorer", tool="non_existent_tool_xyz")
-        assert res_unknown_tool.get("isError") is True
-        assert "Permission Denied" in res_unknown_tool.get("error", "") or "not found" in res_unknown_tool.get("error", "")
-    finally:
-        CURRENT_PERMISSION_MODE.reset(token)
 
 
 def test_db_read_query_blocks_mutating_sql():

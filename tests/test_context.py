@@ -99,14 +99,13 @@ def test_terminal_configuration_replaces_env_while_runs_merge_it():
     assert run_args["env"] == {"SAVED": "existing", "CALL": "override"}
 
 
-def test_snapshot():
+def test_snapshot_exposes_resource_context_without_server_activation():
     ctx = ContextManager()
-    ctx.set("server", "db")
     ctx.push("db_connection", "db_1")
     ctx.push("db_connection", "db_2")
 
     snap = ctx.snapshot()
-    assert snap["server"]["active"] == "db"
+    assert "server" not in snap
     assert snap["db_connection"]["active"] == "db_2"
     assert snap["db_connection"]["depth"] == 2
 
