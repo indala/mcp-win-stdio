@@ -800,6 +800,12 @@ def call_tool(
                 target_tool = target_server
                 target_server = matching[0]
 
+    # Fall back to the session's currently stacked tool when call_tool arguments omit name.
+    if not target_tool:
+        stacked_tool = session.get("tool")
+        if isinstance(stacked_tool, str) and stacked_tool.strip():
+            target_tool = stacked_tool.strip()
+
     # Smart Recovery: If target_tool itself is a registered server name (e.g. call_tool(name="db"))
     # The agent confused a server with a tool!
     if target_tool.lower() in available_servers:
