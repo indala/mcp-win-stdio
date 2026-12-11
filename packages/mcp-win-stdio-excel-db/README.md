@@ -4,6 +4,15 @@ High-Performance Power Pipeline Model Context Protocol (MCP) Server combining SQ
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-excel-db
+mws guide excel-db
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🌟 Key Features (11 Tools)

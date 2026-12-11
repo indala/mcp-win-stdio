@@ -22,7 +22,17 @@ It is built for developers and teams who use AI coding assistants and desktop/we
 | Connect a web or remote client | Start with `mws tunnel --auth oauth`. Remote access defaults to `read_only`; see the [tunnel guide](./docs/tunnel-and-remote-access.md). |
 | Understand the available tools | Browse the [tools reference](./docs/tools-reference.md) or the [documentation index](./docs/README.md). |
 
-For most local setups, the flow is: install MWS, install only the servers you need, run `mws guide <client>`, then add the printed configuration to your client. The guide prints configuration; it does not silently edit client files.
+## Quick Start: Local Gateway
+
+Install the gateway and one example server, check the environment, then print setup instructions for your client:
+
+```powershell
+pip install mcp-win-stdio mcp-win-stdio-explorer
+mws doctor
+mws guide copilot
+```
+
+Add the generated snippet to your client and restart it. Replace `copilot` with another supported client name as needed; `mws guide` prints configuration without editing client files.
 
 ### Why MWS?
 

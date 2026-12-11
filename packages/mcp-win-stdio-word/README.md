@@ -4,6 +4,15 @@ Windows-optimized **Model Context Protocol (MCP)** server for Microsoft Word doc
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-word
+mws guide word
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (20 Tools)

@@ -4,6 +4,15 @@ Windows-optimized **Model Context Protocol (MCP)** server for TypeScript diagnos
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-tsc
+mws guide tsc
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (12 Tools)

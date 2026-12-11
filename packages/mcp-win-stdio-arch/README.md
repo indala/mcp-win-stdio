@@ -4,6 +4,15 @@ Universal Architecture Knowledge Graph & Blueprint Model Context Protocol (MCP) 
 
 Traces full-stack applications from Frontend UI (`Next.js`), Client Transport (`TanStack Query`, `Axios`), Ingress Routes (`NestJS`), Domain Services, and Data Storage (`Drizzle ORM`, `PostgreSQL`/`MySQL`).
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-arch
+mws guide arch
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ## Tools Provided (5 Tools)
 
 1. `blueprint_feature(domain=None, workspace_root=None, frontend_path=None, backend_path=None, schema_path=None)`: Generates full-stack vertical blueprint with Mermaid flowchart.

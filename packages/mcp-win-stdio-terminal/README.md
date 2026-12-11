@@ -4,6 +4,15 @@ Workspace Terminal MCP server for **mcp-win-stdio (`mws`)**.
 
 Provides session-isolated local workspace command execution across **PowerShell**, **pwsh**, **cmd**, **Git Bash**, and **WSL** with bounded foreground execution, multi-step pipelines, and MWS Tunnel security integration.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-terminal
+mws guide terminal
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ## Installation
 
 ```bash
