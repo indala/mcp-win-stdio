@@ -6,8 +6,8 @@ Agent reference index for every PyPI package, dev/build tool, and external CLI/s
 
 | Package | Version, Scope & Purpose |
 | :--- | :--- |
-| [`mcp`](./mcp.md) | `>=1.2.0` *(symbol snapshot: `2.3.0`)* · 215 documented items<br>Core Model Context Protocol (MCP) Python SDK for server creation, `@mcp.tool()` registration, transport security, and protocol types. |
-| [`pyyaml`](./pyyaml.md) | `>=6.0.3` · 87 documented items<br>YAML parsing and serialization for Hub configuration (`hub.yaml`) and registry profiles. |
+| [`mcp`](./mcp.md) | `>=2.0.0` *(symbol snapshot: `2.3.0`)* · 215 documented items<br>Core Model Context Protocol (MCP) Python SDK for server creation, `@mcp.tool()` registration, transport security, and protocol types. |
+| [`pyyaml`](./pyyaml.md) | `>=6.0.4` · 87 documented items<br>YAML parsing and serialization for Hub configuration (`hub.yaml`) and registry profiles. |
 | [`tomli`](./tomli.md) | `>=2.0.1 (`python_version < '3.11'`)` · 3 documented items<br>TOML parser fallback for Python 3.10 (standard library `tomllib` provides the matching API on Python 3.11+). |
 | [`pandas`](./pandas.md) | `>=2.0.0` · 106 documented items<br>Tabular DataFrame queries, Excel/CSV I/O, data profiling, cleaning, and SQL-backed transformations. |
 | [`openpyxl`](./openpyxl.md) | `>=3.1.0` · 127 documented items<br>Excel `.xlsx` workbook authoring, cell styling, conditional formatting, charts, Excel tables, and coordinate helpers. |

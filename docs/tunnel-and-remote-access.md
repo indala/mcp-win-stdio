@@ -1,6 +1,6 @@
 # Remote Access & Secure Tunneling
 
-`mcp-win-stdio` includes a production-grade, zero-exposure remote bridge (`mws tunnel`) designed to securely expose your local Windows MCP tool suite to web-based AI clients (such as **Claude Web / Artifacts**, **ChatGPT Custom GPTs / Web**, **Cursor**, **Gemini**, and **MCP Inspector**) using **Cloudflare Tunnel**, **ngrok**, or **Direct HTTPS/HTTP** binding.
+`mcp-win-stdio` includes a remote bridge (`mws tunnel`) for connecting web-based AI clients (such as **Claude Web / Artifacts**, **ChatGPT Custom GPTs / Web**, **Cursor**, **Gemini**, and **MCP Inspector**) to your MCP tools. Choose **Cloudflare Tunnel**, **ngrok**, or **direct HTTPS/HTTP**; direct mode binds on your host and requires particular care with network exposure.
 
 ---
 
@@ -11,9 +11,9 @@
   * **`ngrok`**: Provisions an ngrok HTTPS tunnel (with optional static `--domain`) and, for first-time users missing an authtoken, displays the dashboard URL and waits for explicit Enter confirmation before opening the browser (with a manual URL fallback if browser launch fails).
   * **`direct`**: Binds directly on your host/VM (`0.0.0.0` by default) with automatic TLS certificate management in `~/.mcp-win-stdio/certs/`.
 * **Flexible Authentication (`bearer`, `oauth`, `none`)**:
-  * Global `config.json` (`tunnel.auth_mode`) defaults to `bearer`; pass `--auth oauth` for OAuth 2.0 PKCE (or set `tunnel.auth_mode` to `"oauth"`).
+  * Global `config.json` (`tunnel.auth_mode`) defaults to `bearer`; use `mws tunnel --auth oauth` for the recommended OAuth 2.0 PKCE flow (or set `tunnel.auth_mode` to `"oauth"`).
   * OAuth 2.0 mode is compliant with **RFC 8414** (Authorization Server Metadata), **RFC 9728** (Protected Resource Metadata), **RFC 7591** (Dynamic Client Registration), **RFC 7636** (PKCE with mandatory `S256` transform), **RFC 7009** (Token Revocation), and **RFC 8252** (OAuth 2.0 for Native Apps).
-  * Requires a **Host-Owner Terminal Approval PIN** (a one-time 6-digit cryptographic PIN displayed in your Windows terminal) and/or TOTP MFA to authorize remote client connections, preventing rogue approval attacks across loopback tunnel proxies.
+  * A new OAuth authorization requires **Host-Owner Terminal Approval**: a 6-digit PIN displayed in your terminal, with optional TOTP MFA according to the selected policy. This is separate from reconnecting an already-authorized client.
 * **Granular Permission Ceilings**:
   * `--mode read_only` (default): Strictly forbids any filesystem writes, command execution, database mutations, Git commits/pushes, and remote SSH modifications.
   * Clamps effective scopes such that client tokens can never exceed the host server's permission ceiling ($\text{effective\_mode} = \min(\text{server\_mode}, \text{token\_scope})$).
@@ -31,7 +31,7 @@
 To start the tunnel with OAuth 2.0 PKCE authentication in read-only mode:
 
 ```powershell
-mws tunnel
+mws tunnel --auth oauth
 ```
 
 For OAuth MFA, `pin_or_totp`, `totp_required`, and `pin_and_totp` all require an active TOTP credential. If one is missing, `mws tunnel` pauses before starting the local bridge and guides you through enrollment in the same terminal session. Enrollment cancellation or failure aborts startup; the selected policy is never downgraded. `pin_only` does not require TOTP enrollment.
@@ -372,3 +372,8 @@ If an approval submission fails, ensure you entered the exact 6-digit PIN displa
 
 ### 4. Permission Denied on Tool Call
 In `--mode read_only`, mutating operations (e.g., `execute_query` with DDL/DML, `git_commit`, `update_cells`, `write_file`) are blocked by the security middleware before the tool is invoked. To allow write actions, restart the tunnel with `--mode read_write`.
+
+### 5. Why am I asked for an approval PIN again after a break?
+The PIN approves a new OAuth authorization; it is not a routine reconnect code. If a client starts a fresh authorization because its local credentials were cleared, its refresh token expired or was revoked, or it cannot refresh its session, MWS may request a new PIN. Access tokens are short-lived, and refresh behavior depends on the client and whether it requests the required offline access. An idle period alone does not necessarily require a new authorization.
+
+MWS also expires idle in-memory transport sessions after one hour. That can require a client to reconnect, but it is separate from OAuth authorization and does not by itself mean a new PIN is needed. Exact reconnect behavior varies by client.

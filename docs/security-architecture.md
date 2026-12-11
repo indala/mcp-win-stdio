@@ -2,6 +2,12 @@
 
 The `mcp-win-stdio` (`mws`) suite is built for Windows environments where local AI agents and remote LLMs interact directly with host tools, relational databases, filesystems, and development toolchains. Because agent-directed tools have access to real system resources, `mcp-win-stdio` implements a **multi-layered, fail-closed defense-in-depth architecture**.
 
+## Before You Connect Remotely
+
+- Keep the tunnel in `read_only` mode unless the task genuinely requires changes.
+- Use an authenticated mode and authorize only clients you trust; add TOTP MFA when appropriate.
+- Treat permission controls as an application boundary, not an operating-system sandbox. Limit the tools, files, accounts, and network access available to the process itself.
+
 ---
 
 ## 🛡️ Core Security Tenets

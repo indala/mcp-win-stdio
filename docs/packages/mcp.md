@@ -1,4 +1,4 @@
-# `mcp` (`>=1.2.0`; API snapshot inspected on `2.3.0`)
+# `mcp` (`>=2.0.0`; API snapshot inspected on `2.3.0`)
 
 > Core Model Context Protocol (MCP) Python SDK for server creation, `@mcp.tool()` registration, transport security, and protocol types.
 
@@ -7,7 +7,7 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=1.2.0` (symbols below inspected against locked `mcp==2.3.0`; `FastMCP` / `MCPServer` fallback supports v1/v2 imports) |
+| **Version Constraint** | `>=2.0.0` (symbols below inspected against `mcp==2.3.0`; import fallback supports the `FastMCP` / `MCPServer` naming transition) |
 | **Declared / Referenced In** | `pyproject.toml`, `requirements.txt`, all `packages/*/pyproject.toml` |
 | **Repo Imports (28)** | `from mcp.server.fastmcp import Context, FastMCP (src/mcp_win_stdio/server/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-arch/src/mcp_win_stdio/arch/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)` *(+23 more)* |
 

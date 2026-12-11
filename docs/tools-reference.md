@@ -2,6 +2,8 @@
 
 The 11 built-in child servers provide **243 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 19 meta-tools separately, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside them.
 
+You do not need to load all 243 child-tool schemas at once. Start with `list_servers` or `search_tools`, inspect a matching tool with `describe_tool`, then call it through `call_tool`. The gateway count describes its own meta-tools; it does not include child-server tools or tools from foreign MCPs.
+
 ---
 
 ## 🧭 Engineering Task Planning

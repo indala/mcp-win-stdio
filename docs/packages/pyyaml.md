@@ -1,4 +1,4 @@
-# `pyyaml` (>=6.0.3)
+# `pyyaml` (>=6.0.4)
 
 > YAML parsing and serialization for Hub configuration (`hub.yaml`) and registry profiles.
 
@@ -7,7 +7,7 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=6.0.3` |
+| **Version Constraint** | `>=6.0.4` |
 | **Declared / Referenced In** | `pyproject.toml` |
 | **Repo Imports (2)** | `yaml (src/mcp_win_stdio/core/hub/config_loader.py)`; `yaml (src/mcp_win_stdio/core/hub/registry.py)` |
 
