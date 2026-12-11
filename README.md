@@ -13,6 +13,27 @@ mcp-name: io.github.indala/mcp-win-stdio
 
 It is built for developers and teams who use AI coding assistants and desktop/web agents (such as Claude, ChatGPT, Gemini, Cursor, Windsurf, Kiro, OpenCode, and GitHub Copilot) and want one consistent way to discover, configure, isolate, and govern local MCP capabilities.
 
+## Choose Your Path
+
+| If you want to... | Start here |
+| :--- | :--- |
+| Connect a local AI client to MWS | Install the core package and the server packages you need, then run `mws guide <client>` for that client's configuration. |
+| Find or install a built-in server | Use `mws list` to see available servers and `mws install <server>` to install one. |
+| Connect a web or remote client | Start with `mws tunnel --auth oauth`. Remote access defaults to `read_only`; see the [tunnel guide](./docs/tunnel-and-remote-access.md). |
+| Understand the available tools | Browse the [tools reference](./docs/tools-reference.md) or the [documentation index](./docs/README.md). |
+
+## Quick Start: Local Gateway
+
+Install the gateway and one example server, check the environment, then print setup instructions for your client:
+
+```powershell
+pip install mcp-win-stdio mcp-win-stdio-explorer
+mws doctor
+mws guide copilot
+```
+
+Add the generated snippet to your client and restart it. Replace `copilot` with another supported client name as needed; `mws guide` prints configuration without editing client files.
+
 ### Why MWS?
 
 - **Reduce tool bloat:** Expose a compact gateway surface so agents discover and invoke only the tools they need, instead of loading every server's full tool catalog into context upfront.

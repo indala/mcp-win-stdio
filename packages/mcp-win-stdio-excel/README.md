@@ -4,6 +4,15 @@ Windows-native **Model Context Protocol (MCP)** server for Microsoft Excel: 45 t
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-excel
+mws guide excel
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (45 Tools)

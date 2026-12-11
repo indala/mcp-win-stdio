@@ -2,6 +2,21 @@
 
 All notable changes to MWS are documented here.
 
+## [0.5.8] - 2026-12-11
+
+### Added
+- Added bounded `parallel_execute` workflows with dependency-aware scheduling and request-multiplexed child-server transport.
+- Added planning-only `plan_engineering_task` and evidence-validated `create_engineering_report` gateway tools.
+
+### Changed
+- Modularized MWS into the core gateway and 11 separately installable server packages, with aligned 0.5.8 package and registry metadata.
+- Expanded gateway tool documentation and clarified the concurrency and authorization boundaries for parallel calls.
+
+### Fixed
+- Preserved complete database before-image values in durable audit records and improved handling of MySQL implicit-commit statements.
+- Restored session-stacked tool fallback and preserved submitted SQL text for execution and audit correlation.
+- Added the SQL parser dependency to the minimum-SDK CI smoke job.
+
 ## [0.5.7] - 2026-12-04
 
 ### Added

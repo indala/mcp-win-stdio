@@ -1,19 +1,33 @@
 # `mcp-win-stdio` Documentation
 
-## Dependency & External Package Reference (`docs/packages/`)
+New to MWS? Start with the [main README](../README.md) for the install and local-client setup flow.
 
-- **[`docs/packages/INDEX.md`](./packages/INDEX.md)** — Master agent lookup table (all 37 PyPI dependencies, dev/build tools, and external CLIs + reverse lookup by `mcp-win-stdio` package)
-- **[`docs/packages/README.md`](./packages/README.md)** — Category-grouped package directory (`Runtime`, `Development & Build`, `External CLIs`)
+## Find the Right Guide
 
-## Architecture, Security & Guides
-
-| Document | Purpose |
+| Your goal | Guide |
 | :--- | :--- |
-| [`tools-reference.md`](./tools-reference.md) | Built-in child-server inventory (243 tools), gateway tools (18), and configured foreign proxies |
-| [`security-architecture.md`](./security-architecture.md) | Gateway security, permissions, and isolation architecture |
-| [`tunnel-and-remote-access.md`](./tunnel-and-remote-access.md) | Cloudflare / ngrok / direct HTTPS tunnel setup & OAuth |
-| [`project_auto_config_guide.md`](./project_auto_config_guide.md) | Auto-configuration guide for workspace clients |
-| [`excel_db_mcp.md`](./excel_db_mcp.md) | Excel-DB streaming pipeline guide |
-| [`mws-advanced-tool-ideas.md`](./mws-advanced-tool-ideas.md) | Advanced tool workflows & ideas |
-| [`deep-audit.md`](./deep-audit.md) | Deep audit notes |
-| [`pre-publish-audit.md`](./pre-publish-audit.md) | Pre-publish verification checklist |
+| See built-in servers and their tools | [Tools reference](./tools-reference.md) |
+| Configure MWS for a repository or AI client | [Project and repository setup](./project_auto_config_guide.md) |
+| Connect a web client or access MWS remotely | [Remote access and tunneling](./tunnel-and-remote-access.md) |
+| Understand permissions and security boundaries | [Security architecture](./security-architecture.md) |
+| Move data between Excel and databases | [Excel-DB guide](./excel_db_mcp.md) |
+
+The 11 built-in child servers provide **243 tools**. The gateway exposes **19 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.
+
+## Package and Dependency Reference
+
+- [Package index](./packages/INDEX.md) — lookup by dependency or MWS package.
+- [Package directory](./packages/README.md) — dependencies grouped by runtime, development/build, and external tools.
+
+## Documentation Templates
+
+Copy these Markdown templates when adding user-facing docs:
+
+- [Product README template](./templates/product-readme-template.md) — a visual, task-oriented overview for a product or package.
+- [User guide template](./templates/user-guide-template.md) — a consistent structure for setup and feature guides.
+
+## Maintainer References
+
+- [Advanced tool workflows and ideas](./mws-advanced-tool-ideas.md)
+- [Deep audit notes](./deep-audit.md)
+- [Pre-publish verification checklist](./pre-publish-audit.md)

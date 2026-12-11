@@ -1,4 +1,4 @@
-# Architecture & Usage Overview: `mcp-win-stdio-excel-db`
+# Excel and Database Workflows: `mcp-win-stdio-excel-db`
 
 > **Status:** Released / Production Package (`11` registered tools)
 > **Target Package:** `packages/mcp-win-stdio-excel-db`  
@@ -6,16 +6,25 @@
 
 ---
 
-## 🎯 Overview
+## Start Here
 
-`mcp-win-stdio-excel-db` is an advanced **Power Engine** designed to sit alongside core `excel-mcp` and `db-mcp` servers. While basic MCP servers handle standard reading, writing, and schema viewing, `excel-db-mcp` focuses on **high-performance, zero-context-cost data pipelines, cross-source analytical joins, direct streaming, and automated reconciliation**.
+`mcp-win-stdio-excel-db` moves data between Excel workbooks and supported databases, runs queries across both sources, and helps compare or synchronize datasets. It complements the separate Excel and Database MCP servers; install it when a workflow needs both.
+
+| Your task | Start with |
+| :--- | :--- |
+| Export query results to an Excel workbook | `db_to_excel_stream` |
+| Load workbook rows into a database | `excel_to_db_upsert` |
+| Query database and workbook data together | `query_unified_sources` |
+| Compare datasets or plan a safe sync | `reconcile_db_vs_excel`, then review the relevant migration or sync tool |
+
+The streaming tools keep bulk rows in the local process or files rather than returning them as model context. Results still include tool output and summaries; actual context use depends on the operation and response.
 
 ---
 
 ## 🏗️ Core Architecture & Dependencies
 
 ### Python Dependencies
-* `mcp-win-stdio>=0.5.7`
+* `mcp-win-stdio>=0.5.8`
 * `mcp>=2.0.0`
 * `pandas>=2.0.0`
 * `openpyxl>=3.1.0`
@@ -34,7 +43,7 @@
   * `target_excel_path` (str): Target `.xlsx` file path.
   * `sheet_name` (str): Worksheet name.
   * `table_style` (str): Excel native table style (`TableStyleMedium9`).
-* **Benefit:** 100% token savings — data stays on disk, only a 1-line summary is returned to the LLM.
+* **Benefit:** Bulk rows stay out of the model response; the tool returns a concise summary and relevant operation details.
 
 ### 2. `excel_to_db_upsert`
 * **Purpose:** Parse an Excel sheet and bulk stream rows directly into a database table using chunked transactions.

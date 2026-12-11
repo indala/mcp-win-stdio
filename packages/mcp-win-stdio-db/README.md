@@ -4,6 +4,15 @@ Unified Database Model Context Protocol (MCP) server for **PostgreSQL** and **My
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-db
+mws guide db
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (37 Tools)

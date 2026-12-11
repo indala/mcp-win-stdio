@@ -4,6 +4,15 @@ Lightweight, token-safe **Model Context Protocol (MCP)** server for directory ex
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-explorer
+mws guide explorer
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (16 Tools)

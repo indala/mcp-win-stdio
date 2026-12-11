@@ -2,6 +2,15 @@
 
 Windows-optimized RAG MCP server for indexing documentation and repositories, then retrieving cited, bounded context for coding agents.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-rag
+mws guide rag
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ## Tools
 
 The server exposes 11 tools:

@@ -4,6 +4,15 @@
 
 Part of the **[mcp-win-stdio](https://github.com/indala/mcp-win-stdio)** suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-ssh
+mws guide ssh
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🌟 Key Features

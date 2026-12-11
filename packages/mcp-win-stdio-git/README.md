@@ -4,6 +4,15 @@ Unified Git & GitHub Model Context Protocol (MCP) server for Windows & Claude De
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
+## Quick Start
+
+```powershell
+pip install mcp-win-stdio-git
+mws guide git
+```
+
+Add the generated configuration to your MCP client. `mws guide` prints setup snippets without editing client files.
+
 ---
 
 ## 🚀 Features (46 Tools)

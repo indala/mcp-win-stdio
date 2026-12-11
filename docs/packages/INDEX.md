@@ -10,8 +10,8 @@ Master index of all **37** third-party PyPI packages, development/build tools, a
 
 | Package | Category | Version / Prerequisite | Used By (`mcp-win-stdio`) | Key Symbols / Commands |
 | :--- | :--- | :--- | :--- | :--- |
-| [`mcp`](./mcp.md) | Runtime (PyPI) | `>=1.2.0` *(snapshot: `2.3.0`)* | All 11 packages | `MCPServer`, `FastMCP`, `Context`, `TransportSecuritySettings`, `CallToolResult`, `Tool` |
-| [`pyyaml`](./pyyaml.md) | Runtime (PyPI) | `>=6.0.3` | `mcp-win-stdio` (core) | `safe_load()`, `safe_dump()`, `YAMLError` |
+| [`mcp`](./mcp.md) | Runtime (PyPI) | `>=2.0.0` *(snapshot: `2.3.0`)* | All 11 packages | `MCPServer`, `FastMCP`, `Context`, `TransportSecuritySettings`, `CallToolResult`, `Tool` |
+| [`pyyaml`](./pyyaml.md) | Runtime (PyPI) | `>=6.0.4` | `mcp-win-stdio` (core) | `safe_load()`, `safe_dump()`, `YAMLError` |
 | [`tomli`](./tomli.md) | Runtime (PyPI) | `>=2.0.1` (`py<3.11`) | `mcp-win-stdio` (core) | `load()`, `loads()`, `TOMLDecodeError` (`tomllib` on 3.11+) |
 | [`pandas`](./pandas.md) | Runtime (PyPI) | `>=2.0.0` | `excel`, `excel-db` | `DataFrame`, `Series`, `read_excel()`, `read_csv()`, `merge()`, `concat()` |
 | [`openpyxl`](./openpyxl.md) | Runtime (PyPI) | `>=3.1.0` | `excel`, `excel-db` | `Workbook`, `load_workbook()`, `styles`, `chart`, `formatting.rule`, `Table` |
