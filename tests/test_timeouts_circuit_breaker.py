@@ -562,3 +562,45 @@ def test_mcp_process_allows_reviewed_calls_to_use_multiplexed_transport():
 
     assert max_active == 2
     assert proc.tools_called_count == 2
+
+
+def test_format_result_distinguishes_malformed_empty_and_structured_content():
+    """Result formatting must separate malformed responses, empty output, and structuredContent."""
+    from mcp_win_stdio.server.process_pool import MCPProcess
+
+    proc = MCPProcess("git", "python", [])
+
+    none_res = proc._format_result(None)
+    assert none_res["isError"] is True
+    assert none_res["result_status"] == "malformed_response"
+
+    str_res = proc._format_result("not-a-dict")
+    assert str_res["isError"] is True
+    assert str_res["result_status"] == "malformed_response"
+
+    empty_dict = proc._format_result({})
+    assert empty_dict["isError"] is False
+    assert empty_dict["result_status"] == "empty_output"
+    assert empty_dict["content"] == []
+
+    empty_content = proc._format_result({"isError": False, "content": []})
+    assert empty_content["isError"] is False
+    assert empty_content["result_status"] == "empty_output"
+
+    structured = proc._format_result({
+        "isError": False,
+        "content": [],
+        "structuredContent": {"branch": "main", "dirty": False},
+    })
+    assert structured["isError"] is False
+    assert structured["result_status"] == "ok"
+    assert structured["content"] == [{"type": "json", "data": {"branch": "main", "dirty": False}}]
+
+    large_structured = proc._format_result({
+        "isError": False,
+        "content": [],
+        "structuredContent": {"items": ["x" * 200 for _ in range(700)]},
+    })
+    assert large_structured["isError"] is False
+    assert large_structured["result_status"] == "ok"
+    assert large_structured["content"][0]["data"]["_artifact"]["status"] == "spilled_to_artifact"

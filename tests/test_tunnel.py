@@ -539,7 +539,7 @@ def test_phase6_direct_mode_allowed_hosts_and_dual_san_cert(tmp_path, monkeypatc
     assert mgr.auth_provider._oauth_issuer == "https://auth.example.com"
     assert mgr.auth_provider._public_url == "https://mcp.example.com"
 
-    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", side_effect=_fake_streamable_app), \
+    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_fake_streamable_app), \
          patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer):
         mgr.start_local_bridge()
 
@@ -700,4 +700,44 @@ def test_phase6_tunnel_manager_positional_constructor_compatibility(tmp_path):
     assert mgr_with_issuer.ssl_certfile == str(cert_file)
     assert mgr_with_issuer.ssl_keyfile == str(key_file)
     assert mgr_with_issuer.oauth_issuer == "https://auth.example.com"
+
+
+def test_tunnel_bridge_disables_session_idle_timeout():
+    """Tunnel bridge passes session_idle_timeout=None so long-lived clients (e.g. Gemini) are not evicted."""
+    from unittest.mock import MagicMock, patch
+
+    from mcp_win_stdio.core.tunnel import MwsTunnelManager
+
+    captured_kwargs = []
+
+    class _DummyUvicornServer:
+        def __init__(self, _config):
+            self.started = True
+
+        def run(self):
+            return None
+
+    def _fake_streamable_app(transport_security=None, session_idle_timeout=1800):
+        captured_kwargs.append({
+            "transport_security": transport_security,
+            "session_idle_timeout": session_idle_timeout,
+        })
+        app = MagicMock()
+        app.add_middleware = MagicMock()
+        return app
+
+    mgr = MwsTunnelManager(
+        port=8080,
+        mode="read_only",
+        auth_mode="bearer",
+        token="test-token",
+        provider="ngrok",
+    )
+
+    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_fake_streamable_app), \
+         patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer):
+        mgr.start_local_bridge()
+
+    assert len(captured_kwargs) == 1
+    assert captured_kwargs[0]["session_idle_timeout"] is None
 

@@ -128,3 +128,38 @@ def test_server_discovery_failure_is_reported_without_execution():
     )
     assert result["status"] == "discovery_error"
     assert result["execution_started"] is False
+
+
+def test_unrelated_remote_hosting_servers_are_excluded_from_local_test_coverage_plan():
+    def fake_search(query, server, limit, detail):
+        if server == "hostinger":
+            return [{
+                "server": "hostinger",
+                "tool": "hosting_list_websites",
+                "signature": "hosting_list_websites()",
+                "description": "List hosted websites on Hostinger",
+            }]
+        return [{
+            "server": server,
+            "tool": f"{server}_test_tool",
+            "signature": f"{server}_test_tool()",
+            "description": "Inspect local test coverage",
+        }]
+
+    result = plan_engineering_task(
+        "Investigate test coverage in the local repository",
+        search_fn=fake_search,
+        server_discovery_fn=lambda: {
+            "explorer": {"name": "explorer", "type": "builtin"},
+            "tsc": {"name": "tsc", "type": "builtin"},
+            "terminal": {"name": "terminal", "type": "builtin"},
+            "git": {"name": "git", "type": "builtin"},
+            "hostinger": {"name": "hostinger", "type": "foreign", "description": "Hostinger cloud hosting and DNS"},
+        },
+    )
+    assert result["status"] == "plan_ready"
+    assert "hostinger" not in result["server_capabilities"]
+    assert all(
+        "hostinger" not in stage["candidate_servers"]
+        for stage in result["stages"]
+    )

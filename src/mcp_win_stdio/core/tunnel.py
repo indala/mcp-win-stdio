@@ -668,7 +668,17 @@ class MwsTunnelManager:
             # Disable DNS rebinding protections for reverse-proxy providers (Cloudflare / ngrok)
             # whose edge proxies rewrite incoming Host headers.
             sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-        base_app = mcp.streamable_http_app(transport_security=sec)
+        import inspect
+
+        app_kwargs: Dict[str, Any] = {"transport_security": sec}
+        try:
+            if "session_idle_timeout" in inspect.signature(mcp.streamable_http_app).parameters:
+                # Keep long-lived tunnel sessions (e.g. Gemini Connected Apps) from being
+                # evicted after the 30-minute SDK default idle timeout.
+                app_kwargs["session_idle_timeout"] = None
+        except (TypeError, ValueError):
+            pass
+        base_app = mcp.streamable_http_app(**app_kwargs)
         base_app.add_middleware(
             TunnelAuthMiddleware,
             auth_provider=self.auth_provider,

@@ -104,6 +104,67 @@ _SERVER_STAGE_QUERIES: Dict[str, Dict[str, str]] = {
 }
 
 
+_LOCAL_REPO_ONLY_STAGES = frozenset({"change_context", "repository_context"})
+_LOCAL_TEST_STAGES = frozenset({
+    "test_coverage",
+    "coverage_analysis",
+    "verification",
+    "validation_strategy",
+    "security_tests",
+})
+_REMOTE_HOSTING_KEYWORDS = frozenset({
+    "hosting", "hostinger", "vps", "dns", "domain", "ssl", "cpanel",
+    "cloudflare", "vercel", "netlify", "aws", "azure", "gcp", "deploy", "deployment",
+})
+_VCS_KEYWORDS = frozenset({"git", "vcs", "repo", "repository", "commit", "branch", "diff", "scm"})
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "over",
+    "get", "set", "run", "read", "list", "find", "check", "use", "are", "can",
+})
+
+
+def _tokenize_keywords(text: Any) -> set[str]:
+    """Extract lowercase alphanumeric tokens, dropping short/stop words."""
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", str(text or "").lower())
+        if len(tok) >= 3 and tok not in _STOP_WORDS
+    }
+
+
+def _is_external_server_eligible_for_stage(
+    task_tokens: set[str],
+    stage_id: str,
+    server_name: str,
+    server_meta: Dict[str, Any],
+) -> bool:
+    """Gate external/plugin servers so unrelated remote services are skipped on local-only stages."""
+    server_tokens = _tokenize_keywords(f"{server_name} {server_meta.get('description', '')}")
+    explicitly_mentioned = server_name.lower() in task_tokens
+
+    if stage_id in _LOCAL_REPO_ONLY_STAGES:
+        return explicitly_mentioned or bool(server_tokens & _VCS_KEYWORDS)
+
+    if stage_id in _LOCAL_TEST_STAGES:
+        is_remote_hosting = bool(server_tokens & _REMOTE_HOSTING_KEYWORDS)
+        if is_remote_hosting and not (explicitly_mentioned or (task_tokens & _REMOTE_HOSTING_KEYWORDS)):
+            return False
+
+    return True
+
+
+def _is_external_match_relevant(
+    task_tokens: set[str],
+    purpose_tokens: set[str],
+    match: Dict[str, Any],
+) -> bool:
+    """Require external tool matches to share meaningful domain tokens with the task or stage purpose."""
+    match_tokens = _tokenize_keywords(
+        f"{match.get('tool') or match.get('name', '')} {match.get('description', '')}"
+    )
+    return bool(match_tokens & (task_tokens | purpose_tokens))
+
+
 def _sanitize_metadata_text(value: Any, max_length: int = 240) -> str:
     """Bound and normalize server-supplied metadata before including it in a plan."""
     cleaned = "".join(char if char >= " " else " " for char in str(value or ""))
@@ -205,6 +266,7 @@ def plan_engineering_task(
     search_errors: Dict[str, Dict[str, str]] = {}
     candidate_server_names = set()
 
+    task_tokens = _tokenize_keywords(task)
     for index, (stage_id, purpose, preferred_servers, query) in enumerate(profile["stages"], start=1):
         eligible_servers = [name for name in preferred_servers if name in available_servers]
         missing_servers = [name for name in preferred_servers if name not in available_servers]
@@ -214,12 +276,16 @@ def plan_engineering_task(
         recommendations: List[Dict[str, Any]] = []
         matched_external_servers: List[str] = []
         servers_to_search = list(eligible_servers)
-        # Include user-configured MCPs and plugins when their own tool descriptions match the stage.
+        # Include user-configured MCPs and plugins only when relevant to the stage and task.
         external_servers = [
             name for name, metadata in installed.items()
-            if metadata.get("type") in ("foreign", "plugin") and name not in servers_to_search
+            if metadata.get("type") in ("foreign", "plugin")
+            and name not in servers_to_search
+            and name in available_servers
+            and _is_external_server_eligible_for_stage(task_tokens, stage_id, name, metadata)
         ]
         servers_to_search.extend(external_servers)
+        purpose_tokens = _tokenize_keywords(purpose)
 
         stage_queries: Dict[str, str] = {}
         server_queries = _SERVER_STAGE_QUERIES.get(stage_id, {})
@@ -234,8 +300,11 @@ def plan_engineering_task(
             if not isinstance(matches, list):
                 continue
             server_matched = False
+            is_external = server_name in external_servers
             for match in matches:
                 if not isinstance(match, dict):
+                    continue
+                if is_external and not _is_external_match_relevant(task_tokens, purpose_tokens, match):
                     continue
                 server_matched = True
                 recommendations.append({
@@ -244,7 +313,7 @@ def plan_engineering_task(
                     "signature": _sanitize_metadata_text(match.get("signature"), 500),
                     "description": _sanitize_metadata_text(match.get("description"), 240),
                 })
-            if server_matched and server_name in external_servers:
+            if server_matched and is_external:
                 matched_external_servers.append(server_name)
 
         recommendations = recommendations[:max_tools_per_stage]

@@ -565,11 +565,32 @@ class MCPProcess:
 
     def _format_result(self, raw_result: Any) -> Any:
         """Format MCP tool call result safely, preserving full payloads for artifact spilling."""
-        if not raw_result:
-            return {"status": "ok", "content": []}
+        if raw_result is None:
+            return {
+                "isError": True,
+                "result_status": "malformed_response",
+                "error": "Child server returned an empty (None) response.",
+                "content": [],
+            }
 
-        is_error = raw_result.get("isError", False) if isinstance(raw_result, dict) else False
-        content_list = raw_result.get("content", []) if isinstance(raw_result, dict) else []
+        if not isinstance(raw_result, dict):
+            return {
+                "isError": True,
+                "result_status": "malformed_response",
+                "error": f"Child server returned unexpected response type {type(raw_result).__name__}; expected JSON object.",
+                "content": [],
+            }
+
+        if not raw_result:
+            return {
+                "isError": False,
+                "result_status": "empty_output",
+                "content": [],
+            }
+
+        is_error = bool(raw_result.get("isError", False))
+        raw_content = raw_result.get("content", [])
+        content_list = raw_content if isinstance(raw_content, list) else []
         formatted_content = []
 
         for item in content_list:
@@ -597,9 +618,23 @@ class MCPProcess:
             else:
                 formatted_content.append(item)
 
+        # Support MCP structuredContent when content is empty or omitted.
+        structured_content = raw_result.get("structuredContent")
+        if not formatted_content and not content_list and structured_content is not None:
+            serialized = json.dumps(structured_content, default=str)
+            if len(serialized) > MAX_RESPONSE_CHARS and not is_error:
+                from mcp_win_stdio.core.artifacts import spill_raw_text_to_artifact
+
+                formatted_content.append({"type": "json", "data": spill_raw_text_to_artifact(serialized)})
+            else:
+                formatted_content.append({"type": "json", "data": structured_content})
+
+        final_content = formatted_content if formatted_content else content_list
+        result_status = "error" if is_error else ("empty_output" if not final_content else "ok")
         return {
             "isError": is_error,
-            "content": formatted_content if formatted_content else content_list,
+            "result_status": result_status,
+            "content": final_content,
         }
 
     def terminate(self) -> None:
