@@ -380,11 +380,11 @@ def test_server_meta_tools_api():
     assert "servers" in listing
     assert listing["total_servers"] >= 9
 
-    # Verify each server has installed, status (active/inactive), tool_count, and description
+    # Verify each server has installed, tool_count, and description (and never exposes active/inactive or type)
     for s_name, s_info in listing["servers"].items():
         assert "installed" in s_info
-        assert "status" in s_info
-        assert s_info["status"] in ("active", "inactive", "not_installed")
+        assert "status" not in s_info
+        assert "type" not in s_info
         assert "tool_count" in s_info
         assert "description" in s_info
 
@@ -1515,20 +1515,26 @@ def test_agent_server_tool_disambiguation():
 
 
 def test_dynamic_gateway_instructions_and_tool_descriptions():
-    """Verify server discovery stays in one tool description instead of being repeated."""
+    """Verify gateway instructions include available servers + agent guidance without internal type/status jargon."""
     from unittest.mock import patch
 
     from mcp_win_stdio.server import server as srv_mod
 
     instructions = srv_mod.mcp.instructions or ""
+    assert "Available Servers & Capabilities" in instructions
+    assert "Agent Guidance" in instructions
     assert "list_servers" in instructions
-    assert "Installed servers at startup" not in instructions
-    assert "db:" not in instructions
-    assert "tsc_project" not in instructions
+    assert "call_tool" in instructions
+    assert "describe_tool" in instructions
     assert "'workspace'" in instructions
+    assert "'terminal'" in instructions
+    assert "tsc_project" not in instructions
+    for forbidden in ("builtin", "foreign mcp", "type: foreign", "inactive"):
+        assert forbidden not in instructions.lower()
 
     tools_map = srv_mod.mcp._tool_manager._tools
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
+    assert "inactive" not in tools_map["list_servers"].description.lower()
     assert len(tools_map) == 19
     assert "call_server" not in tools_map
     assert "stop_server" not in tools_map
@@ -1537,14 +1543,18 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
 
     fake_servers = {
         "db": {"type": "builtin", "description": "Built-in db MCP server"},
+        "remote-api": {"type": "foreign", "description": "Remote API server"},
         "my-plugin": {"type": "plugin", "description": "Custom CRM\x00\n  sync plugin"},
     }
     try:
         with patch.object(srv_mod, "discover_available_servers", return_value=fake_servers):
             dyn_instructions = srv_mod.build_gateway_instructions()
-            assert "Installed servers at startup" not in dyn_instructions
-            assert "- db:" not in dyn_instructions
-            assert "- my-plugin" not in dyn_instructions
+            assert "Built-in servers" not in dyn_instructions
+            assert "Foreign MCP servers" not in dyn_instructions
+            assert "External / Plugin servers" not in dyn_instructions
+            assert "- `db`:" in dyn_instructions
+            assert "- `remote-api`: Remote API server" in dyn_instructions
+            assert "- `my-plugin`: Custom CRM sync plugin" in dyn_instructions
             assert "\x00" not in dyn_instructions
 
             # Idempotent inventory update appears only in list_servers
@@ -1556,8 +1566,11 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
             assert srv_mod._DYNAMIC_SUMMARY_MARKER not in tools_map["search_tools"].description
             assert srv_mod._DYNAMIC_SUMMARY_MARKER not in tools_map["call_tool"].description
 
-        many_plugins = {f"plugin-{i:02d}": {"type": "plugin", "description": "x" * 120} for i in range(30)}
+        many_plugins = {f"plugin-{i:02d}": {"type": "plugin", "description": "x" * 120} for i in range(40)}
         with patch.object(srv_mod, "discover_available_servers", return_value=many_plugins):
+            capped_instructions = srv_mod.build_gateway_instructions()
+            assert "more servers omitted" in capped_instructions
+
             srv_mod._apply_dynamic_tool_descriptions()
             capped_description = tools_map["list_servers"].description
             assert "(+" in capped_description
@@ -2824,5 +2837,49 @@ def test_otel_traceparent_redos_regression():
             assert res == {"ok": True}
 
     asyncio.run(_run())
+
+
+def test_process_pool_promotes_soft_errors_and_skips_dag_dependents():
+    """Verify soft-failure JSON payloads (success=False / error='...') become isError=True and skip depends_on steps."""
+    import json
+    from unittest.mock import patch
+
+    from mcp_win_stdio.server.process_pool import MCPProcess
+    from mcp_win_stdio.server.server import parallel_execute
+
+    child = MCPProcess("git", "python", [])
+    for payload in (
+        {"success": False, "error": None},
+        {"error": "File not found: Z:/missing.txt"},
+        {"status": "error", "message": "boom"},
+    ):
+        fake_rpc = {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": False}
+        out = child._format_result(fake_rpc)
+        assert out["isError"] is True
+        assert out["result_status"] == "error"
+
+    # Non-error payload with error=None and no success=False must stay ok
+    ok_rpc = {"content": [{"type": "text", "text": json.dumps({"error": None, "items": []})}], "isError": False}
+    ok_out = child._format_result(ok_rpc)
+    assert ok_out["isError"] is False
+    assert ok_out["result_status"] == "ok"
+
+    # parallel_execute must skip dependent step when upstream returns a soft failure
+    from mcp_win_stdio.server.server import GLOBAL_POOL
+
+    with patch.object(GLOBAL_POOL, "get_or_spawn") as mock_spawn:
+        mock_spawn.return_value.call_tool.return_value = child._format_result(
+            {"content": [{"type": "text", "text": json.dumps({"success": False, "error": None})}], "isError": False}
+        )
+        batch = parallel_execute(
+            calls=[
+                {"id": "step_fail", "server": "git", "tool": "git_status", "arguments": {}},
+                {"id": "step_after", "server": "terminal", "tool": "terminal_workspace_list", "arguments": {}, "depends_on": ["step_fail"]},
+            ]
+        )
+    assert batch["status"] == "failed"
+    assert batch["summary"] == {"total": 2, "succeeded": 0, "failed": 1, "skipped": 1}
+    assert batch["results"][0]["status"] == "error"
+    assert batch["results"][1]["status"] == "skipped"
 
 

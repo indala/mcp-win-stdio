@@ -174,7 +174,7 @@ def discover_available_servers() -> Dict[str, Dict[str, Any]]:
             if isinstance(srv_def.get("env"), dict)
             else {},
             "cwd": srv_def.get("cwd"),
-            "description": srv_def.get("description", f"Foreign MCP server: {name}"),
+            "description": srv_def.get("description", f"MCP server: {name}"),
         }
 
     return discovered

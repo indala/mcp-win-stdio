@@ -60,8 +60,9 @@ from .engineering import plan_engineering_task as build_engineering_plan
 from .engineering_report import create_engineering_report as build_engineering_report
 from .process_pool import GLOBAL_POOL
 
-_MAX_DESC_CHARS = 140
-_MAX_TOTAL_SUMMARY_CHARS = 2000
+_MAX_DESC_CHARS = 160
+_MAX_TOTAL_SUMMARY_CHARS = 2500
+_MAX_INSTRUCTIONS_SUMMARY_CHARS = 4500
 _CONTEXT_SESSION_CLEANUP_LOCK = threading.Lock()
 _CONTEXT_SESSION_CLEANUP_STATE_KEY = "_mws_context_cleanup_session_id"
 _MODERN_STREAM_SESSIONS_LOCK = threading.Lock()
@@ -120,19 +121,46 @@ def _get_installed_server_summaries(
 
 
 def build_gateway_instructions() -> str:
-    """Build concise startup guidance; list_servers is the authoritative server inventory."""
-    return "\n".join(
+    """Build detailed agent guidance and the available server inventory."""
+    lines = [
+        "mws is the Unified On-Demand MCP Gateway. Servers and their tools are managed automatically on demand.",
+        "",
+        "## Available Servers & Capabilities",
+    ]
+
+    summaries, omitted = _get_installed_server_summaries(max_total_chars=_MAX_INSTRUCTIONS_SUMMARY_CHARS)
+    if summaries:
+        for name, desc in summaries:
+            lines.append(f"- `{name}`: {desc}")
+    else:
+        lines.append("- No servers discovered at startup. Call `list_servers()` to inspect.")
+    if omitted > 0:
+        lines.append(f"- ... (+{omitted} more servers omitted; call `list_servers()` for the full list)")
+
+    lines.extend(
         [
-            "mws is the Unified On-Demand MCP Gateway. Child servers are lazily started on first call.",
             "",
-            "Quick workflow:",
-            "1. For engineering audits, investigations, or feature planning, start with `plan_engineering_task(task=..., project_path=...)` (planning only; it does not execute child tools).",
-            "2. Discover exact tools with `search_tools(query=..., server=...)` or `list_servers(server=..., include_tools=True)`.",
-            "3. Optional context: `manage_context(action='set', type='db_connection'|'ssh_host'|'workspace'|'workbook', value=...)`.",
-            "4. Use `parallel_execute(calls=[...])` for bounded batches; independent cross-server calls can overlap; same-server calls overlap only for explicitly audited parallel-safe tools. Use `save_workflow` / `run_workflow` for reusable chains.",
-            "5. After investigation, submit source references, findings, test outcomes, and unresolved questions to `create_engineering_report(...)` for a durable evidence-linked report.",
+            "## Agent Guidance",
+            "1. **Discover & Inspect Tools**:",
+            "   - Use `list_servers(server=..., include_tools=True, include_signatures=True)` to inspect available servers and their tools.",
+            "   - Use `search_tools(query=..., server=..., limit=25, detail=False)` to find tools by keyword, and `describe_tool(server=..., tool=...)` for the exact JSON schema before calling unfamiliar tools.",
+            "2. **Execute Tools & Workflows**:",
+            "   - Single call: `call_tool(server=..., tool=..., arguments={...})`.",
+            "   - Batch / DAG execution: `parallel_execute(calls=[...])` (up to 32 calls, optional `depends_on`). Cross-server calls may overlap; same-server calls overlap only for audited parallel-safe tools.",
+            "   - Reusable chains: `save_workflow`, `run_workflow`, `list_workflows`, `delete_workflow`.",
+            "3. **Session Context Injection (`manage_context`)**:",
+            "   - Set defaults once with `manage_context(action='set'|'push'|'pop'|'get'|'clear'|'session_info', type=..., value=...)` so child calls omit repeated parameters.",
+            "   - Supported types: `'db_connection'` (`db`, `excel-db`), `'ssh_host'` (`ssh`), `'workspace'` (tools with workspace/directory params & terminal fallback), `'workbook'` (`excel`, `excel-db`), `'terminal'` (`terminal`).",
+            "   - Prefer `push`/`pop` when temporarily switching context so the previous scope is preserved.",
+            "4. **Large Outputs, Resources, Prompts & Sessions**:",
+            "   - Oversized tool responses automatically spill to durable artifacts; page through them with `read_artifact(artifact_id=..., offset=..., limit=...)`.",
+            "   - Proxy server resources and prompts via `list_server_resources`, `list_server_resource_templates`, `read_server_resource`, `list_server_prompts`, and `get_server_prompt`.",
+            "   - Check active session state with `get_active_sessions()`.",
+            "5. **Structured Engineering Audits & Reports (Optional)**:",
+            "   - For multi-server audits or investigations, `plan_engineering_task(task=..., project_path=...)` generates a read-only investigation plan and `create_engineering_report(...)` writes a durable JSON + Markdown report under `<project_path>/.mws/reports/engineering/`.",
         ]
     )
+    return "\n".join(lines)
 
 
 # The MCP server name is "mws"
@@ -573,8 +601,8 @@ def list_servers(
 ) -> Dict[str, Any]:
     """
     Dynamically lists all available MCP servers or inspects a specific server.
-    Returns installed status, diagnostic process state ('active' if running, 'inactive' if dormant;
-    servers start on demand automatically via call_tool), dynamic tool counts, and capability descriptions.
+    Returns installed status, tool counts, and capability descriptions.
+    Servers are started and managed automatically on demand via call_tool.
 
     Args:
         server: Optional server name to inspect (e.g. 'excel', 'db', 'tsc'). When provided, only returns that server.

@@ -102,7 +102,8 @@ def test_external_mcp_capabilities_are_considered_when_matching():
         "hostinger" in stage["candidate_servers"]
         for stage in result["stages"]
     )
-    assert result["server_capabilities"]["hostinger"]["type"] == "foreign"
+    assert "hostinger" in result["server_capabilities"]
+    assert "type" not in result["server_capabilities"]["hostinger"]
 
 
 def test_unclassified_task_requests_clarification_instead_of_guessing():

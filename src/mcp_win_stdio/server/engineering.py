@@ -358,7 +358,6 @@ def plan_engineering_task(
         "stages": stages,
         "server_capabilities": {
             name: {
-                "type": installed[name].get("type", "unknown"),
                 "description": _sanitize_metadata_text(installed[name].get("description", ""), 240),
             }
             for name in sorted(candidate_server_names)

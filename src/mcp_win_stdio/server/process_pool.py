@@ -630,6 +630,20 @@ class MCPProcess:
                 formatted_content.append({"type": "json", "data": structured_content})
 
         final_content = formatted_content if formatted_content else content_list
+        if not is_error:
+            for item in final_content:
+                if isinstance(item, dict) and item.get("type") == "json":
+                    payload = item.get("data")
+                    if isinstance(payload, dict) and (
+                        payload.get("isError") is True
+                        or payload.get("success") is False
+                        or payload.get("ok") is False
+                        or payload.get("status") == "error"
+                        or payload.get("result_status") == "error"
+                        or (isinstance(payload.get("error"), str) and bool(payload["error"].strip()))
+                    ):
+                        is_error = True
+                        break
         result_status = "error" if is_error else ("empty_output" if not final_content else "ok")
         return {
             "isError": is_error,

@@ -357,7 +357,7 @@ def get_server_catalog(
 ) -> Dict[str, Any]:
     """
     Dynamically build catalog of all available MCP servers without hardcoded lists.
-    Shows installed status, active/inactive execution status, and live tool counts.
+    Shows installed status, tool counts, and capability descriptions.
     Optionally filters to a specific server.
     """
     available = discover_available_servers()
@@ -365,7 +365,6 @@ def get_server_catalog(
         clean_target = _normalize_name(server)
         available = {k: v for k, v in available.items() if k == clean_target}
 
-    active_sessions = {s["server"]: s for s in GLOBAL_POOL.get_active_sessions()}
     catalog: Dict[str, Any] = {}
 
     from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
@@ -375,7 +374,6 @@ def get_server_catalog(
     for name, srv_meta in sorted(available.items()):
         if scope_filter and not scope_filter.is_server_allowed(name):
             continue
-        is_active = name in active_sessions
         is_installed = srv_meta.get("is_installed", True)
         tools = get_server_tools(name, force_refresh=refresh)
 
@@ -383,19 +381,11 @@ def get_server_catalog(
         if scope_filter:
             tools = [t for t in tools if scope_filter.is_tool_allowed(name, t.get("name", ""))]
 
-        status = "active" if is_active else ("inactive" if is_installed else "not_installed")
-
         entry = {
-            "status": status,
             "installed": is_installed,
-            "type": srv_meta.get("type", "builtin"),
             "tool_count": len(tools),
             "description": srv_meta.get("description", f"MCP server: {name}"),
         }
-        if is_active:
-            entry["pid"] = active_sessions[name]["pid"]
-            entry["uptime_seconds"] = active_sessions[name]["uptime_seconds"]
-            entry["call_count"] = active_sessions[name].get("call_count", 0)
 
         if include_tools:
             if include_signatures:
@@ -410,7 +400,6 @@ def get_server_catalog(
 
     return {
         "total_servers": len(catalog),
-        "active_processes": len(active_sessions),
         "servers": catalog,
     }
 

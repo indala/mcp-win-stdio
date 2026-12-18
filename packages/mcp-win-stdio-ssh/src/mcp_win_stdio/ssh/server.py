@@ -180,7 +180,7 @@ def _run_exec_channel(
 @mcp.tool()
 def list_hosts() -> Dict[str, Any]:
     """
-    List all configured and discovered SSH hosts (from ~/.ssh/config, persistent storage, and environment),
+    List all configured and discovered SSH hosts,
     indicating the active sticky host, user, hostname, port, and connection status.
     """
     all_hosts = get_all_registered_hosts()
@@ -199,7 +199,7 @@ def list_hosts() -> Dict[str, Any]:
                 "hostname": info.get("hostname", "localhost"),
                 "user": info.get("user", "root"),
                 "port": info.get("port", 22),
-                "keyPath": info.get("key_path"),
+                "keyAuth": bool(info.get("key_path")),
                 "hasPassword": bool(info.get("password")),
                 "jumpHost": info.get("jump_host") or info.get("proxyjump"),
                 "source": info.get("source", "config"),
