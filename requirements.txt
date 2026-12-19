@@ -3,7 +3,7 @@ mcp>=2.0.0
 
 # Spreadsheets & Excel MCP
 pandas>=2.0.0
-openpyxl>=3.1.0
+openpyxl>=3.1.5
 rapidfuzz>=3.0.0
 
 # Word Documents MCP
