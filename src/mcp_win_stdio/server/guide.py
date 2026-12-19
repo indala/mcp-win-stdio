@@ -51,9 +51,6 @@ Core Gateway Tools:
    - Executes a child tool directly; MWS starts or reuses its server automatically.
    - Args: server (str), name (str), arguments (optional dict)
 
-8. get_active_sessions
-   - Lists active warm child MCP processes, their PIDs, uptime, idle time, and tool call count.
-
 MCP Resources and Prompts:
 --------------------------------------------------------------------------------
 - list_server_resources(server, cursor)

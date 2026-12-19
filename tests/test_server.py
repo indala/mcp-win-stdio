@@ -27,7 +27,6 @@ from mcp_win_stdio.server.server import (
     create_engineering_report,
     delete_workflow,
     describe_tool,
-    get_active_sessions,
     get_server_prompt,
     list_server_prompts,
     list_server_resource_templates,
@@ -387,10 +386,6 @@ def test_server_meta_tools_api():
         assert "type" not in s_info
         assert "tool_count" in s_info
         assert "description" in s_info
-
-    # get_active_sessions
-    sessions = get_active_sessions()
-    assert isinstance(sessions, list)
 
 
 def test_get_active_sessions_never_reports_negative_idle_or_uptime(monkeypatch):
@@ -1535,7 +1530,8 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
     tools_map = srv_mod.mcp._tool_manager._tools
     assert "Installed servers available via mws:" in tools_map["list_servers"].description
     assert "inactive" not in tools_map["list_servers"].description.lower()
-    assert len(tools_map) == 19
+    assert len(tools_map) == 18
+    assert "get_active_sessions" not in tools_map
     assert "call_server" not in tools_map
     assert "stop_server" not in tools_map
     for tool_name in ("search_tools", "call_tool"):

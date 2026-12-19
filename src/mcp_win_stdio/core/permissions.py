@@ -161,7 +161,6 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # gateway (13 safe tools)
     ("gateway", "parallel_execute"),
     ("gateway", "describe_tool"),
-    ("gateway", "get_active_sessions"),
     ("gateway", "get_server_prompt"),
     ("gateway", "list_server_prompts"),
     ("gateway", "list_server_resource_templates"),

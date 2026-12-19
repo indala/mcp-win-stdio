@@ -155,7 +155,6 @@ def build_gateway_instructions() -> str:
             "4. **Large Outputs, Resources, Prompts & Sessions**:",
             "   - Oversized tool responses automatically spill to durable artifacts; page through them with `read_artifact(artifact_id=..., offset=..., limit=...)`.",
             "   - Proxy server resources and prompts via `list_server_resources`, `list_server_resource_templates`, `read_server_resource`, `list_server_prompts`, and `get_server_prompt`.",
-            "   - Check active session state with `get_active_sessions()`.",
             "5. **Structured Engineering Audits & Reports (Optional)**:",
             "   - For multi-server audits or investigations, `plan_engineering_task(task=..., project_path=...)` generates a read-only investigation plan and `create_engineering_report(...)` writes a durable JSON + Markdown report under `<project_path>/.mws/reports/engineering/`.",
         ]
@@ -1131,15 +1130,6 @@ def read_artifact(
     from mcp_win_stdio.core.artifacts import read_artifact_payload
 
     return read_artifact_payload(handle=handle, offset=offset, limit=limit, query=query, char_offset=char_offset)
-
-
-@mcp.tool()
-def get_active_sessions() -> List[Dict[str, Any]]:
-    """
-    Returns live metrics on all active warm child MCP processes:
-    PID, uptime in seconds, idle duration, and total tool calls executed.
-    """
-    return GLOBAL_POOL.get_active_sessions()
 
 
 @mcp.tool()
