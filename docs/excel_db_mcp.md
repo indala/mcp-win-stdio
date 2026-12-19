@@ -24,7 +24,7 @@ The streaming tools keep bulk rows in the local process or files rather than ret
 ## 🏗️ Core Architecture & Dependencies
 
 ### Python Dependencies
-* `mcp-win-stdio>=0.5.9`
+* `mcp-win-stdio>=0.6.0`
 * `mcp>=2.0.0`
 * `pandas>=2.0.0`
 * `openpyxl>=3.1.0`

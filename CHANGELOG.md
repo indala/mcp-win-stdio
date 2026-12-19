@@ -2,6 +2,24 @@
 
 All notable changes to MWS are documented here.
 
+## [0.6.0] - 2026-12-19
+
+### Security
+- Implemented centralized invocation-time gateway authorization (`GatewayMCPServer.call_tool()` + `core/gateway_authorization.py`) with explicit policy declarations across all 18 gateway meta-tools, failing closed when policy or identity context is missing.
+- Enforced independent workflow `project` / `global` scope policy (`ToolScopeFilter.check_workflow_scope()`, `authorize_workflow_scope()`, `get_visible_workflow_scopes()`): global workflow access requires an explicit `global` grant under restricted scopes, scoped `delete_workflow` requires an explicit `project` or `global` scope, `list_workflows(scope="all")` filters invisible scopes, `run_workflow` authorizes the resolved workflow scope before execution, and explicit `disallow_tools` rules targeting gateway tools are honored.
+- Enforced atomic principal- and session-bound artifact ownership (`core/artifacts.py`) with 128-bit random handles (`secrets.token_hex(16)`), atomic link creation, and ownership verification prior to reads or access-time updates.
+- Hardened `ProcessPool` lifecycle with operation leases, request tracking, and shutdown coordination (`_pending_acquisitions` + `_lifecycle_generation`) so queued startup waiters cannot spawn or register child processes after shutdown begins or returns.
+- Added request-scoped principal and authentication context propagation in `TunnelAuthMiddleware` and tunnel auth providers.
+
+### Fixed
+- Normalized non-standard `{"type": "json", "data": ...}` blocks to standard MCP `{"type": "text", "text": ...}` blocks at the `GatewayMCPServer.call_tool()` boundary for `call_tool`, `parallel_execute`, and `run_workflow` so remote clients (including ChatGPT over `mws tunnel`) receive full payloads instead of `{}`.
+- Validated explicit `server` arguments in `call_tool` before leasing: `server="mws"` returns a structured error directing agents to call gateway meta-tools directly, unknown servers list available names, and `ValueError` lease failures return structured errors instead of escaping as `UnexpectedToolError`.
+- Added missing declared core dependencies (`httpx`, `httpcore`, `PyJWT`, `qrcode`) to the `sdk-min-compat` CI job in `.github/workflows/ci.yml`.
+- Removed temporary diagnostic test `tests/test_tunnel_response_diagnostic.py` (superseded by `tests/test_tunnel_boundary_normalization.py`).
+
+### Documentation
+- Added [MWS Security Remediation RFC](docs/roadmap/mws-security-remediation-rfc.md) marked as Implemented with conformance notes and updated architecture documentation.
+
 ## [0.5.9] - 2026-12-19
 
 ### Changed
