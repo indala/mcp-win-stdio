@@ -17,7 +17,7 @@ psycopg2-binary>=2.9.0
 pymysql>=1.1.0
 
 # Remote SSH & Multi-Host SFTP MCP
-paramiko>=3.0.0
+paramiko>=5.1.0
 cryptography>=3.3.0
 
 # High-Speed Excel & Database Pipeline MCP
