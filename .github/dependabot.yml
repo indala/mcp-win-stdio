@@ -28,10 +28,9 @@ updates:
           - "minor"
           - "patch"
 
-  # requirements.txt, requirements-dev.txt, and subpackage pyproject.toml files
+  # Subpackage pyproject.toml files
   - package-ecosystem: "pip"
     directories:
-      - "/"
       - "/packages/*"
     schedule:
       interval: "weekly"
