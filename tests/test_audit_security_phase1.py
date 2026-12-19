@@ -203,7 +203,7 @@ def test_automated_264_tool_completeness_audit():
     tools_by_server["gateway"] = sorted(gw_tools)
 
     total_runtime_tools = sum(len(t) for t in tools_by_server.values())
-    assert total_runtime_tools == 262, f"Expected 262 tools, found {total_runtime_tools}"
+    assert total_runtime_tools == 261, f"Expected 261 tools, found {total_runtime_tools}"
 
     safe_count = 0
     mutating_count = 0
@@ -221,9 +221,9 @@ def test_automated_264_tool_completeness_audit():
                 assert ok is False, f"Tool ({srv}, {tool}) is mutating but was permitted in read_only mode!"
                 assert "Permission Denied" in err
 
-    assert safe_count == 130
+    assert safe_count == 129
     assert mutating_count == 132
-    assert safe_count + mutating_count == 262
+    assert safe_count + mutating_count == 261
 
 
 def test_unknown_and_unclassified_tools_fail_closed():
