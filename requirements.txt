@@ -10,7 +10,7 @@ rapidfuzz>=3.0.0
 python-docx>=1.1.0
 
 # Workspace Explorer MCP
-pathspec>=0.11.0
+pathspec>=1.1.1
 
 # Database Operations MCP (PostgreSQL & MySQL)
 psycopg2-binary>=2.9.0
