@@ -419,7 +419,8 @@ def test_render_totp_qr_ascii_outputs_scannable_blocks() -> None:
     rendered = cli._render_totp_qr_ascii(synthetic_uri)
     lines = [line for line in rendered.splitlines() if line]
     assert len(lines) >= 15
-    assert set(rendered) <= set("# \n")
+    # Supports Unicode half-blocks (default) or ASCII '##' fallback on non-UTF-8 consoles
+    assert set(rendered) <= set("\u2580\u2584\u2588\xa0# \r\n")
 
 
 def test_cli_mfa_enroll_renders_qr_for_exact_provisioning_uri_and_never_logs_or_writes_qr(
@@ -461,7 +462,7 @@ def test_cli_mfa_enroll_renders_qr_for_exact_provisioning_uri_and_never_logs_or_
     pre_prompt_out = observed["pre_prompt_out"]
     mock_qr.assert_called_once_with(observed["provisioning_uri"])
     assert "Scan this QR code using your authenticator app:" in pre_prompt_out
-    assert "##" in pre_prompt_out
+    assert any(marker in pre_prompt_out for marker in ("\u2588", "\u2580", "\u2584", "##"))
     assert "Secret (Base32):" in pre_prompt_out
     assert "Issuer:" in pre_prompt_out and "MyMWS" in pre_prompt_out
     assert "Account:" in pre_prompt_out and "alice" in pre_prompt_out

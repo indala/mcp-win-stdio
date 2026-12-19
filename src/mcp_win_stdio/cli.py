@@ -3422,20 +3422,43 @@ def _format_redacted_args(cmd_args: List[Any]) -> str:
 
 
 def _render_totp_qr_ascii(provisioning_uri: str) -> str:
-    """Render an otpauth:// provisioning URI as a terminal-compatible ASCII QR code."""
+    """Render an otpauth:// provisioning URI as a phone-scannable terminal QR code.
+
+    Uses qrcode's Unicode half-block renderer with invert=True (solid light quiet zone
+    and compact height) when stdout supports Unicode block characters, falling back to
+    ASCII '##' blocks for legacy non-UTF-8 consoles.
+    """
+    import io
+
     import qrcode
 
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
-        border=4,
+        border=2,
     )
     qr.add_data(provisioning_uri)
     qr.make(fit=True)
-    rendered = "\n".join(
-        "".join("##" if module else "  " for module in row)
-        for row in qr.get_matrix()
-    ) + "\n"
+
+    # Check if stdout can encode Unicode half-block characters cleanly.
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    can_unicode = False
+    try:
+        "\u2580\u2584\u2588\xa0".encode(enc)
+        can_unicode = True
+    except (LookupError, UnicodeEncodeError):
+        can_unicode = False
+
+    if can_unicode:
+        buf = io.StringIO()
+        qr.print_ascii(out=buf, invert=True)
+        rendered = buf.getvalue()
+    else:
+        rendered = "\n".join(
+            "".join("##" if module else "  " for module in row)
+            for row in qr.get_matrix()
+        ) + "\n"
+
     if not rendered.strip():
         raise ValueError("QR renderer produced empty output")
     return rendered
