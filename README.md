@@ -85,7 +85,7 @@ MWS separates **gateway orchestration** from **child-server execution**. Your AI
 +-----------------------------------+ +---------------------------------+
 ```
 
-- **Gateway architecture:** `mws server` exposes 19 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `plan_engineering_task`, `create_engineering_report`, `call_tool`, `manage_context`, `get_active_sessions`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, `parallel_execute`, plus MCP resource and prompt proxies).
+- **Gateway architecture:** `mws server` exposes 18 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `plan_engineering_task`, `create_engineering_report`, `call_tool`, `manage_context`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, `parallel_execute`, plus MCP resource and prompt proxies).
 - **Bounded parallel execution:** `parallel_execute` runs up to 32 independent or dependency-linked child calls through the existing DAG scheduler. Independent cross-server calls can overlap; same-server calls overlap only for explicitly audited parallel-safe tools. Unknown tools remain serialized. Every child call passes through the normal gateway permission, scope, and session-context checks.
 - **Intent-based engineering planning:** `plan_engineering_task` turns a natural-language audit, investigation, feature, security, performance, or testing objective into a staged plan grounded in installed server capabilities. It is planning-only and never executes child tools. `create_engineering_report` validates agent-collected evidence, project-relative source references, linked findings, test outcomes, and unresolved questions, then writes durable Markdown and JSON reports under `.mws/reports/engineering/`.
 - **On-demand discovery and execution:** Tool schemas are cached cleanly and queried with `search_tools` / `describe_tool`. Child servers are spawned on demand when `call_tool` or capability proxies target them.
@@ -367,7 +367,7 @@ Full threat model and implementation details live in [Security Architecture & De
 ## Troubleshooting, FAQ & Contributing
 
 - **`mws` command not found after `pip install`:** Run `python -m mcp_win_stdio.cli doctor --fix-path` and restart your terminal.
-- **Child server fails or hangs:** Inspect with `mws doctor` and `get_active_sessions`. For manual local maintenance, use the administrative CLI command `mws server stop <server>`.
+- **Child server fails or hangs:** Inspect with `mws doctor`. For manual local maintenance, use the administrative CLI command `mws server stop <server>`.
 - **Why didn't `cd` persist across two `terminal_run` calls?** Each `terminal_run` runs in a fresh subprocess. Use `terminal_workspace_add` / `terminal_workspace_select` (or `terminal_run(..., workspace="alias")`) for repositories, and `steps` for short multi-command sequences.
 - **Documentation & Governance:**
   - [Complete Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md)

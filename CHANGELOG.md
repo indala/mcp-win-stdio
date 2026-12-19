@@ -2,6 +2,22 @@
 
 All notable changes to MWS are documented here.
 
+## [0.5.9] - 2026-12-19
+
+### Changed
+- Improved `mws` gateway instructions to list all available servers and capabilities cleanly with detailed agent guidance, without exposing internal process status (`active`/`inactive`) or server-origin labels (`builtin`/`foreign`/`plugin`).
+- Simplified `list_servers` output to omit process status, PID, uptime, call count, and server type fields.
+- Removed deprecated `get_active_sessions` MCP tool (now **18** gateway meta-tools; **261** total tools across the gateway and 11 server packages).
+- Removed unused `requirements.txt` and `requirements-dev.txt` in favor of `pyproject.toml` + `uv.lock`, and scoped Dependabot `pip` updates to `/packages/*`.
+- Removed local config/environment file paths from `db` and `ssh` server capability descriptions.
+- Replaced `ssh.list_hosts` `keyPath` disclosure with a boolean `keyAuth` flag (matching `hasPassword`).
+- Updated TOTP enrollment QR code rendering to use `qrcode`'s inverted Unicode half-block renderer (`print_ascii(invert=True)`), with automatic ASCII fallback for non-UTF-8 consoles.
+
+### Fixed
+- Fixed `StreamableHttpBridge._handle_call_tool()` silently dropping `{"type": "json", "data": ...}` content blocks and fixed mixed-content arrays (`text` + `json` + `image`) by normalizing each block individually.
+- Fixed soft-failure JSON payloads (`success: false`, `ok: false`, `status: "error"`, non-empty `error` strings) not propagating as `isError: true`, ensuring `parallel_execute` and `run_workflow` properly skip dependent `depends_on` steps.
+- Updated `tests/test_cli.py` and `tests/test_audit_security_phase1.py` tool count assertions to match the 18-tool gateway surface (261 total, 129 safe, 132 mutating).
+
 ## [0.5.8] - 2026-12-11
 
 ### Added

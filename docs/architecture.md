@@ -124,10 +124,10 @@ configuration is separate from the built-in package inventory. Custom Python
 MCP scripts may be placed in the user plugins directory and discovered as
 servers.
 
-## 4. Gateway API: the 19 meta-tools
+## 4. Gateway API: the 18 meta-tools
 
 The gateway exposes a small, stable set of operations rather than advertising
-all child tools at startup. The following is the 19-tool gateway surface
+all child tools at startup. The following is the 18-tool gateway surface
 documented by the repository. Child-server tools are separate and are normally
 invoked through `call_tool`.
 
@@ -139,7 +139,6 @@ invoked through `call_tool`.
 | `call_tool` | Route one explicit server/tool invocation through gateway controls. |
 | `parallel_execute` | Execute a bounded set of child calls, including dependency-linked work, through the gateway. |
 | `manage_context` | Set, inspect, or clear supported session context such as active DB connection, SSH host, workspace, or workbook. |
-| `get_active_sessions` | Inspect active gateway session information. |
 | `read_artifact` | Read a generated or registered artifact through the gateway's artifact interface. |
 | `plan_engineering_task` | Convert an engineering objective into a staged, capability-aware plan; planning only. |
 | `create_engineering_report` | Validate supplied evidence/findings/test results and write paired Markdown and JSON report artifacts. |
