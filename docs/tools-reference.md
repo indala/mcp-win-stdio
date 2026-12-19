@@ -18,7 +18,7 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 
 | Package | Standalone PyPI Distribution | Tools | Domain |
 | :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `mcp-win-stdio` | 19 (gateway) | Anti-bloat dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
+| **mws Server / Hub** | `mcp-win-stdio` | 18 (gateway) | Anti-bloat dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
 | **Git & GitHub** | `mcp-win-stdio-git` | 46 | Local repository operations, bookmarks, diffs, and GitHub CLI workflows |
 | **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
 | **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |

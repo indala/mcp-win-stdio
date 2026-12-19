@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Development & Build |
 | **Version Constraint** | `>=1.25.0` |
-| **Declared / Referenced In** | `pyproject.toml` (`[build-system]`, `dev`), all `packages/*/pyproject.toml`, `requirements-dev.txt` |
+| **Declared / Referenced In** | `pyproject.toml` (`[build-system]`, `dev`), all `packages/*/pyproject.toml`, `uv.lock` |
 
 ## Key Functions, Commands & Variables
 

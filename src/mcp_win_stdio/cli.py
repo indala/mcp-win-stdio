@@ -199,7 +199,7 @@ def print_global_guide() -> None:
     print("\n" + "=" * 80)
     print("   📖  mws Universal MCP Guide — Multi-Agent Configuration Hub")
     print("=" * 80)
-    print("\nmws provides 239 built-in child-server tools across 11 servers, plus 18 gateway meta-tools.")
+    print("\nmws provides 243 built-in child-server tools across 11 servers, plus 18 gateway meta-tools.")
     print("Zero-Mutation Philosophy: mws never modifies your agent's config files automatically.")
     print("Simply copy and paste the snippet below into your AI client of choice!\n")
 

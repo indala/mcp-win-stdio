@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Development & Build |
 | **Version Constraint** | `>=0.23.0` |
-| **Declared / Referenced In** | `requirements-dev.txt` |
+| **Declared / Referenced In** | `uv.lock`, `pyproject.toml` |
 
 ## Key Functions, Commands & Variables
 
