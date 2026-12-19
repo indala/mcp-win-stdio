@@ -33,10 +33,10 @@ Master index of all **37** third-party PyPI packages, development/build tools, a
 | [`starlette`](./starlette.md) | Runtime (PyPI) | `>=0.27.0` (root `pyproject.toml`) | `core` (`hub`, `tunnel`) | `Starlette`, `Request`, `JSONResponse`, `HTMLResponse`, `RedirectResponse`, `BaseHTTPMiddleware`, `Route`, `BackgroundTask` |
 | [`uvicorn`](./uvicorn.md) | Runtime (PyPI) | `>=0.23.0` (root `pyproject.toml`) | `core` (`cli.py`, `tunnel`) | `uvicorn.run()`, `Config`, `Server` |
 | [`pytest`](./pytest.md) | Dev / Test (PyPI) | `>=8.0.0` | `tests/` | `pytest.fixture`, `pytest.raises()`, `pytest.mark`, `pytest.skip()` |
-| [`pytest-asyncio`](./pytest-asyncio.md) | Dev / Test (PyPI) | `>=0.23.0` | `requirements-dev.txt` | `@pytest.mark.asyncio`, `asyncio_mode` |
+| [`pytest-asyncio`](./pytest-asyncio.md) | Dev / Test (PyPI) | `>=0.23.0` | `uv.lock` | `@pytest.mark.asyncio`, `asyncio_mode` |
 | [`ruff`](./ruff.md) | Dev / Lint (PyPI) | `>=0.9.0` | `pyproject.toml` | `ruff check`, `ruff format`, `[tool.ruff.lint]` |
-| [`build`](./build.md) | Dev / Build (PyPI) | `>=1.2.0` | `pyproject.toml`, `requirements-dev.txt` | `python -m build`, `ProjectBuilder` |
-| [`twine`](./twine.md) | Dev / Build (PyPI) | `>=5.0.0` | `pyproject.toml`, `requirements-dev.txt` | `twine upload`, `twine check` |
+| [`build`](./build.md) | Dev / Build (PyPI) | `>=1.2.0` | `pyproject.toml`, `uv.lock` | `python -m build`, `ProjectBuilder` |
+| [`twine`](./twine.md) | Dev / Build (PyPI) | `>=5.0.0` | `pyproject.toml`, `uv.lock` | `twine upload`, `twine check` |
 | [`hatchling`](./hatchling.md) | Build Backend | `>=1.25.0` | All `pyproject.toml` files | `hatchling.build`, `build_wheel()`, `build_sdist()` |
 | [`git`](./git.md) | External CLI | `winget install Git.Git` | `git`, `explorer`, `core` | `git status`, `diff`, `log`, `commit`, `branch`, `worktree`, `GIT_TERMINAL_PROMPT` |
 | [`gh`](./gh.md) | External CLI | `winget install GitHub.cli` | `git`, `core` | `gh pr`, `gh issue`, `gh run`, `gh api`, `gh auth`, `GH_PROMPT_DISABLED` |

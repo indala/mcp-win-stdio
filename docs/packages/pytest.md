@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Development & Build |
 | **Version Constraint** | `>=8.0.0` |
-| **Declared / Referenced In** | `pyproject.toml` (`[project.optional-dependencies].dev`), `requirements-dev.txt`, `tests/` |
+| **Declared / Referenced In** | `pyproject.toml` (`[project.optional-dependencies].dev`), `uv.lock`, `tests/` |
 
 ## Public Functions, Classes & Variables
 

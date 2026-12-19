@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Development & Build |
 | **Version Constraint** | `>=1.2.0` |
-| **Declared / Referenced In** | `pyproject.toml` (`dev`), `requirements-dev.txt` |
+| **Declared / Referenced In** | `pyproject.toml` (`dev`), `uv.lock` |
 
 ## Public Functions, Classes & Variables
 
