@@ -206,12 +206,28 @@ Avoid putting all transfer logic in the already-large `core/tunnel.py` or `serve
 
 Proposed state machine:
 
-```text
-CREATED -> RECEIVING -> VERIFYING -> FINALIZING -> COMPLETED
-    |           |           |             |
-    +---------> ABORTED <----+-------------+
-    +---------> EXPIRED
-    +---------> FAILED
+```mermaid
+stateDiagram-v2
+    [*] --> CREATED
+    CREATED --> RECEIVING
+    RECEIVING --> VERIFYING
+    VERIFYING --> FINALIZING
+    FINALIZING --> COMPLETED
+    CREATED --> ABORTED
+    RECEIVING --> ABORTED
+    VERIFYING --> ABORTED
+    FINALIZING --> ABORTED
+    ABORTED --> [*]
+    COMPLETED --> [*]
+    RECEIVING --> EXPIRED
+    VERIFYING --> EXPIRED
+    FINALIZING --> EXPIRED
+    CREATED --> FAILED
+    RECEIVING --> FAILED
+    VERIFYING --> FAILED
+    FINALIZING --> FAILED
+    EXPIRED --> [*]
+    FAILED --> [*]
 ```
 
 A receipt should include:

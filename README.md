@@ -60,29 +60,30 @@ Add the generated snippet to your client and restart it. Replace `copilot` with 
 
 MWS separates **gateway orchestration** from **child-server execution**. Your AI client connects only to `mws`—never independently to every child server.
 
-```text
-+-----------------------------------------------------------------------+
-|                              AI Clients                               |
-|     ChatGPT  ·  Claude  ·  Gemini  ·  Cursor  ·  Windsurf  ·  Kiro    |
-+-----------------------------------+-----------------------------------+
-                                    |
-                    stdio (local) or StreamableHTTP (tunnel)
-                                    v
-+-----------------------------------------------------------------------+
-|                         MWS Unified Gateway                           |
-|   • On-demand discovery (list_servers, search_tools, describe_tool)   |
-|   • Lazy child-process pooling & Windows Job Object cleanup           |
-|   • Session-isolated SessionContext & Workspace Aliases               |
-|   • Permission ceilings, ToolScopeFilter, & secret redaction          |
-+-----------------+-----------------------------------+-----------------+
-                  |                                   |
-     stdio (lazy) v                                   v stdio (lazy)
-+-----------------------------------+ +---------------------------------+
-|      Built-in MCP Servers         | |      Foreign MCP Servers        |
-|  terminal · git · db · explorer   | |  User-configured external MCPs  |
-|  excel · word · ssh · tsc · rag   | |  (~/.mcp-win-stdio/             |
-|  excel-db · arch                  | |   foreign_mcp.json & plugins/)  |
-+-----------------------------------+ +---------------------------------+
+```mermaid
+flowchart LR
+    subgraph Clients["AI clients"]
+        C["ChatGPT<br/>Claude · Gemini<br/>Cursor · Windsurf · Kiro"]
+    end
+
+    subgraph Gateway["MWS unified gateway"]
+        G["Discovery & routing<br/>18 gateway meta-tools"]
+        P["Permissions & scopes<br/>Session context"]
+        L["Lazy process pool<br/>Windows Job Object cleanup"]
+        G --> P --> L
+    end
+
+    subgraph Builtins["Built-in servers"]
+        B["Terminal · Git · Explorer · DB<br/>Excel · Word · SSH · TSC · RAG<br/>Excel-DB · Architecture"]
+    end
+
+    subgraph Foreign["Foreign servers"]
+        F["Configured stdio MCP servers<br/>Python plugins"]
+    end
+
+    C -->|"stdio (local)<br/>or Streamable HTTP (tunnel)"| G
+    L -->|"lazy stdio"| Builtins
+    L -->|"lazy stdio"| Foreign
 ```
 
 - **Gateway architecture:** `mws server` exposes 18 gateway meta-tools (`list_servers`, `search_tools`, `describe_tool`, `plan_engineering_task`, `create_engineering_report`, `call_tool`, `manage_context`, `read_artifact`, `list_workflows`, `save_workflow`, `run_workflow`, `delete_workflow`, `parallel_execute`, plus MCP resource and prompt proxies).

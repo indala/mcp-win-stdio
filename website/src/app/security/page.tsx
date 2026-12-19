@@ -1,0 +1,193 @@
+import type { Metadata } from "next";
+import {
+  AlertTriangle,
+  EyeOff,
+  Filter,
+  Globe,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import { CodeBlock } from "@/components/CodeBlock";
+import { SITE_INFO } from "@/data/mws";
+
+export const metadata: Metadata = {
+  title: "Security & Remote Access",
+  description:
+    "Security model, permission ceilings, tool scope filters, session isolation, secret redaction, explicit limitations, and mws tunnel OAuth 2.0 PKCE + TOTP MFA.",
+};
+
+export default function SecurityPage() {
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
+      <div className="max-w-3xl">
+        <p className="font-mono text-xs uppercase tracking-wider text-emerald-400">
+          Security &amp; Transport
+        </p>
+        <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+          Defense-in-Depth &amp; Remote Access
+        </h1>
+        <p className="mt-4 text-base leading-relaxed text-slate-400">
+          MWS defaults to <strong className="text-slate-200">local-first stdio</strong> with zero
+          open network ports. When remote access is explicitly enabled via{" "}
+          <code className="text-sky-300">mws tunnel</code>, authentication, permission ceilings,
+          and request-scoped filters work together at the gateway boundary.
+        </p>
+      </div>
+
+      {/* Permission Modes */}
+      <section className="mt-12 grid gap-5 md:grid-cols-2">
+        <div className="card border-emerald-500/30 p-6">
+          <div className="flex items-center gap-2 text-emerald-400">
+            <ShieldCheck className="h-5 w-5" />
+            <h2 className="text-lg font-semibold text-slate-100">
+              <code className="font-mono text-emerald-300">read_only</code> Mode
+            </h2>
+          </div>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+            Default ceiling for remote tunnels. Allows only tools classified by the gateway as safe
+            reads.
+          </p>
+          <ul className="mt-4 space-y-2 text-xs text-slate-300">
+            <li>• Third-party foreign MCP tools <strong className="text-emerald-300">fail closed</strong> because MWS cannot statically prove they are read-only.</li>
+            <li>• Blocks mutating child operations and write-capable workflows.</li>
+          </ul>
+        </div>
+
+        <div className="card border-amber-500/30 p-6">
+          <div className="flex items-center gap-2 text-amber-400">
+            <ShieldAlert className="h-5 w-5" />
+            <h2 className="text-lg font-semibold text-slate-100">
+              <code className="font-mono text-amber-300">read_write</code> Mode
+            </h2>
+          </div>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+            Enables mutating operations where otherwise permitted and allows foreign MCP proxy
+            calls.
+          </p>
+          <ul className="mt-4 space-y-2 text-xs text-slate-300">
+            <li>• Remote access in <code className="text-amber-200">read_write</code> mode strictly requires authentication.</li>
+            <li>• Still constrained by tool scope filters and invocation-time gateway policies.</li>
+          </ul>
+        </div>
+      </section>
+
+      {/* Layered Controls */}
+      <section className="mt-14">
+        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+          Layered Gateway Controls
+        </h2>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              icon: Filter,
+              title: "Tool Scope Filters",
+              desc: "Allow/disallow specific servers and tools—enforced on calls, not just discovery. Honors disallow_tools for gateway meta-tools.",
+            },
+            {
+              icon: Lock,
+              title: "Trusted Session ID",
+              desc: "Derived from transport stream lifetime, never caller-supplied headers or arguments. Missing identity fails closed.",
+            },
+            {
+              icon: KeyRound,
+              title: "Artifact Ownership",
+              desc: "128-bit random handles bound to creating principal and session. Cross-principal or cross-session reads are denied.",
+            },
+            {
+              icon: EyeOff,
+              title: "Output Redaction",
+              desc: "Masks configured secret-named env values and common structured token patterns before returning results.",
+            },
+          ].map((ctrl) => {
+            const Icon = ctrl.icon;
+            return (
+              <div key={ctrl.title} className="card p-5">
+                <Icon className="h-5 w-5 text-sky-400" />
+                <h3 className="mt-3 text-sm font-semibold text-slate-100">{ctrl.title}</h3>
+                <p className="mt-2 text-xs leading-relaxed text-slate-400">{ctrl.desc}</p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Remote Access & Tunnel */}
+      <section className="mt-16 rounded-2xl border border-slate-800 bg-[#050811] p-6 sm:p-8">
+        <div className="flex items-center gap-2 text-sky-400">
+          <Globe className="h-5 w-5" />
+          <span className="font-mono text-xs uppercase tracking-wider">Remote Access</span>
+        </div>
+        <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-100">
+          Streamable HTTP Tunnel (<code className="text-sky-300">mws tunnel</code>)
+        </h2>
+        <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-400">
+          Bridge a remote web MCP client to your local gateway explicitly over Streamable HTTP
+          using Cloudflare, ngrok, or HTTPS setup. Tunnel middleware clones the tool-scope filter per
+          request and revokes it after streaming responses finish.
+        </p>
+
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
+          <CodeBlock
+            label="Start OAuth-protected remote tunnel"
+            language="powershell"
+            code={`mws tunnel --auth oauth`}
+          />
+          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs leading-relaxed text-slate-300">
+            <div className="font-semibold text-slate-100">Supported Authentication</div>
+            <ul className="mt-2 space-y-1.5 text-slate-400">
+              <li>• <strong className="text-slate-200">Bearer authentication</strong> for token-based clients</li>
+              <li>• <strong className="text-slate-200">OAuth 2.0 PKCE</strong> with host-owner approval PIN</li>
+              <li>• <strong className="text-slate-200">Configurable TOTP MFA</strong> (secrets protected via Windows DPAPI)</li>
+              <li>• First-time TOTP enrollment requires an interactive terminal</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Honest Limitations */}
+      <section className="mt-16 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6 sm:p-8">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          <div>
+            <h2 className="text-lg font-bold text-amber-200">
+              Explicit Operational Limitations
+            </h2>
+            <p className="mt-1 text-sm text-slate-300">
+              MWS documents its boundaries honestly rather than claiming guarantees it cannot enforce:
+            </p>
+            <ul className="mt-4 space-y-2 text-xs leading-relaxed text-slate-300">
+              <li>• A <code className="text-slate-200">read_write</code> terminal, file, Git, SSH, or DB tool operates with the host user&apos;s OS privileges.</li>
+              <li>• <code className="text-slate-200">MWS_TERMINAL_ALLOWED_ROOTS</code> must be configured explicitly when a terminal path allowlist is needed; it is not an OS sandbox.</li>
+              <li>• Secret redaction masks configured env values and known token patterns—arbitrary unprefixed secrets in free-form output are not guaranteed to be caught.</li>
+              <li>• Office COM automation requires locally installed Microsoft Excel / Word applications.</li>
+              <li>• Tunnel providers require their corresponding executable (e.g., <code className="text-slate-200">cloudflared</code> or <code className="text-slate-200">ngrok</code>).</li>
+            </ul>
+            <p className="mt-4 text-xs text-slate-400">
+              For the complete threat model, see{" "}
+              <a
+                href={`${SITE_INFO.githubUrl}/blob/main/docs/security-architecture.md`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-300 underline hover:text-sky-200"
+              >
+                docs/security-architecture.md
+              </a>{" "}
+              and{" "}
+              <a
+                href={`${SITE_INFO.githubUrl}/blob/main/SECURITY.md`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-300 underline hover:text-sky-200"
+              >
+                SECURITY.md
+              </a>
+              .
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

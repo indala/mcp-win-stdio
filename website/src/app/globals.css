@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #070b14;
+  --surface: #0d1322;
+  --surface-elevated: #11192c;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.25);
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-2: #34d399;
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.glow-top {
+  background: radial-gradient(
+    ellipse 70% 45% at 50% -10%,
+    rgba(56, 189, 248, 0.18),
+    rgba(52, 211, 153, 0.06) 45%,
+    transparent 75%
+  );
+}
+
+.card {
+  background-color: rgba(13, 19, 34, 0.78);
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+}
+
+.card-hover {
+  transition: border-color 180ms ease, transform 180ms ease, background-color 180ms ease;
+}
+
+.card-hover:hover {
+  border-color: rgba(56, 189, 248, 0.42);
+  background-color: rgba(17, 25, 44, 0.92);
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #070b14;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243049;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}

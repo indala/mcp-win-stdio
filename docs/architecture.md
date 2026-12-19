@@ -75,17 +75,21 @@ implementations live under each package's `src/mcp_win_stdio/<server>/`
 directory; package CLIs and module entry points are separate from the gateway
 server.
 
-```text
-MCP client
-  └── mws server (core gateway; stdio)
-       ├── discovery/catalog and tool schemas
-       ├── permissions, scope filters, context and routing
-       ├── child process pool / supervisor
-       │    ├── built-in package MCP processes
-       │    └── foreign MCP stdio processes
-       ├── workflow and parallel execution
-       ├── engineering planner and report writer
-       └── optional Streamable HTTP tunnel bridge
+```mermaid
+flowchart TD
+    Client["MCP client"] --> Gateway["mws server<br/>Core gateway"]
+
+    subgraph GatewayRuntime["Gateway runtime"]
+        Gateway --> Discovery["Discovery, catalog & schemas"]
+        Gateway --> Policy["Permissions, scope & context"]
+        Gateway --> Router["Routing & child supervision"]
+        Gateway --> Features["Workflows & engineering reports"]
+        Gateway --> Tunnel["Optional Streamable HTTP bridge"]
+    end
+
+    Router --> Pool["Lazy child-process pool"]
+    Pool --> Builtins["Built-in package processes"]
+    Pool --> Foreign["Foreign stdio processes"]
 ```
 
 This separation matters operationally:
@@ -214,6 +218,20 @@ process pool. The child returns an MCP result or protocol error, which is
 returned through the gateway. Process supervision handles child health,
 shutdown, timeouts, and recovery according to the pool/supervisor policies.
 
+Every registered gateway operation has an invocation-time policy declaration
+in `core/gateway_authorization.py`. `GatewayMCPServer.call_tool()` checks that
+policy before a handler runs; this is separate from the child-tool authorization
+performed at `call_tool` dispatch and covers gateway operations that can change
+session state, save or delete workflows, create reports, read artifacts, or
+expose resources and prompts. Missing policies, permission modes, trusted
+session identity, or authentication and principal context fail closed.
+
+The gateway boundary also normalizes non-standard internal
+`{"type": "json", "data": ...}` content blocks to standard MCP text content
+before returning `call_tool`, `parallel_execute`, and `run_workflow` results.
+This preserves mixed text, image, resource, and JSON payloads for remote MCP
+clients while retaining the operation's MCP error metadata.
+
 **Session identity is transport-derived.** On modern stream transports the MCP
 SDK may create a request-level connection for each request while retaining a
 connection-scoped outbound object. The gateway associates a stable internal
@@ -238,6 +256,10 @@ subprocesses. The pool avoids starting every server at gateway startup:
 - Subsequent calls can reuse the managed process.
 - The gateway owns lifecycle management rather than delegating child lifecycle
   to the MCP client.
+- Each operation acquires a process lease. The pool records active leases and
+  pending requests so idle reaping cannot terminate a process that is in use.
+- A lifecycle generation and shutdown coordination prevent queued acquisitions
+  or in-progress startups from registering a process after pool shutdown begins.
 - Windows process cleanup uses Job Objects where available so descendants can
   be cleaned up with their managed server.
 - Process supervision tracks process state and handles failed/unavailable
@@ -271,6 +293,15 @@ Other defenses include canonical-name collision checks, explicit child-process
 management, argument/schema validation, output/context size controls, and
 structured secret redaction. These defenses are layered and should not be
 interpreted as a general sandbox.
+
+Gateway meta-tools are also governed by explicit invocation-time policies.
+Policies distinguish discovery, session mutation, report writing, artifact
+reads, capability proxies, and workflow operations. Explicit
+`disallow_tools` entries targeting a gateway tool or `gateway.<tool>` are
+honored. Under a scoped request, workflow access distinguishes `project` and
+`global` scopes: restricted callers need an explicit grant for global
+workflows, and workflow execution authorizes the resolved workflow scope before
+dispatch.
 
 Important operational limitations:
 
@@ -311,6 +342,14 @@ Custom Python MCP scripts may live under `plugins\`. Audit logs are stored
 under `logs\audit.jsonl`. Workflow and report data are stored separately from
 the foreign-server configuration; engineering reports are written under the
 project's `.mws/reports/engineering/` directory.
+
+Artifacts are atomic JSON files and are tied to the trusted session and
+authenticated principal that created them. Handles contain 128 bits of
+randomness and retain only legacy-denial compatibility for shorter historical
+handle patterns. `read_artifact` verifies the stored ownership metadata before
+reading or updating access time; an artifact cannot be read by another principal
+or transport session. Artifact expiry and directory-size pruning remain bounded
+and run independently of result payload reads.
 
 Protect user configuration when modifying server definitions. Add/edit
 operations validate a candidate foreign server by starting it and checking
@@ -357,6 +396,11 @@ in different JSON objects:
 The batch scheduler is not a bypass around `call_tool`; it orchestrates
 multiple normal gateway operations. Use saved workflows for reusable sequences
 and `parallel_execute` for bounded execution batches.
+
+Batch and workflow result payloads are normalized at the gateway boundary.
+Soft-failure payloads with error status or non-empty error text are reflected
+as MCP `isError: true` results, so dependent workflow steps do not proceed when
+a prerequisite reports failure.
 
 ## 12. Workflows
 
@@ -437,6 +481,13 @@ corresponding executable and setup.
 Authentication answers who can connect; permission mode and tool scope answer
 what operations are exposed. These controls are complementary. Consult
 `docs/tunnel-and-remote-access.md` for setup, flow, and operational procedures.
+
+Tunnel middleware derives the request principal and authentication state from
+the selected auth provider, clones the tool-scope filter for request lifetime,
+and exposes permission, principal, authentication, and session context through
+request-scoped context variables. Scope filters are revoked after streaming
+responses finish. The gateway therefore does not rely on caller-supplied
+identity fields or shared mutable authorization state.
 
 ## 16. Built-in child-server portfolio
 
@@ -529,8 +580,13 @@ Architecture changes should preserve the following invariants:
 - Discovery does not imply a child is currently running or healthy.
 - Every tool call, including calls inside workflows and parallel batches,
   remains subject to gateway execution controls.
+- Registered gateway operations require an explicit invocation-time policy;
+  missing policy or authorization context fails closed.
 - Session identity is based on trusted transport state, not caller-provided
   identity strings.
+- Process leases and lifecycle generations protect process reuse and shutdown
+  from concurrent startup, retirement, and acquisition races.
+- Artifact handles require matching principal and session ownership.
 - User configuration is preserved unless the user explicitly changes it.
 - Read-only mode must fail closed for third-party tools whose effects cannot
   be classified.
