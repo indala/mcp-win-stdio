@@ -394,7 +394,7 @@ class TestTerminalSecurityAndDiscovery:
         try:
             with (
                 patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"),
-                patch("mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn") as get_or_spawn,
+                patch("mcp_win_stdio.server.server.GLOBAL_POOL.lease") as lease,
             ):
                 result = call_tool(
                     server="terminal",
@@ -404,7 +404,7 @@ class TestTerminalSecurityAndDiscovery:
                 )
             assert result["isError"] is True
             assert "require authentication" in result["error"]
-            get_or_spawn.assert_not_called()
+            lease.assert_not_called()
         finally:
             CURRENT_ALLOW_SENSITIVE_READS.reset(sensitive_token)
             CURRENT_AUTH_MODE.reset(auth_token)

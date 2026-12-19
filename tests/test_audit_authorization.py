@@ -4,6 +4,7 @@ Automated regression tests verifying the two high-priority audit fixes:
 2. Capability proxy enforcement (resources/*, prompts/*) at target-server boundary.
 """
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,7 +19,7 @@ from mcp_win_stdio.core.permissions import (
     check_capability_permission,
 )
 from mcp_win_stdio.core.workflows import run_workflow as core_run_workflow
-from mcp_win_stdio.server.server import _proxy_server_capability
+from mcp_win_stdio.server.server import mcp
 
 # =============================================================================
 # 1. DAG Workflow Request Authorization Tests
@@ -85,7 +86,8 @@ def test_dag_workflow_inherits_scope_filter():
         mock_proc = MagicMock()
         mock_proc.call_tool.return_value = {"status": "ok", "rows": []}
 
-        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn", return_value=mock_proc):
+        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.lease") as mock_lease:
+            mock_lease.return_value.__enter__.return_value = mock_proc
             def _call_fn(s: str, t: str, a: dict) -> dict:
                 return call_tool(name=t, arguments=a, server=s)
 
@@ -164,6 +166,27 @@ def test_dag_workflow_concurrent_isolation_no_context_collision():
 # 2. Capability Proxy Target-Server Boundary Tests
 # =============================================================================
 
+def _call_capability_tool(server, method, params):
+    if method == "resources/list":
+        tool, arguments = "list_server_resources", {"server": server}
+    elif method == "resources/templates/list":
+        tool, arguments = "list_server_resource_templates", {"server": server}
+    elif method == "resources/read":
+        tool, arguments = "read_server_resource", {"server": server, "uri": params["uri"]}
+    elif method == "prompts/list":
+        tool, arguments = "list_server_prompts", {"server": server}
+    else:
+        tool, arguments = (
+            "get_server_prompt",
+            {
+                "server": server,
+                "name": params["name"],
+                "arguments": params.get("arguments"),
+            },
+        )
+    return asyncio.run(mcp.call_tool(tool, arguments))
+
+
 @pytest.mark.parametrize("method", ["resources/read", "prompts/get", "resources/list"])
 def test_capability_proxy_blocks_disallowed_server_scope(method):
     """Verify capabilities fail with Scope Error when target server is blocked by allowlist or denylist."""
@@ -172,10 +195,10 @@ def test_capability_proxy_blocks_disallowed_server_scope(method):
     token1 = CURRENT_SCOPE_FILTER.set(scope_allow)
     try:
         with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
-            res = _proxy_server_capability("db", method, {"uri": "schema://users"})
-            assert res.get("isError") is True
-            assert "Scope Error" in res.get("error", "")
-            mock_pool.get_or_spawn.assert_not_called()
+            res = _call_capability_tool("db", method, {"uri": "schema://users", "name": "users"})
+            assert res.is_error is True
+            assert "Scope Error" in res.content[0].text
+            mock_pool.lease.assert_not_called()
     finally:
         CURRENT_SCOPE_FILTER.reset(token1)
 
@@ -184,10 +207,10 @@ def test_capability_proxy_blocks_disallowed_server_scope(method):
     token2 = CURRENT_SCOPE_FILTER.set(scope_deny)
     try:
         with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
-            res = _proxy_server_capability("ssh", method, {"name": "deploy_prompt"})
-            assert res.get("isError") is True
-            assert "Scope Error" in res.get("error", "")
-            mock_pool.get_or_spawn.assert_not_called()
+            res = _call_capability_tool("ssh", method, {"uri": "ssh://schema", "name": "deploy_prompt"})
+            assert res.is_error is True
+            assert "Scope Error" in res.content[0].text
+            mock_pool.lease.assert_not_called()
     finally:
         CURRENT_SCOPE_FILTER.reset(token2)
 
@@ -204,11 +227,15 @@ def test_capability_proxy_unauthenticated_tunnel_blocks_sensitive_servers(server
     sens_token = CURRENT_ALLOW_SENSITIVE_READS.set(False)
     try:
         with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
-            res = _proxy_server_capability(server, method, {"uri": f"{server}://data"})
-            assert res.get("isError") is True
-            assert "Access Denied" in res.get("error", "")
-            assert "restricted on unauthenticated public tunnels" in res.get("error", "")
-            mock_pool.get_or_spawn.assert_not_called()
+            res = _call_capability_tool(
+                server,
+                method,
+                {"uri": f"{server}://data", "name": "test_prompt", "arguments": {}},
+            )
+            assert res.is_error is True
+            assert "Access Denied" in res.content[0].text
+            assert "restricted on unauthenticated public tunnels" in res.content[0].text
+            mock_pool.lease.assert_not_called()
     finally:
         CURRENT_AUTH_MODE.reset(auth_token)
         CURRENT_ALLOW_SENSITIVE_READS.reset(sens_token)
@@ -220,13 +247,14 @@ def test_capability_proxy_unauthenticated_tunnel_permits_safe_metadata_discovery
     """Verify --auth none permits metadata inspection (resources/list, prompts/list) and reaches the child server."""
     auth_token = CURRENT_AUTH_MODE.set("none")
     sens_token = CURRENT_ALLOW_SENSITIVE_READS.set(False)
-    params = {"cursor": None}
+    params = {}
     try:
         mock_proc = MagicMock()
         mock_proc.request_capability.return_value = {"status": "ok", "items": []}
-        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn", return_value=mock_proc):
-            res = _proxy_server_capability(server, method, params)
-            assert res.get("isError") is not True
+        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.lease") as mock_lease:
+            mock_lease.return_value.__enter__.return_value = mock_proc
+            res = _call_capability_tool(server, method, params)
+            assert res.is_error is not True
             mock_proc.request_capability.assert_called_once_with(method, params)
     finally:
         CURRENT_AUTH_MODE.reset(auth_token)
@@ -243,9 +271,10 @@ def test_capability_proxy_unauthenticated_tunnel_allows_when_explicitly_granted(
     try:
         mock_proc = MagicMock()
         mock_proc.request_capability.return_value = {"status": "ok", "contents": []}
-        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.get_or_spawn", return_value=mock_proc):
-            res = _proxy_server_capability(server, method, params)
-            assert res.get("isError") is not True
+        with patch("mcp_win_stdio.server.server.GLOBAL_POOL.lease") as mock_lease:
+            mock_lease.return_value.__enter__.return_value = mock_proc
+            res = _call_capability_tool(server, method, params)
+            assert res.is_error is not True
             mock_proc.request_capability.assert_called_once_with(method, params)
     finally:
         CURRENT_AUTH_MODE.reset(auth_token)

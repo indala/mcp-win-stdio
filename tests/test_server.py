@@ -5,6 +5,8 @@ Unit and integration tests for mws server (Universal On-Demand MCP Gateway & Too
 import sys
 from pathlib import Path
 
+import pytest
+
 # Ensure root src and all package src paths are on sys.path
 for p in Path("packages").glob("*/src"):
     sys.path.insert(0, str(p.resolve()))
@@ -209,7 +211,7 @@ def test_parallel_execute_enforces_child_permissions_in_read_only(monkeypatch):
     monkeypatch.setattr(gateway_module, "validate_workflow_preflight", lambda workflow, catalog_describe_fn, validate_required_arguments=True: [])
     monkeypatch.setattr(
         gateway_module.GLOBAL_POOL,
-        "get_or_spawn",
+        "lease",
         lambda server: (_ for _ in ()).throw(AssertionError("Denied call must not spawn child process")),
     )
 
@@ -459,6 +461,7 @@ def test_process_pool_shutdown_idempotent_and_preserves_keyboard_interrupt():
 
 def test_mcp_resources_and_prompts_are_proxied(monkeypatch):
     """Verify resources, templates, and prompts route to the selected child server."""
+    from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -481,7 +484,7 @@ def test_mcp_resources_and_prompts_are_proxied(monkeypatch):
 
     process = FakeProcess()
     pool = SimpleNamespace(
-        get_or_spawn=Mock(return_value=process),
+        lease=Mock(side_effect=lambda _server: nullcontext(process)),
         circuit_breaker=SimpleNamespace(
             record_success=Mock(),
             record_infrastructure_failure=Mock(),
@@ -518,7 +521,7 @@ def test_mcp_capability_unknown_server_is_rejected(monkeypatch):
 
     assert result["isError"] is True
     assert "Unknown server" in result["error"]
-    pool.get_or_spawn.assert_not_called()
+    pool.lease.assert_not_called()
 
 
 def test_mcp_capability_request_is_initialized_and_allowlisted():
@@ -855,6 +858,8 @@ def test_streamable_http_session_termination_releases_context_session():
     from starlette.testclient import TestClient
 
     from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth import NoneAuthProvider
     from mcp_win_stdio.server.server import mcp
 
     app_options = {
@@ -866,6 +871,11 @@ def test_streamable_http_session_termination_releases_context_session():
     if supports_idle_timeout:
         app_options["session_idle_timeout"] = 0.5
     app = mcp.streamable_http_app(**app_options)
+    app.add_middleware(
+        TunnelAuthMiddleware,
+        auth_provider=NoneAuthProvider(),
+        permission_mode="read_only",
+    )
     session_id = None
     try:
         with TestClient(app) as client:
@@ -900,9 +910,8 @@ def test_streamable_http_session_termination_releases_context_session():
                     "params": {
                         "name": "manage_context",
                         "arguments": {
-                            "action": "set",
+                            "action": "get",
                             "type": "workspace",
-                            "value": "/http/lifecycle",
                         },
                     },
                 },
@@ -912,9 +921,9 @@ def test_streamable_http_session_termination_releases_context_session():
                 },
             )
             assert call_resp.status_code == 200
-            assert "/http/lifecycle" in call_resp.text
+            assert session_id in call_resp.text
             assert session_id in GLOBAL_CONTEXT._sessions
-            assert GLOBAL_CONTEXT.get("workspace", session_id=session_id) == "/http/lifecycle"
+            assert GLOBAL_CONTEXT.get("workspace", session_id=session_id) is None
 
             error_resp = client.post(
                 "/mcp",
@@ -1118,6 +1127,13 @@ def test_e2e_mcp_transport_terminal_persistence_and_isolation(tmp_path: Path):
             for item in raw["content"]:
                 if isinstance(item, dict) and item.get("type") == "json" and isinstance(item.get("data"), dict):
                     return item["data"]
+                if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                    try:
+                        parsed = json.loads(item["text"])
+                        if isinstance(parsed, dict):
+                            return parsed
+                    except ValueError:
+                        pass
         return raw
 
     async def scenario():
@@ -1382,6 +1398,13 @@ def test_e2e_mcp_modern_envelope_stream_terminal_persistence_and_isolation(tmp_p
             for item in raw["content"]:
                 if isinstance(item, dict) and item.get("type") == "json" and isinstance(item.get("data"), dict):
                     return item["data"]
+                if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                    try:
+                        parsed = json.loads(item["text"])
+                        if isinstance(parsed, dict):
+                            return parsed
+                    except ValueError:
+                        pass
         return raw
 
     async def scenario():
@@ -1575,7 +1598,24 @@ def test_dynamic_gateway_instructions_and_tool_descriptions():
         srv_mod._apply_dynamic_tool_descriptions()
 
 
-def test_process_pool_preserves_large_payload_for_artifact_spill():
+@pytest.fixture
+def artifact_request_context():
+    from mcp_win_stdio.core.permissions import (
+        CURRENT_AUTHENTICATED,
+        CURRENT_PRINCIPAL_ID,
+        CURRENT_SESSION_ID,
+    )
+
+    principal_token = CURRENT_PRINCIPAL_ID.set("pool-artifact-principal")
+    session_token = CURRENT_SESSION_ID.set("pool-artifact-session")
+    authenticated_token = CURRENT_AUTHENTICATED.set(True)
+    yield
+    CURRENT_AUTHENTICATED.reset(authenticated_token)
+    CURRENT_SESSION_ID.reset(session_token)
+    CURRENT_PRINCIPAL_ID.reset(principal_token)
+
+
+def test_process_pool_preserves_large_payload_for_artifact_spill(artifact_request_context):
     """Verify >120K child responses are not truncated before gateway artifact spilling."""
     import json
     from unittest.mock import patch
@@ -1602,8 +1642,8 @@ def test_process_pool_preserves_large_payload_for_artifact_spill():
     assert "[Truncated:" in err_formatted["content"][0]["text"]
 
     # 3. End-to-end call_tool spills the complete >120K payload into a readable artifact
-    with patch.object(GLOBAL_POOL, "get_or_spawn") as mock_spawn:
-        mock_spawn.return_value.call_tool.return_value = formatted
+    with patch.object(GLOBAL_POOL, "lease") as mock_lease:
+        mock_lease.return_value.__enter__.return_value.call_tool.return_value = formatted
         res = call_tool(server="db", name="read_query", arguments={"sql": "SELECT 1;"})
         artifact_meta = res["content"][0]["data"]["_artifact"]
         assert artifact_meta["status"] == "spilled_to_artifact"
@@ -1612,7 +1652,7 @@ def test_process_pool_preserves_large_payload_for_artifact_spill():
         art = read_artifact(handle=handle, offset=0, limit=100)
         assert art.get("error") is None
 
-        mock_spawn.return_value.call_tool.return_value = {
+        mock_lease.return_value.__enter__.return_value.call_tool.return_value = {
             "isError": True,
             "content": [
                 {
@@ -1764,8 +1804,9 @@ def test_foreign_mcp_normalization_collisions_and_strict_validation(tmp_path, mo
     mock_proc.list_tools.return_value = [{"name": "ping", "description": "Ping", "parameters": {}}]
     mock_proc.call_tool.return_value = {"isError": False, "content": [{"type": "text", "text": "pong"}]}
     with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch.object(
-        GLOBAL_POOL, "get_or_spawn", return_value=mock_proc
-    ):
+        GLOBAL_POOL, "lease"
+    ) as mock_lease:
+        mock_lease.return_value.__enter__.return_value = mock_proc
         for alias in ("MyMCP", "mymcp", "my_foreign_mcp", "my-foreign-mcp"):
             hits = catalog.search_tools(query="ping", server=alias)
             assert len(hits) == 1
@@ -1856,7 +1897,8 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
 
     # Empty/whitespace names are rejected
     with pytest.raises(ValueError, match="Invalid empty server name"):
-        pool.get_or_spawn("   ")
+        with pool.lease("   "):
+            pass
     with pytest.raises(ValueError, match="Invalid empty server name"):
         pool.stop_server("   ")
 
@@ -1871,10 +1913,26 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
         class StubProc:
             def __init__(self, name, command, args, env_overrides=None, cwd=None):
                 events.append(("init_obj", name))
+                self.ready = False
+                self.leases = 0
 
             def initialize(self):
                 if init_exc is not None:
                     raise init_exc
+                self.ready = True
+
+            def try_acquire_lease(self):
+                if not self.ready:
+                    return False
+                self.leases += 1
+                return True
+
+            def release_lease(self):
+                self.leases -= 1
+
+            def mark_retiring(self, force=False):
+                self.ready = False
+                return True
 
             def is_alive(self):
                 return True
@@ -1884,6 +1942,7 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
 
             def terminate(self):
                 events.append(("terminate",))
+                self.ready = False
                 if term_exc is not None:
                     raise term_exc
 
@@ -1896,7 +1955,8 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
         pool.circuit_breaker.opened_at.clear()
         monkeypatch.setattr("mcp_win_stdio.server.process_pool.MCPProcess", make_proc_cls(init_exc=exc))
         with pytest.raises(type(exc)):
-            pool.get_or_spawn("  My_Srv  ")
+            with pool.lease("  My_Srv  "):
+                pass
         assert events == [("init_obj", "my-srv"), ("terminate",)]
         assert "my-srv" not in pool._processes
 
@@ -1909,7 +1969,8 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
         make_proc_cls(init_exc=TimeoutError("init timeout"), term_exc=OSError("kill failed")),
     )
     with pytest.raises(TimeoutError, match="init timeout"):
-        pool.get_or_spawn("my_srv")
+        with pool.lease("my_srv"):
+            pass
     assert events == [("init_obj", "my-srv"), ("terminate",)]
 
     # 2. Successful initialization is NOT terminated and stop_server canonicalizes
@@ -1917,8 +1978,8 @@ def test_process_pool_canonicalization_and_init_failure_cleanup(tmp_path, monkey
     pool.circuit_breaker.consecutive_failures.clear()
     pool.circuit_breaker.opened_at.clear()
     monkeypatch.setattr("mcp_win_stdio.server.process_pool.MCPProcess", make_proc_cls())
-    proc = pool.get_or_spawn("  MY_SRV ")
-    assert proc is not None
+    with pool.lease("  MY_SRV ") as proc:
+        assert proc is not None
     assert events == [("init_obj", "my-srv")]
     assert pool.stop_server(" my-srv ") is True
     assert events == [("init_obj", "my-srv"), ("terminate",)]
@@ -2108,16 +2169,13 @@ def test_real_stdio_cleanup_on_failure(tmp_path, monkeypatch):
 
     pool = ProcessPool()
     pool.circuit_breaker = CircuitBreaker(state_file=tmp_path / "breaker.json")
-    proc = None
     with pytest.raises(AssertionError, match="simulated failure"):
         try:
-            proc = pool.get_or_spawn("echo_fail")
-            assert proc.is_alive() is True
-            raise AssertionError("simulated failure")
+            with pool.lease("echo_fail") as proc:
+                assert proc.is_alive() is True
+                raise AssertionError("simulated failure")
         finally:
             pool.shutdown_all()
-
-    assert proc is not None
     assert proc.is_alive() is False
     assert proc.proc.poll() is not None
     assert proc.proc.stdout.closed is True
@@ -2412,16 +2470,36 @@ def test_artifact_long_line_char_offset_pagination(tmp_path, monkeypatch):
 
     monkeypatch.setattr(artifacts, "ARTIFACTS_DIR", tmp_path)
     long_line = ("A" * 16_000) + ("B" * 9_000)
-    handle, _, _ = artifacts.write_artifact_atomically({"text": long_line})
+    handle, _, _ = artifacts.write_artifact_atomically(
+        {"text": long_line},
+        owner_principal_id="long-line-test-principal",
+        owner_session_id="long-line-test-session",
+        authenticated=True,
+    )
 
-    page1 = artifacts.read_artifact_payload(handle, offset=0, limit=1)
+    page1 = artifacts.read_artifact_payload(
+        handle,
+        offset=0,
+        limit=1,
+        owner_principal_id="long-line-test-principal",
+        owner_session_id="long-line-test-session",
+        authenticated=True,
+    )
     assert page1["has_more"] is True
     assert page1["next_char_offset"] == 16_000
     assert page1["truncated_line_offset"] == 0
     assert page1["items"][0].startswith("A" * 100)
     assert "char_offset=16000" in page1["items"][0]
 
-    page2 = artifacts.read_artifact_payload(handle, offset=0, limit=1, char_offset=16_000)
+    page2 = artifacts.read_artifact_payload(
+        handle,
+        offset=0,
+        limit=1,
+        char_offset=16_000,
+        owner_principal_id="long-line-test-principal",
+        owner_session_id="long-line-test-session",
+        authenticated=True,
+    )
     assert page2["has_more"] is False
     assert page2["items"] == ["B" * 9_000]
 
@@ -2863,8 +2941,8 @@ def test_process_pool_promotes_soft_errors_and_skips_dag_dependents():
     # parallel_execute must skip dependent step when upstream returns a soft failure
     from mcp_win_stdio.server.server import GLOBAL_POOL
 
-    with patch.object(GLOBAL_POOL, "get_or_spawn") as mock_spawn:
-        mock_spawn.return_value.call_tool.return_value = child._format_result(
+    with patch.object(GLOBAL_POOL, "lease") as mock_lease:
+        mock_lease.return_value.__enter__.return_value.call_tool.return_value = child._format_result(
             {"content": [{"type": "text", "text": json.dumps({"success": False, "error": None})}], "isError": False}
         )
         batch = parallel_execute(

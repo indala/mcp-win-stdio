@@ -4,6 +4,7 @@ Enforces strict fail-closed read_only vs read_write boundaries across all MCP se
 """
 
 import difflib
+import fnmatch
 from contextvars import ContextVar
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -15,6 +16,9 @@ CURRENT_ALLOW_SENSITIVE_READS: ContextVar[bool] = ContextVar("current_allow_sens
 
 # Request-scoped ContextVar for active ToolScopeFilter (granular server/tool whitelisting)
 CURRENT_SCOPE_FILTER: ContextVar[Optional["ToolScopeFilter"]] = ContextVar("current_scope_filter", default=None)
+CURRENT_PRINCIPAL_ID: ContextVar[Optional[str]] = ContextVar("current_principal_id", default=None)
+CURRENT_SESSION_ID: ContextVar[Optional[str]] = ContextVar("current_session_id", default=None)
+CURRENT_AUTHENTICATED: ContextVar[bool] = ContextVar("current_authenticated", default=False)
 
 # Strict server-qualified allowlist of audited safe read-only tools (130 tools).
 # Any tool NOT explicitly in this set is treated as mutating and BLOCKED in read_only mode (fail-closed).
@@ -503,13 +507,14 @@ def check_capability_permission(
     capability_method: str,
     auth_mode: Optional[str] = None,
     allow_sensitive_reads: Optional[bool] = None,
+    capability_identity: Optional[str] = None,
 ) -> Tuple[bool, Optional[str]]:
     """
     Validate whether an MCP capability operation (resources/*, prompts/*) on a target server
     is permitted under the active scope filter and authentication ceiling.
 
     Enforces policy at the target-server boundary:
-    1. Scope boundary: Verifies the target server is allowed under CURRENT_SCOPE_FILTER.
+    1. Scope boundary: Verifies server and explicit capability identity under CURRENT_SCOPE_FILTER.
     2. Confidentiality boundary: On unauthenticated public tunnels (--auth none), reading resource
        payloads (resources/read) or rendering prompts (prompts/get) is restricted if the server
        exposes sensitive local/infrastructure data (derived from UNAUTHENTICATED_RESTRICTED_TOOLS
@@ -524,6 +529,10 @@ def check_capability_permission(
             False,
             f"Scope Error: Access to server '{server}' is not permitted under the active scope filter.",
         )
+    if scope_filter:
+        scope_ok, scope_err = scope_filter.check_capability(srv, capability_method, capability_identity)
+        if not scope_ok:
+            return False, scope_err
 
     # 2. Confidentiality check for unauthenticated tunnels
     eff_auth = (auth_mode or CURRENT_AUTH_MODE.get() or "bearer").lower().strip()
@@ -586,6 +595,10 @@ class ToolScopeFilter:
         disallow_servers: Optional[Set[str]] = None,
         allow_tools: Optional[Set[str]] = None,
         disallow_tools: Optional[Set[str]] = None,
+        allow_capabilities: Optional[Set[str]] = None,
+        disallow_capabilities: Optional[Set[str]] = None,
+        allow_workflow_scopes: Optional[Set[str]] = None,
+        disallow_workflow_scopes: Optional[Set[str]] = None,
     ) -> None:
         self.allow_servers: Optional[Set[str]] = (
             {normalize_server_name(s) for s in allow_servers} if allow_servers is not None else None
@@ -599,7 +612,39 @@ class ToolScopeFilter:
         self.disallow_tools: Set[str] = (
             {t.lower().strip() for t in disallow_tools} if disallow_tools is not None else set()
         )
+        self.allow_capabilities: Optional[Set[str]] = (
+            {self._normalize_capability_rule(rule) for rule in allow_capabilities}
+            if allow_capabilities is not None
+            else None
+        )
+        self.disallow_capabilities: Set[str] = (
+            {self._normalize_capability_rule(rule) for rule in disallow_capabilities}
+            if disallow_capabilities is not None
+            else set()
+        )
+        self.allow_workflow_scopes: Optional[Set[str]] = (
+            {str(s).lower().strip() for s in allow_workflow_scopes}
+            if allow_workflow_scopes is not None
+            else None
+        )
+        self.disallow_workflow_scopes: Set[str] = (
+            {str(s).lower().strip() for s in disallow_workflow_scopes}
+            if disallow_workflow_scopes is not None
+            else set()
+        )
         self._is_active: bool = True
+
+    @staticmethod
+    def _normalize_capability_rule(rule: str) -> str:
+        clean = str(rule).strip()
+        if ":" in clean:
+            prefix, identity = clean.split(":", 1)
+            return f"{prefix.lower()}:{identity}"
+        return clean.lower()
+
+    @property
+    def is_active(self) -> bool:
+        return self._is_active
 
     def revoke(self) -> None:
         """Explicitly revoke/expire this scope filter upon request termination."""
@@ -612,6 +657,10 @@ class ToolScopeFilter:
             disallow_servers=self.disallow_servers,
             allow_tools=self.allow_tools,
             disallow_tools=self.disallow_tools,
+            allow_capabilities=self.allow_capabilities,
+            disallow_capabilities=self.disallow_capabilities,
+            allow_workflow_scopes=self.allow_workflow_scopes,
+            disallow_workflow_scopes=self.disallow_workflow_scopes,
         )
         return cloned
 
@@ -623,7 +672,35 @@ class ToolScopeFilter:
             and not self.disallow_servers
             and self.allow_tools is None
             and not self.disallow_tools
+            and self.allow_capabilities is None
+            and not self.disallow_capabilities
+            and self.allow_workflow_scopes is None
+            and not self.disallow_workflow_scopes
         )
+
+    def check_workflow_scope(self, workflow_scope: str) -> Tuple[bool, Optional[str]]:
+        """Authorize access to a specific workflow storage scope ('project' or 'global').
+
+        Under any restricted scope filter, 'global' requires an explicit allow rule in
+        allow_workflow_scopes and is denied by default.
+        """
+        if not self._is_active:
+            return False, "Scope Expired: The request authorization scope has terminated."
+        clean_scope = (workflow_scope or "").lower().strip()
+        if clean_scope not in ("project", "global"):
+            return False, f"Scope Denied: Invalid workflow scope '{workflow_scope}'."
+        if clean_scope in self.disallow_workflow_scopes:
+            return False, f"Scope Denied: Workflow scope '{clean_scope}' is explicitly denied."
+        if self.allow_workflow_scopes is not None:
+            if clean_scope not in self.allow_workflow_scopes:
+                return False, f"Scope Denied: Workflow scope '{clean_scope}' is not explicitly granted."
+            return True, None
+        if clean_scope == "global" and not self.is_unrestricted():
+            return (
+                False,
+                "Scope Denied: Global workflow access requires an explicit 'global' workflow scope grant.",
+            )
+        return True, None
 
     def is_server_allowed(self, server: str) -> bool:
         """Check if server domain is permitted under current scope."""
@@ -710,6 +787,42 @@ class ToolScopeFilter:
 
         return True, None
 
+    def check_capability(
+        self,
+        server: str,
+        capability_method: str,
+        capability_identity: Optional[str] = None,
+    ) -> Tuple[bool, Optional[str]]:
+        """Check an MCP resource/prompt operation against its independent capability scope."""
+        if not self._is_active:
+            return False, "Scope Expired: The request authorization scope has terminated."
+
+        srv = normalize_server_name(server)
+        method = (capability_method or "").strip().lower()
+        operation = f"{srv}.{method}"
+        candidates = [operation]
+        if capability_identity is not None:
+            candidates.append(f"{operation}:{capability_identity}")
+
+        def matches(rules: Set[str]) -> bool:
+            return any(fnmatch.fnmatchcase(candidate, rule) for rule in rules for candidate in candidates)
+
+        if matches(self.disallow_capabilities):
+            return False, f"Scope Denied: Capability '{operation}' is explicitly denied."
+
+        if self.allow_capabilities is not None:
+            if not matches(self.allow_capabilities):
+                return False, f"Scope Denied: Capability '{operation}' has no explicit allow rule."
+            return True, None
+
+        if self.allow_tools is not None:
+            return False, (
+                f"Scope Denied: Capability '{operation}' has no explicit capability allow rule "
+                "under the active tool allowlist."
+            )
+
+        return True, None
+
     @classmethod
     def from_cli_strings(
         cls,
@@ -718,6 +831,8 @@ class ToolScopeFilter:
         allow_tools_str: Optional[str] = None,
         disallow_tools_str: Optional[str] = None,
         validate: bool = True,
+        allow_capabilities_str: Optional[str] = None,
+        disallow_capabilities_str: Optional[str] = None,
     ) -> "ToolScopeFilter":
         """
         Parse comma-separated CLI argument strings into a validated ToolScopeFilter instance.
@@ -734,6 +849,8 @@ class ToolScopeFilter:
         disallow_srv = _split_clean(disallow_servers_str)
         allow_t = _split_clean(allow_tools_str)
         disallow_t = _split_clean(disallow_tools_str)
+        allow_caps = _split_clean(allow_capabilities_str)
+        disallow_caps = _split_clean(disallow_capabilities_str)
 
         if validate:
             cls.validate_scope_inputs(
@@ -741,6 +858,8 @@ class ToolScopeFilter:
                 disallow_servers=disallow_srv,
                 allow_tools=allow_t,
                 disallow_tools=disallow_t,
+                allow_capabilities=allow_caps,
+                disallow_capabilities=disallow_caps,
             )
 
         return cls(
@@ -748,6 +867,8 @@ class ToolScopeFilter:
             disallow_servers=disallow_srv,
             allow_tools=allow_t,
             disallow_tools=disallow_t,
+            allow_capabilities=allow_caps,
+            disallow_capabilities=disallow_caps,
         )
 
     @classmethod
@@ -757,6 +878,8 @@ class ToolScopeFilter:
         disallow_servers: Optional[Set[str]] = None,
         allow_tools: Optional[Set[str]] = None,
         disallow_tools: Optional[Set[str]] = None,
+        allow_capabilities: Optional[Set[str]] = None,
+        disallow_capabilities: Optional[Set[str]] = None,
     ) -> None:
         """
         Validate server and tool names against registered catalog.
@@ -802,3 +925,28 @@ class ToolScopeFilter:
                         f"{', '.join(candidate_servers)}. You must specify the server explicitly using dot notation "
                         f"(e.g. {suggestions[0]} or {suggestions[1]})."
                     )
+
+        valid_capability_methods = {
+            "resources/list",
+            "resources/read",
+            "resources/templates/list",
+            "prompts/list",
+            "prompts/get",
+        }
+        for capability_set, flag_name in (
+            (allow_capabilities, "--allow-capabilities"),
+            (disallow_capabilities, "--disallow-capabilities"),
+        ):
+            if not capability_set:
+                continue
+            for rule in capability_set:
+                prefix, separator, identity = rule.partition(":")
+                if "." not in prefix:
+                    raise ValueError(f"Invalid capability rule '{rule}' in {flag_name}. Expected server.method[:identity].")
+                server_name, method = prefix.split(".", 1)
+                if normalize_server_name(server_name) not in cls.KNOWN_SERVERS:
+                    raise ValueError(f"Invalid server in capability rule '{rule}' specified in {flag_name}.")
+                if method.lower() not in valid_capability_methods:
+                    raise ValueError(f"Invalid capability method in rule '{rule}' specified in {flag_name}.")
+                if separator and not identity:
+                    raise ValueError(f"Capability identity cannot be empty in rule '{rule}' specified in {flag_name}.")

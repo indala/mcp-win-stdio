@@ -564,7 +564,24 @@ def test_mcp_process_allows_reviewed_calls_to_use_multiplexed_transport():
     assert proc.tools_called_count == 2
 
 
-def test_format_result_distinguishes_malformed_empty_and_structured_content():
+@pytest.fixture
+def artifact_request_context():
+    from mcp_win_stdio.core.permissions import (
+        CURRENT_AUTHENTICATED,
+        CURRENT_PRINCIPAL_ID,
+        CURRENT_SESSION_ID,
+    )
+
+    principal_token = CURRENT_PRINCIPAL_ID.set("format-artifact-principal")
+    session_token = CURRENT_SESSION_ID.set("format-artifact-session")
+    authenticated_token = CURRENT_AUTHENTICATED.set(True)
+    yield
+    CURRENT_AUTHENTICATED.reset(authenticated_token)
+    CURRENT_SESSION_ID.reset(session_token)
+    CURRENT_PRINCIPAL_ID.reset(principal_token)
+
+
+def test_format_result_distinguishes_malformed_empty_and_structured_content(artifact_request_context):
     """Result formatting must separate malformed responses, empty output, and structuredContent."""
     from mcp_win_stdio.server.process_pool import MCPProcess
 

@@ -36,6 +36,8 @@ from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 from mcp_win_stdio.core.permissions import (
     CURRENT_ALLOW_SENSITIVE_READS,
     CURRENT_AUTH_MODE,
+    CURRENT_AUTHENTICATED,
+    CURRENT_PRINCIPAL_ID,
     CURRENT_SCOPE_FILTER,
     ToolScopeFilter,
 )
@@ -260,6 +262,9 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
         )
         perm_token = CURRENT_PERMISSION_MODE.set(effective_perm)
         auth_token = CURRENT_AUTH_MODE.set(self.auth_provider.auth_mode)
+        principal_id = self.auth_provider.get_request_principal(request)
+        principal_token = CURRENT_PRINCIPAL_ID.set(principal_id)
+        authenticated_token = CURRENT_AUTHENTICATED.set(self.auth_provider.auth_mode != "none")
         allow_sens = getattr(self.auth_provider, "allow_sensitive_reads", False)
         sens_token = CURRENT_ALLOW_SENSITIVE_READS.set(allow_sens)
 
@@ -292,6 +297,8 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
         finally:
             CURRENT_SCOPE_FILTER.reset(scope_token)
             CURRENT_ALLOW_SENSITIVE_READS.reset(sens_token)
+            CURRENT_AUTHENTICATED.reset(authenticated_token)
+            CURRENT_PRINCIPAL_ID.reset(principal_token)
             CURRENT_AUTH_MODE.reset(auth_token)
             CURRENT_PERMISSION_MODE.reset(perm_token)
 

@@ -67,6 +67,22 @@ class TestToolScopeFilter:
         assert f.is_tool_allowed("excel_db", "excel_to_db_upsert") is False
         assert f.is_tool_allowed("git", "git_reset") is False
 
+    def test_capability_scope_is_separate_and_deny_overrides_allow(self):
+        tool_only = ToolScopeFilter(allow_tools={"db.read_query"})
+        allowed, error = tool_only.check_capability("db", "resources/read", "db://private/schema")
+        assert allowed is False
+        assert "no explicit capability allow rule" in error
+
+        capability_scope = ToolScopeFilter(
+            allow_tools={"db.read_query"},
+            allow_capabilities={"db.resources/read:db://private/*"},
+            disallow_capabilities={"db.resources/read:db://private/secret"},
+        )
+        assert capability_scope.check_capability("db", "resources/read", "db://private/schema") == (True, None)
+        allowed, error = capability_scope.check_capability("db", "resources/read", "db://private/secret")
+        assert allowed is False
+        assert "explicitly denied" in error
+
     def test_check_scope_reasons(self):
         f = ToolScopeFilter(allow_servers={"excel"}, disallow_tools={"update_cells"})
         ok, err = f.check_scope("excel", "preview_sheet")
@@ -89,10 +105,12 @@ class TestToolScopeFilterValidation:
         f = ToolScopeFilter.from_cli_strings(
             allow_servers_str="excel,rag",
             disallow_tools_str="excel_to_db_upsert,git_reset",
+            allow_capabilities_str="db.resources/read:db://schema/*",
             validate=True,
         )
         assert f.allow_servers == {"excel", "rag"}
         assert f.disallow_tools == {"excel_to_db_upsert", "git_reset"}
+        assert f.allow_capabilities == {"db.resources/read:db://schema/*"}
 
     def test_invalid_server_typo_suggestion(self):
         with pytest.raises(ValueError) as exc:
@@ -103,6 +121,10 @@ class TestToolScopeFilterValidation:
         with pytest.raises(ValueError) as exc:
             ToolScopeFilter.from_cli_strings(allow_tools_str="read_quer", validate=True)
         assert "Did you mean 'read_query'?" in str(exc.value)
+
+    def test_invalid_capability_scope_is_rejected(self):
+        with pytest.raises(ValueError, match="Invalid capability method"):
+            ToolScopeFilter.from_cli_strings(allow_capabilities_str="db.resources/write")
 
 
 class TestCatalogAndExecutionFiltering:

@@ -46,9 +46,8 @@ from mcp_win_stdio.core.tunnel_auth import (
 from mcp_win_stdio.core.workflows import run_workflow as core_run_workflow
 from mcp_win_stdio.server.server import (
     call_tool,
-    delete_workflow,
+    mcp,
     run_workflow,
-    save_workflow,
 )
 
 # ---------------------------------------------------------------------------
@@ -283,18 +282,24 @@ def test_side_effect_conditional_tools_blocked():
 # ---------------------------------------------------------------------------
 
 def test_direct_gateway_tools_guarded_in_read_only():
-    """Verify direct gateway mutating tools are blocked when in read_only mode."""
+    """Verify gateway mutation routes are blocked when in read_only mode."""
     token = CURRENT_PERMISSION_MODE.set("read_only")
     try:
-        # delete_workflow
-        del_res = delete_workflow("some_wf")
-        assert del_res.get("isError") is True
-        assert "Permission Denied" in del_res.get("error", "")
+        delete_result = asyncio.run(
+            mcp.call_tool("delete_workflow", {"name": "some_wf"}, context=None)
+        )
+        save_result = asyncio.run(
+            mcp.call_tool(
+                "save_workflow",
+                {"name": "wf_name", "definition": {"title": "t", "steps": []}},
+                context=None,
+            )
+        )
 
-        # save_workflow
-        save_res = save_workflow("wf_name", {"title": "t", "steps": []})
-        assert save_res.get("isError") is True
-        assert "Permission Denied" in save_res.get("error", "")
+        assert delete_result.is_error is True
+        assert save_result.is_error is True
+        assert "requires read_write" in delete_result.content[0].text
+        assert "requires read_write" in save_result.content[0].text
     finally:
         CURRENT_PERMISSION_MODE.reset(token)
 

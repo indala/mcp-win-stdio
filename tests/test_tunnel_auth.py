@@ -29,7 +29,7 @@ from mcp_win_stdio.core.tunnel_auth import (
     OAuthProvider,
     create_auth_provider,
 )
-from mcp_win_stdio.server.server import call_tool, save_workflow
+from mcp_win_stdio.server.server import call_tool, mcp
 
 # ---------------------------------------------------------------------------
 # 1. Factory & Provider Creation
@@ -335,10 +335,14 @@ def test_gateway_save_workflow_permission_guard():
             "title": "Test WF",
             "steps": [{"server": "explorer", "tool": "read_file", "arguments": {"path": "a.txt"}}],
         }
-        res = save_workflow(name="test_wf", definition=wf_def)
-        assert isinstance(res, dict)
-        assert res.get("isError") is True
-        assert "Permission Denied" in res.get("error", "")
+        res = asyncio.run(
+            mcp.call_tool(
+                "save_workflow",
+                {"name": "test_wf", "definition": wf_def},
+            )
+        )
+        assert res.is_error is True
+        assert "read_write" in res.content[0].text
     finally:
         set_runtime_mode_override(None)
 

@@ -15,7 +15,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from mcp_win_stdio.core.config import EXPORTS_DIR, ensure_workspace_dirs
+from mcp_win_stdio.core.config import EXPORTS_DIR, ensure_workspace_dirs, get_effective_mode
+from mcp_win_stdio.core.permissions import (
+    CURRENT_AUTHENTICATED,
+    CURRENT_PRINCIPAL_ID,
+    CURRENT_SESSION_ID,
+)
 
 logger = logging.getLogger("mcp_win_stdio.artifacts")
 
@@ -24,8 +29,10 @@ _ARTIFACT_LOCK = threading.RLock()
 PRUNE_INTERVAL_SECONDS = 300.0
 _LAST_PRUNE_AT_BY_DIR: Dict[str, float] = {}
 
-# Strict ID validation regex: art_YYYYMMDD_<8-char-hex>
-ARTIFACT_ID_PATTERN = re.compile(r"^art_\d{8}_[a-f0-9]{8,16}$")
+# Accept legacy handle lengths for safe denial and expiration reporting.
+ARTIFACT_ID_PATTERN = re.compile(r"^art_\d{8}_[a-f0-9]{8,64}$")
+_ARTIFACT_METADATA_KEY = "_mws_artifact"
+_ARTIFACT_FORMAT_VERSION = 1
 
 # Default thresholds
 SPILL_THRESHOLD_BYTES = 32 * 1024  # 32 KB
@@ -53,10 +60,88 @@ def _ensure_artifacts_dir() -> Path:
 
 
 def generate_artifact_id() -> str:
-    """Generate a collision-resistant, date-prefixed artifact ID."""
+    """Generate a date-prefixed artifact ID with 128 bits of randomness."""
     date_str = time.strftime("%Y%m%d")
-    token = secrets.token_hex(4)
+    token = secrets.token_hex(16)
     return f"art_{date_str}_{token}"
+
+
+def _resolve_artifact_owner(
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
+) -> Dict[str, Any]:
+    principal_id = (
+        owner_principal_id if owner_principal_id is not None else CURRENT_PRINCIPAL_ID.get()
+    )
+    session_id = owner_session_id if owner_session_id is not None else CURRENT_SESSION_ID.get()
+    is_authenticated = CURRENT_AUTHENTICATED.get() if authenticated is None else authenticated
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise PermissionError("Artifact access requires a trusted transport session.")
+    if not isinstance(is_authenticated, bool):
+        raise PermissionError("Artifact authorization context is invalid.")
+    if is_authenticated and (not isinstance(principal_id, str) or not principal_id.strip()):
+        raise PermissionError("Artifact access requires an authenticated principal.")
+    if principal_id is not None and (not isinstance(principal_id, str) or not principal_id.strip()):
+        raise PermissionError("Artifact principal identity is invalid.")
+    return {
+        "principal_id": principal_id,
+        "session_id": session_id,
+        "authenticated": is_authenticated,
+    }
+
+
+def _write_artifact_file(
+    data: Any,
+    *,
+    raw_payload: Optional[str] = None,
+    handle: Optional[str] = None,
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
+) -> Tuple[str, Path, int]:
+    artifacts_dir = _ensure_artifacts_dir()
+    maybe_prune_expired_artifacts()
+    owner = _resolve_artifact_owner(owner_principal_id, owner_session_id, authenticated)
+    if handle is not None and not ARTIFACT_ID_PATTERN.fullmatch(handle):
+        raise ValueError("Invalid artifact handle.")
+
+    payload_bytes = (
+        raw_payload.encode("utf-8", errors="replace")
+        if raw_payload is not None
+        else json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+    )
+    envelope: Dict[str, Any] = {
+        _ARTIFACT_METADATA_KEY: {
+            "version": _ARTIFACT_FORMAT_VERSION,
+            **owner,
+        }
+    }
+    if raw_payload is None:
+        envelope["payload"] = data
+    else:
+        envelope["payload_raw"] = raw_payload
+    envelope_bytes = json.dumps(envelope, indent=2, ensure_ascii=False).encode("utf-8")
+
+    with _ARTIFACT_LOCK:
+        for _ in range(5):
+            artifact_id = handle or generate_artifact_id()
+            final_path = artifacts_dir / f"{artifact_id}.json"
+            tmp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile("wb", dir=artifacts_dir, delete=False) as tmp:
+                    tmp.write(envelope_bytes)
+                    tmp_path = Path(tmp.name)
+                # Linking is atomic and refuses to replace an existing artifact.
+                os.link(tmp_path, final_path)
+                return artifact_id, final_path, len(payload_bytes)
+            except FileExistsError:
+                if handle is not None:
+                    raise
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+    raise FileExistsError("Unable to allocate a unique artifact handle.")
 
 
 def prune_expired_artifacts(ttl_hours: float = TTL_HOURS) -> int:
@@ -82,8 +167,8 @@ def prune_expired_artifacts(ttl_hours: float = TTL_HOURS) -> int:
                     else:
                         files.append((p, stat.st_mtime, stat.st_size))
                         total_size += stat.st_size
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.warning("Unable to inspect artifact during pruning: %s", exc)
 
             # If directory size still exceeds cap, remove oldest files first
             if total_size > MAX_DIR_BYTES:
@@ -95,10 +180,10 @@ def prune_expired_artifacts(ttl_hours: float = TTL_HOURS) -> int:
                         total_size -= sz
                         if total_size <= MAX_DIR_BYTES * 0.8:  # Prune down to 80%
                             break
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        logger.warning("Unable to remove artifact during pruning: %s", exc)
         except Exception as e:
-            logger.debug("Error during artifact pruning: %s", e)
+            logger.warning("Error during artifact pruning: %s", e)
 
     return pruned
 
@@ -121,51 +206,47 @@ def maybe_prune_expired_artifacts(
     return prune_expired_artifacts(ttl_hours=ttl_hours)
 
 
-def write_artifact_atomically(data: Any, handle: Optional[str] = None) -> Tuple[str, Path, int]:
+def write_artifact_atomically(
+    data: Any,
+    handle: Optional[str] = None,
+    *,
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
+) -> Tuple[str, Path, int]:
     """
     Atomically writes a payload to an artifact file using a tempfile + atomic rename.
     Returns (handle, artifact_path, byte_count).
     """
-    artifacts_dir = _ensure_artifacts_dir()
-    maybe_prune_expired_artifacts()
-    art_id = handle or generate_artifact_id()
-    final_path = artifacts_dir / f"{art_id}.json"
-
-    json_bytes = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
-    byte_count = len(json_bytes)
-
-    with _ARTIFACT_LOCK:
-        # Atomic write pattern: write to NamedTemporaryFile in same folder, then replace
-        with tempfile.NamedTemporaryFile("wb", dir=artifacts_dir, delete=False) as tmp:
-            tmp.write(json_bytes)
-            tmp_path = Path(tmp.name)
-
-        # Atomic file replacement
-        tmp_path.replace(final_path)
-
-    return art_id, final_path, byte_count
+    return _write_artifact_file(
+        data,
+        handle=handle,
+        owner_principal_id=owner_principal_id,
+        owner_session_id=owner_session_id,
+        authenticated=authenticated,
+    )
 
 
-def spill_raw_text_to_artifact(text: str, handle: Optional[str] = None) -> Dict[str, Any]:
+def spill_raw_text_to_artifact(
+    text: str,
+    handle: Optional[str] = None,
+    *,
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
+) -> Dict[str, Any]:
     """
     Spill a large raw child-server text/JSON response directly to an artifact file
     without parsing and re-serializing it in memory.
     """
-    stripped = text.lstrip()
-    if stripped.startswith(("{", "[")):
-        artifacts_dir = _ensure_artifacts_dir()
-        maybe_prune_expired_artifacts()
-        art_id = handle or generate_artifact_id()
-        final_path = artifacts_dir / f"{art_id}.json"
-        raw_bytes = text.encode("utf-8", errors="replace")
-        total_bytes = len(raw_bytes)
-        with _ARTIFACT_LOCK:
-            with tempfile.NamedTemporaryFile("wb", dir=artifacts_dir, delete=False) as tmp:
-                tmp.write(raw_bytes)
-                tmp_path = Path(tmp.name)
-            tmp_path.replace(final_path)
-    else:
-        art_id, _, total_bytes = write_artifact_atomically({"text": text}, handle=handle)
+    art_id, _, total_bytes = _write_artifact_file(
+        None,
+        raw_payload=text,
+        handle=handle,
+        owner_principal_id=owner_principal_id,
+        owner_session_id=owner_session_id,
+        authenticated=authenticated,
+    )
 
     return {
         "_artifact": {
@@ -186,6 +267,10 @@ def spill_raw_text_to_artifact(text: str, handle: Optional[str] = None) -> Dict[
 def maybe_spill_to_artifact(
     data: Any,
     threshold_bytes: int = SPILL_THRESHOLD_BYTES,
+    *,
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
 ) -> Tuple[bool, Any]:
     """
     Checks if data should be spilled to an artifact file.
@@ -216,17 +301,19 @@ def maybe_spill_to_artifact(
         return False, data
 
     # Serialize to measure true byte length
-    try:
-        raw_json = json.dumps(data, ensure_ascii=False)
-        byte_len = len(raw_json.encode("utf-8"))
-    except Exception:
-        return False, data
+    raw_json = json.dumps(data, ensure_ascii=False)
+    byte_len = len(raw_json.encode("utf-8"))
 
     if byte_len <= threshold_bytes:
         return False, data
 
     # Spilling triggered
-    handle, final_path, total_bytes = write_artifact_atomically(data)
+    handle, _, total_bytes = write_artifact_atomically(
+        data,
+        owner_principal_id=owner_principal_id,
+        owner_session_id=owner_session_id,
+        authenticated=authenticated,
+    )
 
     # Build bounded preview (max 5 rows and max 4 KB)
     preview: Any = None
@@ -281,11 +368,31 @@ def read_artifact_payload(
     limit: int = 50,
     query: Optional[str] = None,
     char_offset: int = 0,
+    *,
+    owner_principal_id: Optional[str] = None,
+    owner_session_id: Optional[str] = None,
+    authenticated: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Safely read, paginate, and filter an artifact file.
     Security: Validates ID format and ensures file is strictly relative to ARTIFACTS_DIR.
     """
+    try:
+        requester = _resolve_artifact_owner(
+            owner_principal_id,
+            owner_session_id,
+            authenticated,
+        )
+    except PermissionError as exc:
+        return {"isError": True, "error": str(exc)}
+    if not requester["authenticated"] or not requester["principal_id"]:
+        return {
+            "isError": True,
+            "error": "Artifact access requires an authenticated principal.",
+        }
+    if get_effective_mode() not in ("read_only", "read_write"):
+        return {"isError": True, "error": "Artifact read permission context is missing or invalid."}
+
     clean_handle = str(handle or "").strip()
     if not ARTIFACT_ID_PATTERN.match(clean_handle):
         return {
@@ -304,25 +411,46 @@ def read_artifact_payload(
             "error": f"Artifact handle '{clean_handle}' expired, not found, or invalid. Please rerun the originating query to regenerate.",
         }
 
-    # Update access time so recently read artifacts are not prematurely pruned
-    try:
-        now = time.time()
-        os.utime(target_file, (now, now))
-    except Exception:
-        pass
-
     try:
         with open(target_file, "r", encoding="utf-8") as f:
-            try:
-                data = json.load(f)
-            except json.JSONDecodeError:
-                f.seek(0)
-                data = {"text": f.read()}
+            stored = json.load(f)
     except Exception as e:
         return {
             "isError": True,
             "error": f"Failed reading artifact file: {e}",
         }
+
+    if not isinstance(stored, dict):
+        return {"isError": True, "error": "Legacy artifact is unavailable because ownership metadata is missing."}
+    metadata = stored.get(_ARTIFACT_METADATA_KEY)
+    if not isinstance(metadata, dict) or metadata.get("version") != _ARTIFACT_FORMAT_VERSION:
+        return {"isError": True, "error": "Legacy artifact is unavailable because ownership metadata is missing."}
+    if (
+        metadata.get("authenticated") is not True
+        or metadata.get("principal_id") != requester["principal_id"]
+        or metadata.get("session_id") != requester["session_id"]
+    ):
+        return {"isError": True, "error": "Artifact ownership does not match the requesting principal and session."}
+
+    if "payload_raw" in stored:
+        raw_payload = stored["payload_raw"]
+        if not isinstance(raw_payload, str):
+            return {"isError": True, "error": "Artifact payload is malformed."}
+        try:
+            data = json.loads(raw_payload)
+        except json.JSONDecodeError:
+            data = {"text": raw_payload}
+    elif "payload" in stored:
+        data = stored["payload"]
+    else:
+        return {"isError": True, "error": "Artifact payload is missing."}
+
+    # Update access time only after ownership has been verified.
+    try:
+        now = time.time()
+        os.utime(target_file, (now, now))
+    except OSError as exc:
+        logger.warning("Unable to refresh artifact access time: %s", exc)
 
     # Bound limit to 100 to prevent infinite recursive spilling
     safe_limit = max(1, min(limit, 100))
