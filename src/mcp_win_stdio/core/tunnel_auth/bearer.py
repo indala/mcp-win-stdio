@@ -3,6 +3,7 @@ Bearer token authentication provider for MWS remote tunnel.
 Maintains backward compatibility with static Bearer credentials.
 """
 
+import hashlib
 import secrets
 from typing import Any, Dict, Optional
 
@@ -19,6 +20,11 @@ class BearerAuthProvider(AuthProvider):
     def __init__(self, token: Optional[str] = None):
         super().__init__(auth_mode="bearer")
         self.token = (token or secrets.token_urlsafe(32)).strip()
+
+    def get_request_principal(self, request: Any) -> Optional[str]:
+        if not self.token:
+            return None
+        return "bearer:" + hashlib.sha256(self.token.encode("utf-8")).hexdigest()
 
     async def authenticate(self, request: Any) -> Optional[Any]:
         auth_header = ""

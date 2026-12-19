@@ -1239,8 +1239,9 @@ class TestCatalogDiscoveryCaching:
             patch.object(catalog, "SERVER_CACHE_FILE", cache_file),
             patch.object(catalog, "_introspect_in_process", return_value=None),
             patch.object(catalog, "_introspect_from_schemas", return_value=None),
-            patch.object(catalog.GLOBAL_POOL, "get_or_spawn", return_value=mock_proc),
+            patch.object(catalog.GLOBAL_POOL, "lease") as mock_lease,
         ):
+            mock_lease.return_value.__enter__.return_value = mock_proc
             # 1. First probe fails -> returns [], does NOT write cache
             first = catalog.get_server_tools("transient_srv")
             assert first == []
@@ -1268,7 +1269,7 @@ class TestCatalogDiscoveryCaching:
             patch.object(catalog, "SERVER_CACHE_FILE", cache_file),
             patch.object(catalog, "_introspect_in_process", return_value=None),
             patch.object(catalog, "_introspect_from_schemas", return_value=None),
-            patch.object(catalog.GLOBAL_POOL, "get_or_spawn", side_effect=RuntimeError("offline")),
+            patch.object(catalog.GLOBAL_POOL, "lease", side_effect=RuntimeError("offline")),
         ):
             # force_refresh=True fails -> returns [] to caller, preserves cache
             refreshed = catalog.get_server_tools("stable_srv", force_refresh=True)
@@ -1291,8 +1292,9 @@ class TestCatalogDiscoveryCaching:
             patch.object(catalog, "SERVER_CACHE_FILE", cache_file),
             patch.object(catalog, "_introspect_in_process", return_value=None),
             patch.object(catalog, "_introspect_from_schemas", return_value=None),
-            patch.object(catalog.GLOBAL_POOL, "get_or_spawn", return_value=mock_proc),
+            patch.object(catalog.GLOBAL_POOL, "lease") as mock_lease,
         ):
+            mock_lease.return_value.__enter__.return_value = mock_proc
             res = catalog.get_server_tools("resource_only_srv")
             assert res == []
             assert "resource-only-srv" in catalog._IN_MEMORY_CACHE
@@ -1683,23 +1685,43 @@ class TestArtifactLifecycleAndIsolation:
         artifacts._LAST_PRUNE_AT_BY_DIR.clear()
 
         now = pytime.time()
-        active_file = art_dir / "art_20250105_aaaa1111.json"
-        active_file.write_text('{"rows": [{"id": 1}, {"id": 2}]}', encoding="utf-8")
+        _, active_file, _ = artifacts.write_artifact_atomically(
+            {"rows": [{"id": 1}, {"id": 2}]},
+            handle="art_20250105_aaaa1111",
+            owner_principal_id="artifact-lifecycle-principal",
+            owner_session_id="artifact-lifecycle-session",
+            authenticated=True,
+        )
         # 23 hours old: not yet expired; reading refreshes mtime
         os.utime(active_file, (now - 23 * 3600, now - 23 * 3600))
 
-        stale_file = art_dir / "art_20250105_bbbb2222.json"
-        stale_file.write_text('{"rows": [{"id": 99}]}', encoding="utf-8")
+        _, stale_file, _ = artifacts.write_artifact_atomically(
+            {"rows": [{"id": 99}]},
+            handle="art_20250105_bbbb2222",
+            owner_principal_id="artifact-lifecycle-principal",
+            owner_session_id="artifact-lifecycle-session",
+            authenticated=True,
+        )
         os.utime(stale_file, (now - 25 * 3600, now - 25 * 3600))
 
         # Reading active artifact refreshes its mtime AND prunes already-expired stale artifact
-        active_res = artifacts.read_artifact_payload("art_20250105_aaaa1111")
+        active_res = artifacts.read_artifact_payload(
+            "art_20250105_aaaa1111",
+            owner_principal_id="artifact-lifecycle-principal",
+            owner_session_id="artifact-lifecycle-session",
+            authenticated=True,
+        )
         assert active_res["total_items"] == 2
         assert active_file.stat().st_mtime >= now - 5
         assert not stale_file.exists()
 
         # Attempting to read an expired handle prunes it and reports expired/not found
-        expired_res = artifacts.read_artifact_payload("art_20250105_bbbb2222")
+        expired_res = artifacts.read_artifact_payload(
+            "art_20250105_bbbb2222",
+            owner_principal_id="artifact-lifecycle-principal",
+            owner_session_id="artifact-lifecycle-session",
+            authenticated=True,
+        )
         assert expired_res["isError"] is True
         assert "expired" in expired_res["error"].lower()
 

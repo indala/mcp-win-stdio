@@ -24,7 +24,22 @@ except (ImportError, ModuleNotFoundError):
         Context = Any  # type: ignore[assignment]
         from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
+from mcp.types import CallToolResult, TextContent
+
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+from mcp_win_stdio.core.gateway_authorization import (
+    GATEWAY_TOOL_POLICIES,
+    authorize_child_tool,
+    authorize_gateway_tool,
+    authorize_workflow_scope,
+    get_visible_workflow_scopes,
+)
+from mcp_win_stdio.core.permissions import (
+    CURRENT_AUTH_MODE,
+    CURRENT_AUTHENTICATED,
+    CURRENT_PRINCIPAL_ID,
+    CURRENT_SESSION_ID,
+)
 from mcp_win_stdio.core.workflows import (
     delete_workflow as core_delete_workflow,
 )
@@ -162,8 +177,148 @@ def build_gateway_instructions() -> str:
     return "\n".join(lines)
 
 
+def _normalize_internal_content_blocks(payload: Dict[str, Any]) -> bool:
+    """Convert non-standard {'type': 'json', 'data': ...} content blocks to MCP text blocks.
+
+    Mutates a parsed response dict in place and returns True if any block was converted.
+    Leaves standard MCP blocks (text, image, audio, resource, resource_link) and all
+    metadata fields (isError, result_status, server, tool, _artifact, etc.) intact.
+    """
+    changed = False
+    content = payload.get("content")
+    if isinstance(content, list):
+        normalized_content: List[Any] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "json" and "data" in item:
+                normalized_content.append(
+                    {
+                        "type": "text",
+                        "text": json.dumps(item["data"], ensure_ascii=False, default=str),
+                    }
+                )
+                changed = True
+            else:
+                normalized_content.append(item)
+        if changed:
+            payload["content"] = normalized_content
+
+    results = payload.get("results")
+    if isinstance(results, list):
+        for entry in results:
+            if isinstance(entry, dict) and isinstance(entry.get("result"), dict):
+                if _normalize_internal_content_blocks(entry["result"]):
+                    changed = True
+
+    return changed
+
+
+def _normalize_gateway_tool_result(tool_name: str, result: Any) -> Any:
+    """Ensure external MCP clients never receive non-standard {'type': 'json'} blocks."""
+    if tool_name not in ("call_tool", "parallel_execute", "run_workflow"):
+        return result
+    content = getattr(result, "content", None)
+    if not isinstance(content, list) or not content:
+        return result
+
+    updated_content: List[Any] = []
+    changed = False
+    for item in content:
+        if getattr(item, "type", None) == "text" and isinstance(getattr(item, "text", None), str):
+            try:
+                parsed = json.loads(item.text)
+            except (TypeError, ValueError):
+                updated_content.append(item)
+                continue
+            if isinstance(parsed, dict) and _normalize_internal_content_blocks(parsed):
+                updated_text = json.dumps(parsed, ensure_ascii=False)
+                if hasattr(item, "model_copy"):
+                    updated_content.append(item.model_copy(update={"text": updated_text}))
+                else:
+                    updated_content.append(TextContent(type="text", text=updated_text))
+                changed = True
+            else:
+                updated_content.append(item)
+        else:
+            updated_content.append(item)
+
+    if not changed:
+        return result
+    if hasattr(result, "model_copy"):
+        return result.model_copy(update={"content": updated_content})
+    return result
+
+
+class GatewayMCPServer(FastMCP):  # type: ignore[reportGeneralTypeIssues]
+    """Apply one invocation-time policy check before any registered tool handler runs."""
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        context: Optional[Any] = None,
+    ) -> Any:
+        if name not in GATEWAY_TOOL_POLICIES:
+            return CallToolResult(
+                is_error=True,
+                content=[TextContent(type="text", text=f"Authorization Denied: No policy is registered for '{name}'.")],
+            )
+
+        principal_id = CURRENT_PRINCIPAL_ID.get()
+        authenticated = CURRENT_AUTHENTICATED.get()
+        if context is None:
+            session_id = "local:stdio"
+            principal_id = principal_id or "local:process"
+            authenticated = True
+        else:
+            try:
+                session_id = _resolve_session_id(context)
+            except RuntimeError as exc:
+                return CallToolResult(
+                    is_error=True,
+                    content=[TextContent(type="text", text=f"Authorization Denied: {exc}")],
+                )
+
+            request_context = getattr(context, "request_context", None)
+            request = getattr(request_context, "request", None)
+            if request is None and not principal_id:
+                principal_id = f"local:{session_id}"
+                authenticated = True
+            elif CURRENT_AUTH_MODE.get() != "none" and not principal_id:
+                return CallToolResult(
+                    is_error=True,
+                    content=[
+                        TextContent(
+                            type="text",
+                            text="Authorization Denied: Authenticated principal identity is missing.",
+                        )
+                    ],
+                )
+
+        session_token = CURRENT_SESSION_ID.set(session_id)
+        principal_token = CURRENT_PRINCIPAL_ID.set(principal_id)
+        authenticated_token = CURRENT_AUTHENTICATED.set(authenticated)
+        try:
+            permitted, error = authorize_gateway_tool(name, arguments)
+            if not permitted:
+                return CallToolResult(
+                    is_error=True,
+                    content=[
+                        TextContent(
+                            type="text",
+                            text=error or f"Authorization Denied: Gateway operation '{name}' is not permitted.",
+                        )
+                    ],
+                )
+            raw_result = await super().call_tool(name, arguments, context)
+            return _normalize_gateway_tool_result(name, raw_result)
+        finally:
+            CURRENT_AUTHENTICATED.reset(authenticated_token)
+            CURRENT_PRINCIPAL_ID.reset(principal_token)
+            CURRENT_SESSION_ID.reset(session_token)
+
+
 # The MCP server name is "mws"
-mcp = FastMCP("mws", instructions=build_gateway_instructions())
+mcp = GatewayMCPServer("mws", instructions=build_gateway_instructions())
 
 
 def _resolve_session_id(ctx: Any = None) -> str:
@@ -259,21 +414,9 @@ def _proxy_server_capability(server: str, method: str, params: Dict[str, Any]) -
             "error": f"Unknown server '{server}'. Use list_servers to see available servers.",
         }
 
-    # Enforce scope and capability authorization at the target-server boundary
-    from mcp_win_stdio.core.permissions import check_capability_permission
-
-    permitted, perm_err = check_capability_permission(clean_server, method)
-    if not permitted:
-        return {
-            "isError": True,
-            "server": clean_server,
-            "capability": method,
-            "error": perm_err,
-        }
-
     try:
-        proc = GLOBAL_POOL.get_or_spawn(clean_server)
-        result = proc.request_capability(method, params)
+        with GLOBAL_POOL.lease(clean_server) as proc:
+            result = proc.request_capability(method, params)
         GLOBAL_POOL.circuit_breaker.record_success(clean_server)
     except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as exc:
         error = str(exc)
@@ -410,7 +553,14 @@ def manage_context(
       - 'terminal':      Active terminal execution configuration (shell type, workspace, optional env overrides; injected into 'terminal').
     """
     act = action.lower().strip()
-    sid = _resolve_session_id(ctx)
+    scoped_session_id = CURRENT_SESSION_ID.get()
+    context_session_id = _resolve_session_id(ctx) if ctx is not None else None
+    if scoped_session_id and context_session_id and scoped_session_id != context_session_id:
+        return {
+            "isError": True,
+            "error": "Authorization Denied: Request context does not match the active transport session.",
+        }
+    sid = context_session_id or scoped_session_id or _resolve_session_id()
     session = GLOBAL_CONTEXT.get_session(sid)
 
     if type and act != "clear":
@@ -786,7 +936,14 @@ def call_tool(
     target_server = canonicalize_server_name(server)
 
     available_servers = discover_available_servers()
-    sid = _resolve_session_id(ctx)
+    scoped_session_id = CURRENT_SESSION_ID.get()
+    context_session_id = _resolve_session_id(ctx) if ctx is not None else None
+    if scoped_session_id and context_session_id and scoped_session_id != context_session_id:
+        return {
+            "isError": True,
+            "error": "Authorization Denied: Request context does not match the active transport session.",
+        }
+    sid = context_session_id or scoped_session_id or _resolve_session_id()
     session = GLOBAL_CONTEXT.get_session(sid)
 
     # Argument validation & JSON string handling
@@ -880,6 +1037,22 @@ def call_tool(
                 "isError": True,
                 "error": f"Tool '{target_tool}' was not found on any registered MCP server. Use search_tools('{target_tool}') to find available tools.",
             }
+    elif target_server == "mws":
+        return {
+            "isError": True,
+            "error": "'mws' is the gateway itself, not a child server.",
+            "server": target_server,
+            "tool": target_tool,
+            "hint": "Call gateway meta-tools (e.g. list_servers, search_tools, describe_tool, read_artifact, manage_context) directly instead of through call_tool.",
+        }
+    elif target_server not in available_servers:
+        return {
+            "isError": True,
+            "error": f"Unknown server '{target_server}'. Available servers: {', '.join(sorted(available_servers.keys()))}.",
+            "server": target_server,
+            "tool": target_tool,
+            "hint": "Call list_servers() to inspect available servers.",
+        }
 
     # 4. Context resolution: auto-inject contextual params (connection, host, workspace, workbook)
     meta = catalog_describe_tool(target_server, target_tool)
@@ -897,26 +1070,10 @@ def call_tool(
 
     norm_args = normalize_arguments(target_server, target_tool, resolved_args)
 
-    # 1. Granular Scope Enforcement Guard (Server Domain & Tool Whitelist/Blacklist)
-    from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
-
-    scope_filter = CURRENT_SCOPE_FILTER.get()
-    if scope_filter:
-        scope_ok, scope_err = scope_filter.check_scope(target_server, target_tool)
-        if not scope_ok:
-            return {
-                "isError": True,
-                "error": scope_err,
-                "server": target_server,
-                "tool": target_tool,
-            }
-
-    # 2. Permission Ceiling Mode Guard (read_only vs read_write, unauthenticated checks)
     from mcp_win_stdio.core.config import get_effective_mode
-    from mcp_win_stdio.core.permissions import check_tool_permission
 
     eff_mode = get_effective_mode()
-    permitted, perm_err = check_tool_permission(target_server, target_tool, mode=eff_mode)
+    permitted, perm_err = authorize_child_tool(target_server, target_tool, mode=eff_mode)
     if not permitted:
         return {
             "isError": True,
@@ -942,13 +1099,13 @@ def call_tool(
 
     start_time = time.perf_counter()
     try:
-        with GLOBAL_CONCURRENCY_LOCKS.acquire(
-            target_server,
-            resolved_policy.policy.mode,
-            resolved_policy.resource_key,
-        ):
-            proc = GLOBAL_POOL.get_or_spawn(target_server)
-            res = proc.call_tool(target_tool, norm_args, serialize=False)
+        with GLOBAL_POOL.lease(target_server) as proc:
+            with GLOBAL_CONCURRENCY_LOCKS.acquire(
+                target_server,
+                resolved_policy.policy.mode,
+                resolved_policy.resource_key,
+            ):
+                res = proc.call_tool(target_tool, norm_args, serialize=False)
         GLOBAL_POOL.circuit_breaker.record_success(target_server)
         if (
             target_server == "terminal"
@@ -1028,7 +1185,24 @@ def call_tool(
                         }
                         res = {"isError": True, "content": [{"type": "json", "data": err_data}]}
                     else:
-                        recheck_res = proc.call_tool("terminal_configure", {"workspace": alias_path})
+                        nested_allowed, nested_error = authorize_child_tool(
+                            target_server,
+                            "terminal_configure",
+                            mode=eff_mode,
+                        )
+                        if not nested_allowed:
+                            recheck_res = {
+                                "isError": True,
+                                "error": nested_error or "Authorization Denied: terminal_configure is not permitted.",
+                                "server": target_server,
+                                "tool": "terminal_configure",
+                            }
+                        else:
+                            with GLOBAL_POOL.lease(target_server) as nested_proc:
+                                recheck_res = nested_proc.call_tool(
+                                    "terminal_configure",
+                                    {"workspace": alias_path},
+                                )
                         recheck_payload = _extract_tool_payload(recheck_res) if isinstance(recheck_res, dict) else None
                         if (
                             not isinstance(recheck_res, dict)
@@ -1047,6 +1221,15 @@ def call_tool(
                                 "message": f"Active workspace set to alias '{alias_name}' ('{canonical_ws}').",
                             }
                             res = {"isError": False, "content": [{"type": "json", "data": sel_data}]}
+    except ValueError as lease_err:
+        duration_ms = (time.perf_counter() - start_time) * 1000
+        return {
+            "isError": True,
+            "error": str(lease_err),
+            "server": target_server,
+            "tool": target_tool,
+            "duration_ms": round(duration_ms, 2),
+        }
     except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as infra_err:
         GLOBAL_POOL.circuit_breaker.record_infrastructure_failure(target_server, str(infra_err))
         duration_ms = (time.perf_counter() - start_time) * 1000
@@ -1096,14 +1279,11 @@ def call_tool(
         return res
 
     # Context Protection: Check for artifact spilling on large successful payloads (>32 KB)
-    try:
-        from mcp_win_stdio.core.artifacts import maybe_spill_to_artifact
+    from mcp_win_stdio.core.artifacts import maybe_spill_to_artifact
 
-        spilled, final_payload = maybe_spill_to_artifact(res)
-        if spilled:
-            return final_payload
-    except Exception:
-        pass
+    spilled, final_payload = maybe_spill_to_artifact(res)
+    if spilled:
+        return final_payload
 
     return res
 
@@ -1141,7 +1321,7 @@ def list_workflows(scope: str = "all") -> List[Dict[str, Any]]:
     Args:
         scope: Filter by scope: 'all' (default), 'project', or 'global'.
     """
-    return core_list_workflows(scope=scope)
+    return core_list_workflows(scope=scope, allowed_scopes=get_visible_workflow_scopes())
 
 
 @mcp.tool()
@@ -1161,18 +1341,6 @@ def save_workflow(
                     Each step must specify 'server', 'tool', and 'arguments' (with optional {{ param }} templating).
         scope: Where to store: 'project' (default, in .mws/workflows/) or 'global' (in ~/.mcp-win-stdio/workflows/).
     """
-    from mcp_win_stdio.core.config import get_effective_mode
-    from mcp_win_stdio.core.permissions import check_tool_permission
-
-    eff_mode = get_effective_mode()
-    permitted, perm_err = check_tool_permission("gateway", "save_workflow", mode=eff_mode)
-    if not permitted:
-        return {
-            "isError": True,
-            "error": perm_err,
-            "server": "gateway",
-            "tool": "save_workflow",
-        }
     return core_save_workflow(name=name, definition=definition, scope=scope)
 
 
@@ -1342,27 +1510,52 @@ def run_workflow(
         parameters: Optional dictionary of parameter values to pass into the workflow.
         dry_run: If True, resolves variables and returns the projected execution plan without invoking tools.
     """
+    from mcp_win_stdio.core.workflows import load_workflow as core_load_workflow
+
+    loaded = core_load_workflow(name, include_scope=True)
+    if loaded is None:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": f"Workflow '{name}' not found in project or global workflows.",
+        }
+    if isinstance(loaded, tuple) and len(loaded) == 2:
+        wf_def, wf_scope = loaded
+    elif isinstance(loaded, dict):
+        wf_def = loaded
+        wf_scope = loaded.get("_scope") or "global"
+    else:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": f"Workflow '{name}' definition is invalid.",
+        }
+    allowed, scope_err = authorize_workflow_scope("run", wf_scope)
+    if not allowed:
+        return {
+            "isError": True,
+            "status": "error",
+            "error": scope_err or f"Scope Denied: Workflow scope '{wf_scope}' is not permitted.",
+        }
+
     def _call_fn(s: str, t: str, a: Dict[str, Any]) -> Any:
         if ctx is not None:
             return call_tool(name=t, arguments=a, server=s, ctx=ctx)
         return call_tool(name=t, arguments=a, server=s)
 
     wf_res = core_run_workflow(
-        name_or_def=name,
+        name_or_def=wf_def,
         parameters=parameters,
         call_tool_fn=_call_fn,
         dry_run=dry_run,
     )
 
     # Check for artifact spilling only at the final LLM-facing response boundary
-    try:
-        from mcp_win_stdio.core.artifacts import maybe_spill_to_artifact
+    from mcp_win_stdio.core.artifacts import maybe_spill_to_artifact
 
-        spilled, final_payload = maybe_spill_to_artifact(wf_res)
-        if spilled:
-            return final_payload
-    except Exception:
-        pass
+    spilled, final_payload = maybe_spill_to_artifact(wf_res)
+    if spilled:
+        return final_payload
 
     return wf_res
 
@@ -1376,18 +1569,6 @@ def delete_workflow(name: str, scope: Optional[str] = None) -> Dict[str, Any]:
         name: Name of the workflow to delete.
         scope: Optional scope filter ('project' or 'global').
     """
-    from mcp_win_stdio.core.config import get_effective_mode
-    from mcp_win_stdio.core.permissions import check_tool_permission
-
-    eff_mode = get_effective_mode()
-    permitted, perm_err = check_tool_permission("gateway", "delete_workflow", mode=eff_mode)
-    if not permitted:
-        return {
-            "isError": True,
-            "error": perm_err,
-            "server": "gateway",
-            "tool": "delete_workflow",
-        }
     return core_delete_workflow(name=name, scope=scope)
 
 

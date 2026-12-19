@@ -6,15 +6,17 @@ Manages lazy-spawning, health-monitoring, and idle-reaping of child MCP server p
 import atexit
 import collections
 import json
+import logging
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp_win_stdio import __version__
 from mcp_win_stdio.core.config import BREAKER_STATE_FILE
@@ -22,6 +24,16 @@ from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 
 from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, MAX_RESPONSE_CHARS, canonicalize_server_name
 from .discovery import discover_available_servers
+
+logger = logging.getLogger("mcp_win_stdio.process_pool")
+POOL_SHUTDOWN_TIMEOUT_SECONDS = 35.0
+
+
+class ProcessLifecycleState(str, Enum):
+    STARTING = "STARTING"
+    READY = "READY"
+    RETIRING = "RETIRING"
+    CLOSED = "CLOSED"
 
 
 class MCPProcess:
@@ -52,6 +64,9 @@ class MCPProcess:
         self.tools_called_count = 0
         self._request_id = 0
         self._state_lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
+        self._lifecycle_state = ProcessLifecycleState.STARTING
+        self._active_leases = 0
         self._operation_lock = threading.RLock()
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
@@ -210,6 +225,60 @@ class MCPProcess:
     def is_available(self) -> bool:
         """Return whether the child process and its JSON-RPC transport are usable."""
         return not self._closed.is_set() and self.is_alive()
+
+    @property
+    def lifecycle_state(self) -> ProcessLifecycleState:
+        with self._lifecycle_lock:
+            return self._lifecycle_state
+
+    @property
+    def active_leases(self) -> int:
+        with self._lifecycle_lock:
+            return self._active_leases
+
+    def mark_ready(self) -> None:
+        with self._lifecycle_lock:
+            if self._lifecycle_state is not ProcessLifecycleState.STARTING or not self.is_available():
+                raise RuntimeError(f"MCP server '{self.name}' cannot transition to READY.")
+            self._lifecycle_state = ProcessLifecycleState.READY
+
+    def try_acquire_lease(self) -> bool:
+        with self._lifecycle_lock:
+            if self._lifecycle_state is not ProcessLifecycleState.READY or not self.is_available():
+                return False
+            self._active_leases += 1
+            return True
+
+    def release_lease(self) -> None:
+        with self._lifecycle_lock:
+            if self._active_leases <= 0:
+                raise RuntimeError(f"MCP server '{self.name}' lease count underflow.")
+            self._active_leases -= 1
+            self.last_active_at = time.time()
+
+    def mark_retiring(self, *, force: bool = False) -> bool:
+        with self._lifecycle_lock:
+            if self._lifecycle_state is not ProcessLifecycleState.READY:
+                return False
+            if not force and (self._active_leases or self.has_pending_requests()):
+                return False
+            self._lifecycle_state = ProcessLifecycleState.RETIRING
+            return True
+
+    def try_retire_if_idle(self, now: float, max_idle_seconds: float) -> bool:
+        with self._lifecycle_lock:
+            if self._lifecycle_state is not ProcessLifecycleState.READY:
+                return False
+            if self._active_leases or self.has_pending_requests():
+                return False
+            if now - self.last_active_at <= max_idle_seconds:
+                return False
+            self._lifecycle_state = ProcessLifecycleState.RETIRING
+            return True
+
+    def mark_closed(self) -> None:
+        with self._lifecycle_lock:
+            self._lifecycle_state = ProcessLifecycleState.CLOSED
 
     def has_pending_requests(self) -> bool:
         """Return whether any JSON-RPC requests are currently awaiting a response."""
@@ -514,6 +583,7 @@ class MCPProcess:
             if not self.is_available():
                 raise RuntimeError(f"MCP server '{self.name}' exited during initialization.")
             self._initialized = True
+            self.mark_ready()
 
     def list_tools(self) -> List[Dict[str, Any]]:
         """Query live tools list dynamically from child server."""
@@ -655,7 +725,10 @@ class MCPProcess:
         """Gracefully shut down the child server process, its process tree, pipes, and threads."""
         with self._state_lock:
             self._closed.set()
-        self.kill_process_tree()
+        try:
+            self.kill_process_tree()
+        finally:
+            self.mark_closed()
 
 
 class CircuitBreaker:
@@ -775,11 +848,23 @@ CIRCUIT_BREAKER = CircuitBreaker()
 
 
 class ProcessPool:
-    """Singleton-style pool of active child MCP processes."""
+    """Lease-aware pool with an explicit lock order.
+
+    Lock order is per-server startup, registry, lifecycle, then pending requests.
+    Transport writes use state then pending locks and never acquire pool/lifecycle locks;
+    child termination always happens outside registry and lifecycle locks.
+    """
 
     def __init__(self):
         self._processes: Dict[str, MCPProcess] = {}
         self._pool_lock = threading.Lock()
+        self._startup_locks: Dict[str, threading.Lock] = {}
+        self._active_startups = 0
+        self._pending_acquisitions = 0
+        self._lifecycle_generation = 0
+        self._startup_condition = threading.Condition(self._pool_lock)
+        self._shutdown_lock = threading.Lock()
+        self._shutting_down = False
         self.circuit_breaker = CIRCUIT_BREAKER
         self._reaper_thread: Optional[threading.Thread] = None
         self._reaper_stop_event = threading.Event()
@@ -788,6 +873,8 @@ class ProcessPool:
     def start_background_reaper(self, check_interval_seconds: float = 60.0) -> None:
         """Start a background daemon thread that periodically reaps idle processes and prunes artifacts."""
         with self._pool_lock:
+            if self._shutting_down:
+                raise RuntimeError("Cannot start the process reaper while the pool is shutting down.")
             if self._reaper_thread and self._reaper_thread.is_alive():
                 return
             self._reaper_stop_event.clear()
@@ -797,7 +884,7 @@ class ProcessPool:
                     try:
                         self.reap_idle()
                     except Exception:
-                        pass
+                        logger.exception("Process-pool reaper iteration failed.")
 
             self._reaper_thread = threading.Thread(
                 target=_reap_loop,
@@ -812,41 +899,65 @@ class ProcessPool:
         thread = self._reaper_thread
         if thread and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=1.0)
-            self._reaper_thread = None
+            if not thread.is_alive():
+                self._reaper_thread = None
 
-    def get_or_spawn(self, server_name: str) -> MCPProcess:
-        """Get an existing warm MCP process or spawn a new one on demand."""
+    def _acquire_process_lease(self, server_name: str) -> MCPProcess:
         norm_name = canonicalize_server_name(server_name)
         if not norm_name:
             raise ValueError(f"Invalid empty server name: {server_name!r}")
 
-        # Check circuit breaker before attempting to spawn
         blocked_msg = self.circuit_breaker.check_availability(norm_name)
         if blocked_msg:
             raise ConnectionError(blocked_msg)
 
+        leased: Optional[MCPProcess] = None
+        acquire_gen = 0
+        with self._pool_lock:
+            if self._shutting_down:
+                raise RuntimeError("Process pool is shutting down and is not accepting new operations.")
+            existing = self._processes.get(norm_name)
+            if existing and existing.try_acquire_lease():
+                leased = existing
+            else:
+                acquire_gen = self._lifecycle_generation
+                self._pending_acquisitions += 1
+            startup_lock = self._startup_locks.setdefault(norm_name, threading.Lock())
+        if leased is not None:
+            self.circuit_breaker.record_success(norm_name)
+            return leased
+
         try:
-            with self._pool_lock:
-                existing = self._processes.get(norm_name)
-                if existing and existing.is_available():
-                    return existing
-
-                if existing:
-                    try:
-                        existing.terminate()
-                    except Exception:
-                        pass
-                    self._processes.pop(norm_name, None)
-
-                available = discover_available_servers()
-                srv_spec = available.get(norm_name)
-                if not srv_spec:
-                    raise ValueError(
-                        f"Unknown MCP server '{norm_name}'. Available servers: {', '.join(sorted(available.keys()))}"
-                    )
+            with startup_lock:
+                stale = None
+                leased = None
+                with self._pool_lock:
+                    if self._shutting_down or self._lifecycle_generation != acquire_gen:
+                        raise RuntimeError("Process pool is shutting down and is not accepting new operations.")
+                    existing = self._processes.get(norm_name)
+                    if existing and existing.try_acquire_lease():
+                        leased = existing
+                    elif existing:
+                        self._processes.pop(norm_name, None)
+                        existing.mark_retiring(force=True)
+                        stale = existing
+                    if leased is None:
+                        self._active_startups += 1
+                if leased is not None:
+                    self.circuit_breaker.record_success(norm_name)
+                    return leased
 
                 proc: Optional[MCPProcess] = None
                 try:
+                    if stale is not None:
+                        stale.terminate()
+                    available = discover_available_servers()
+                    srv_spec = available.get(norm_name)
+                    if not srv_spec:
+                        raise ValueError(
+                            f"Unknown MCP server '{norm_name}'. Available servers: {', '.join(sorted(available.keys()))}"
+                        )
+
                     proc = MCPProcess(
                         name=norm_name,
                         command=srv_spec["command"],
@@ -857,21 +968,48 @@ class ProcessPool:
                     proc.initialize()
                     if not proc.is_available():
                         raise RuntimeError(f"MCP server '{norm_name}' became unavailable during initialization.")
-                    self._processes[norm_name] = proc
+
+                    with self._pool_lock:
+                        if self._shutting_down or self._lifecycle_generation != acquire_gen:
+                            proc.mark_retiring(force=True)
+                            raise RuntimeError("Process pool shut down while the child server was starting.")
+                        self._processes[norm_name] = proc
+                        if not proc.try_acquire_lease():
+                            self._processes.pop(norm_name, None)
+                            proc.mark_retiring(force=True)
+                            raise RuntimeError(f"MCP server '{norm_name}' became unavailable before lease acquisition.")
                     self.circuit_breaker.record_success(norm_name)
                     return proc
-                except Exception as e:
+                except Exception as exc:
                     if proc is not None:
                         try:
                             proc.terminate()
                         except Exception:
-                            pass
-                    self.circuit_breaker.record_infrastructure_failure(norm_name, str(e))
+                            logger.exception("Failed to terminate child server '%s' after startup failure.", norm_name)
+                    if not isinstance(exc, ValueError) and "Process pool shut down" not in str(exc):
+                        self.circuit_breaker.record_infrastructure_failure(norm_name, str(exc))
                     raise
+                finally:
+                    with self._startup_condition:
+                        self._active_startups -= 1
+                        self._startup_condition.notify_all()
         except Exception:
             with self.circuit_breaker._lock:
                 self.circuit_breaker.probing.pop(norm_name, None)
             raise
+        finally:
+            with self._startup_condition:
+                self._pending_acquisitions -= 1
+                self._startup_condition.notify_all()
+
+    @contextmanager
+    def lease(self, server_name: str):
+        """Acquire a process operation lease atomically with pool lookup and release it in all cases."""
+        proc = self._acquire_process_lease(server_name)
+        try:
+            yield proc
+        finally:
+            proc.release_lease()
 
     def stop_server(self, server_name: str) -> bool:
         """Stop a specific active child MCP server."""
@@ -879,30 +1017,47 @@ class ProcessPool:
         if not norm_name:
             raise ValueError(f"Invalid empty server name: {server_name!r}")
         with self._pool_lock:
-            proc = self._processes.pop(norm_name, None)
+            startup_lock = self._startup_locks.setdefault(norm_name, threading.Lock())
+        with startup_lock:
+            with self._pool_lock:
+                proc = self._processes.pop(norm_name, None)
+                if proc:
+                    proc.mark_retiring(force=True)
             if proc:
                 proc.terminate()
                 return True
             return False
 
     def reap_idle(self, max_idle_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS) -> List[str]:
-        """Terminate processes that have been idle longer than max_idle_seconds."""
+        """Atomically retire idle, unleased processes, then terminate them outside the registry lock."""
         from mcp_win_stdio.core.artifacts import maybe_prune_expired_artifacts
 
         now = time.time()
-        reaped = []
+        reaped: List[str] = []
         with self._pool_lock:
-            for name, proc in list(self._processes.items()):
-                if now - proc.last_active_at > max_idle_seconds and not proc.has_pending_requests():
-                    proc.terminate()
-                    self._processes.pop(name, None)
-                    reaped.append(name)
+            candidates = [
+                (name, proc, self._startup_locks.setdefault(name, threading.Lock()))
+                for name, proc in self._processes.items()
+            ]
+        for name, proc, startup_lock in candidates:
+            with startup_lock:
+                with self._pool_lock:
+                    if (
+                        self._processes.get(name) is proc
+                        and proc.try_retire_if_idle(now, max_idle_seconds)
+                    ):
+                        self._processes.pop(name, None)
+                        reaped.append(name)
+                    else:
+                        continue
+                proc.terminate()
         maybe_prune_expired_artifacts()
         return reaped
 
     def get_active_sessions(self) -> List[Dict[str, Any]]:
         """Return status information for all active warm child processes."""
         sessions = []
+        stale: List[MCPProcess] = []
         with self._pool_lock:
             now = time.time()
             for name, proc in list(self._processes.items()):
@@ -918,6 +1073,10 @@ class ProcessPool:
                     })
                 else:
                     self._processes.pop(name, None)
+                    proc.mark_retiring(force=True)
+                    stale.append(proc)
+        for proc in stale:
+            proc.terminate()
         return sessions
 
     def _atexit_shutdown(self) -> None:
@@ -928,23 +1087,46 @@ class ProcessPool:
             pass
 
     def shutdown_all(self) -> None:
-        """Terminate all active children idempotently, preserving KeyboardInterrupt after cleanup."""
-        self.stop_background_reaper()
-        with self._pool_lock:
-            procs = list(self._processes.values())
-            self._processes.clear()
+        """Stop new leases, fail active transports, and wait for any in-progress startup to settle."""
+        with self._shutdown_lock:
+            self.stop_background_reaper()
+            with self._pool_lock:
+                self._shutting_down = True
+                self._lifecycle_generation += 1
+                procs = list(self._processes.values())
+                self._processes.clear()
+                for proc in procs:
+                    proc.mark_retiring(force=True)
 
-        interrupted: Optional[KeyboardInterrupt] = None
-        for proc in procs:
-            try:
-                proc.terminate()
-            except KeyboardInterrupt as ki:
-                if interrupted is None:
-                    interrupted = ki
-            except Exception:
-                pass
-        if interrupted is not None:
-            raise interrupted
+            interrupted: Optional[KeyboardInterrupt] = None
+            termination_errors: List[Tuple[str, Exception]] = []
+            for proc in procs:
+                try:
+                    proc.terminate()
+                except KeyboardInterrupt as ki:
+                    if interrupted is None:
+                        interrupted = ki
+                except Exception as exc:
+                    logger.exception("Failed to terminate child server '%s' during shutdown.", proc.name)
+                    termination_errors.append((proc.name, exc))
+
+            deadline = time.monotonic() + POOL_SHUTDOWN_TIMEOUT_SECONDS
+            with self._startup_condition:
+                while self._active_startups or self._pending_acquisitions:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(
+                            "Process-pool shutdown timed out waiting for child startup to settle."
+                        )
+                    self._startup_condition.wait(remaining)
+                self._shutting_down = False
+            if interrupted is not None:
+                raise interrupted
+            if termination_errors:
+                failed_servers = ", ".join(name for name, _ in termination_errors)
+                raise RuntimeError(
+                    f"Failed to terminate child server(s) during process-pool shutdown: {failed_servers}."
+                ) from termination_errors[0][1]
 
 
 GLOBAL_POOL = ProcessPool()

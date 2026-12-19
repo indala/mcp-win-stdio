@@ -180,7 +180,7 @@ def test_call_tool_json_string_argument_parsing():
     with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
         mock_proc = MagicMock()
         mock_proc.call_tool.return_value = {"success": True}
-        mock_pool.get_or_spawn.return_value = mock_proc
+        mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
         # Valid JSON string should be auto-parsed into dict
         res = call_tool(
@@ -212,7 +212,7 @@ def test_call_tool_stacking_fallback():
         with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
             mock_proc = MagicMock()
             mock_proc.call_tool.return_value = {"returned_rows": 1}
-            mock_pool.get_or_spawn.return_value = mock_proc
+            mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
             # Calling call_tool with only arguments (no server, no tool)
             res = call_tool(arguments={"sql": "SELECT 1;"})
@@ -228,7 +228,7 @@ def test_call_tool_and_describe_tool_accepts_clean_name():
     with patch("mcp_win_stdio.server.server.GLOBAL_POOL") as mock_pool:
         mock_proc = MagicMock()
         mock_proc.call_tool.return_value = {"success": True}
-        mock_pool.get_or_spawn.return_value = mock_proc
+        mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
         res = call_tool(name="read_query", arguments={"sql": "SELECT 1;"})
         assert mock_proc.call_tool.called
@@ -561,8 +561,9 @@ def test_mws_gateway_surfaces_execute_sql_file_errors_as_failed_tool_call(tmp_pa
     }
 
     with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch.object(
-        GLOBAL_POOL, "get_or_spawn", return_value=mock_proc
+        GLOBAL_POOL, "lease"
     ):
+        GLOBAL_POOL.lease.return_value.__enter__.return_value = mock_proc
         res = call_tool(
             server="db",
             name="execute_sql_file",

@@ -323,6 +323,7 @@ def get_workflow_dirs(project_root: Optional[Union[str, Path]] = None) -> List[T
 def list_workflows(
     project_root: Optional[Union[str, Path]] = None,
     scope: str = "all",
+    allowed_scopes: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Discover all registered workflows across project and global scopes.
@@ -333,6 +334,8 @@ def list_workflows(
 
     for d, s in search_dirs:
         if scope != "all" and s != scope:
+            continue
+        if allowed_scopes is not None and s not in allowed_scopes:
             continue
         if not d.exists():
             continue
@@ -364,19 +367,24 @@ def list_workflows(
 def load_workflow(
     name: str,
     project_root: Optional[Union[str, Path]] = None,
-) -> Optional[Dict[str, Any]]:
+    include_scope: bool = False,
+) -> Optional[Any]:
     """
     Load a workflow definition by name, searching project scope first, then global.
+    When include_scope=True, returns (data, scope) tuple (or None if not found).
     """
     clean_name = name.lower().strip()
     search_dirs = get_workflow_dirs(project_root)
 
-    for d, _ in search_dirs:
+    for d, scope_name in search_dirs:
         candidate = d / f"{clean_name}.json"
         if candidate.exists():
             try:
                 data = json.loads(candidate.read_text(encoding="utf-8"))
                 data["_file_path"] = str(candidate).replace("\\", "/")
+                data["_scope"] = scope_name
+                if include_scope:
+                    return data, scope_name
                 return data
             except Exception:
                 return None
@@ -600,22 +608,10 @@ def run_workflow(
 
     # 3. Setup tool caller with defense-in-depth permission enforcement
     if not call_tool_fn:
-        from mcp_win_stdio.core.config import get_effective_mode
-        from mcp_win_stdio.core.permissions import check_tool_permission
-        from mcp_win_stdio.server.process_pool import GLOBAL_POOL
-
         def _default_caller(server: str, tool: str, args: Dict[str, Any]) -> Any:
-            eff_mode = get_effective_mode()
-            permitted, perm_err = check_tool_permission(server, tool, mode=eff_mode)
-            if not permitted:
-                return {
-                    "isError": True,
-                    "error": perm_err,
-                    "server": server,
-                    "tool": tool,
-                }
-            proc = GLOBAL_POOL.get_or_spawn(server)
-            return proc.call_tool(tool, args)
+            from mcp_win_stdio.server.server import call_tool
+
+            return call_tool(name=tool, arguments=args, server=server)
 
         caller = _default_caller
     else:

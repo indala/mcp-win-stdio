@@ -127,7 +127,13 @@ def test_artifact_spilling_and_pagination():
     # 3. Large successful payload -> spilled with preview and artifact handle
     large_rows = [{"id": i, "val": f"data_{i}" * 50} for i in range(200)]
     large_data = {"status": "success", "rows": large_rows}
-    spilled, stub = maybe_spill_to_artifact(large_data, threshold_bytes=1024)
+    spilled, stub = maybe_spill_to_artifact(
+        large_data,
+        threshold_bytes=1024,
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert spilled is True
     assert "_artifact" in stub
     handle = stub["_artifact"]["handle"]
@@ -136,30 +142,68 @@ def test_artifact_spilling_and_pagination():
     assert len(stub["_artifact"]["preview"]["rows"]) <= 5
 
     # 4. Safe pagination via read_artifact_payload
-    page1 = read_artifact_payload(handle=handle, offset=0, limit=10)
+    page1 = read_artifact_payload(
+        handle=handle,
+        offset=0,
+        limit=10,
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert page1["returned_items"] == 10
     assert page1["has_more"] is True
     assert page1["items"][0]["id"] == 0
 
-    page2 = read_artifact_payload(handle=handle, offset=10, limit=10)
+    page2 = read_artifact_payload(
+        handle=handle,
+        offset=10,
+        limit=10,
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert page2["items"][0]["id"] == 10
 
     # 5. Query filtering
-    filtered = read_artifact_payload(handle=handle, query="data_42")
+    filtered = read_artifact_payload(
+        handle=handle,
+        query="data_42",
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert filtered["matched_items"] == 1
     assert filtered["items"][0]["id"] == 42
 
     # 6. Path traversal rejection
-    malicious = read_artifact_payload(handle="../../secret")
+    malicious = read_artifact_payload(
+        handle="../../secret",
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert malicious.get("isError") is True
     assert "Invalid artifact handle" in malicious["error"]
 
     # 7. MCP capability collections retain useful previews and pagination
     resource_data = {"resources": [{"uri": f"file://{i}", "description": "x" * 100} for i in range(20)]}
-    resource_spilled, resource_stub = maybe_spill_to_artifact(resource_data, threshold_bytes=1024)
+    resource_spilled, resource_stub = maybe_spill_to_artifact(
+        resource_data,
+        threshold_bytes=1024,
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert resource_spilled is True
     assert len(resource_stub["_artifact"]["preview"]["resources"]) <= 5
-    resource_page = read_artifact_payload(resource_stub["_artifact"]["handle"], offset=5, limit=3)
+    resource_page = read_artifact_payload(
+        resource_stub["_artifact"]["handle"],
+        offset=5,
+        limit=3,
+        owner_principal_id="artifact-test-principal",
+        owner_session_id="artifact-test-session",
+        authenticated=True,
+    )
     assert resource_page["total_items"] == 20
     assert resource_page["items"][0]["uri"] == "file://5"
 

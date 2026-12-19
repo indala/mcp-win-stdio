@@ -488,11 +488,11 @@ def test_call_tool_legacy_positional_recovery():
     from mcp_win_stdio.server.server import call_tool
 
     with patch("mcp_win_stdio.server.server.discover_available_servers") as mock_disc, \
-         patch("mcp_win_stdio.server.process_pool.GLOBAL_POOL.get_or_spawn") as mock_spawn:
+         patch("mcp_win_stdio.server.process_pool.GLOBAL_POOL.lease") as mock_lease:
         mock_disc.return_value = {"ssh": MagicMock()}
         mock_proc = MagicMock()
         mock_proc.call_tool.return_value = {"output": "ok"}
-        mock_spawn.return_value = mock_proc
+        mock_lease.return_value.__enter__.return_value = mock_proc
 
         # Call with old positional order: server, tool, arguments
         res = call_tool("ssh", "ssh_exec", {"command": "echo test"})

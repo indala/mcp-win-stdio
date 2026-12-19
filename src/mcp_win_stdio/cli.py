@@ -3059,6 +3059,12 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             disallow_servers_str=getattr(args, "disallow_servers", None) or tunnel_cfg.get("disallow_servers"),
             allow_tools_str=getattr(args, "allow_tools", None) or tunnel_cfg.get("allow_tools"),
             disallow_tools_str=getattr(args, "disallow_tools", None) or tunnel_cfg.get("disallow_tools"),
+            allow_capabilities_str=(
+                getattr(args, "allow_capabilities", None) or tunnel_cfg.get("allow_capabilities")
+            ),
+            disallow_capabilities_str=(
+                getattr(args, "disallow_capabilities", None) or tunnel_cfg.get("disallow_capabilities")
+            ),
             validate=True,
         )
     except ValueError as scope_err:
@@ -4624,6 +4630,16 @@ def main() -> None:
         "--disallow-tools",
         default=None,
         help="Comma-separated blacklist of disallowed tool names (e.g. 'excel_to_db_upsert,git_reset')",
+    )
+    sub_tunnel.add_argument(
+        "--allow-capabilities",
+        default=None,
+        help="Comma-separated capability allowlist (e.g. 'db.resources/read:db://schema/*,rag.prompts/get:summary')",
+    )
+    sub_tunnel.add_argument(
+        "--disallow-capabilities",
+        default=None,
+        help="Comma-separated capability denylist; denies override allows",
     )
     sub_tunnel.add_argument(
         "--mfa-policy",

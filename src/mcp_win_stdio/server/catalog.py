@@ -317,8 +317,8 @@ def get_server_tools(server_name: str, force_refresh: bool = False) -> List[Dict
     # 2. If not importable, probe live server via MCP JSON-RPC
     if tools is None:
         try:
-            proc = GLOBAL_POOL.get_or_spawn(canonical)
-            raw_tools = proc.list_tools()
+            with GLOBAL_POOL.lease(canonical) as proc:
+                raw_tools = proc.list_tools()
             tools = []
             for t in raw_tools:
                 params = t.get("inputSchema") or t.get("parameters") or {}
