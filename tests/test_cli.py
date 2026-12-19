@@ -56,7 +56,7 @@ def test_discovery():
     assert servers["excel-db"]["tools_count"] == 11
     assert servers["arch"]["tools_count"] == 5
     assert servers["terminal"]["tools_count"] == 6
-    assert servers["server"]["tools_count"] == 18
+    assert servers["server"]["tools_count"] == 19
     print("[PASS] Discovery test passed for all 11 child servers and the gateway.")
 
 
