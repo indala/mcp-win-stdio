@@ -414,3 +414,144 @@ def test_namespaced_tool_invocation_and_filtering(bridge_setup):
         res_denied = client.post("/mcp", json=call_denied, headers=headers)
         assert res_denied.status_code == 200
         assert "prohibited by access policy" in res_denied.text
+
+
+def test_bridge_preserves_json_content_blocks(bridge_setup):
+    """Non-standard {'type': 'json', 'data': ...} content blocks must serialize to TextContent instead of ''."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    bridge_setup.router.resolve_tool = lambda name: (SimpleNamespace(name="read_file"), "math_srv")
+    bridge_setup.router.is_ambiguous_tool = lambda name: False
+    bridge_setup.tool_filter = None
+
+    with patch.object(
+        bridge_setup.supervisor,
+        "call_tool",
+        return_value={
+            "isError": False,
+            "result_status": "ok",
+            "content": [{"type": "json", "data": {"path": "README.md", "total_lines": 42}}],
+        },
+    ):
+        result = asyncio.run(bridge_setup._handle_call_tool(None, SimpleNamespace(name="read_file", arguments={})))
+
+    assert result.is_error is False
+    assert len(result.content) == 1
+    assert '"path": "README.md"' in result.content[0].text
+    assert '"total_lines": 42' in result.content[0].text
+
+
+def test_bridge_json_edge_cases_and_http_integration(bridge_setup):
+    """Verify empty JSON ({}, [], null), nested/non-serializable values, and Streamable HTTP delivery."""
+    import asyncio
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    bridge_setup.router.resolve_tool = lambda name: (SimpleNamespace(name="read_file"), "math_srv")
+    bridge_setup.router.is_ambiguous_tool = lambda name: False
+    bridge_setup.tool_filter = None
+
+    # 1. Empty JSON payloads must serialize cleanly rather than becoming ""
+    for empty_val, expected in (({}, "{}"), ([], "[]"), (None, "null")):
+        with patch.object(
+            bridge_setup.supervisor,
+            "call_tool",
+            return_value={
+                "isError": False,
+                "result_status": "ok",
+                "content": [{"type": "json", "data": empty_val}],
+            },
+        ):
+            res = asyncio.run(bridge_setup._handle_call_tool(None, SimpleNamespace(name="read_file", arguments={})))
+        assert res.is_error is False
+        assert res.content[0].text == expected
+
+    # 2. Nested JSON with non-serializable values (datetime / custom object)
+    ts = datetime(2026, 12, 19, 10, 30, 0, tzinfo=timezone.utc)
+    nested_payload = {"meta": {"timestamp": ts, "tags": ["a", "b"]}, "obj": object()}
+    with patch.object(
+        bridge_setup.supervisor,
+        "call_tool",
+        return_value={
+            "isError": False,
+            "result_status": "ok",
+            "content": [{"type": "json", "data": nested_payload}],
+        },
+    ):
+        res_nested = asyncio.run(bridge_setup._handle_call_tool(None, SimpleNamespace(name="read_file", arguments={})))
+    parsed = json.loads(res_nested.content[0].text)
+    assert parsed["meta"]["timestamp"] == str(ts)
+    assert parsed["meta"]["tags"] == ["a", "b"]
+    assert "object object" in parsed["obj"]
+
+    # 3. Full Streamable HTTP integration check delivering serialized JSON content block
+    app = bridge_setup.create_asgi_app()
+    with TestClient(app) as client:
+        headers = {
+            "Authorization": "Bearer bridge_secret_bearer_token_xyz",
+            "Accept": "application/json, text/event-stream",
+        }
+        _initialize_mcp(client, headers)
+        with patch.object(
+            bridge_setup.supervisor,
+            "call_tool",
+            return_value={
+                "isError": False,
+                "result_status": "ok",
+                "content": [{"type": "json", "data": {"ok": True, "lines": [1, 2, 3]}}],
+            },
+        ):
+            http_res = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {"name": "read_file", "arguments": {}},
+                },
+                headers=headers,
+            )
+        assert http_res.status_code == 200
+        assert '\\"ok\\": true' in http_res.text or '"ok": true' in http_res.text
+        assert "[1, 2, 3]" in http_res.text
+
+
+def test_bridge_preserves_mixed_image_json_text_blocks(bridge_setup):
+    """Mixed content arrays must keep ImageContent intact while serializing json blocks to TextContent."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    bridge_setup.router.resolve_tool = lambda name: (SimpleNamespace(name="mixed_tool"), "math_srv")
+    bridge_setup.router.is_ambiguous_tool = lambda name: False
+    bridge_setup.tool_filter = None
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    mixed_payload = {
+        "isError": False,
+        "result_status": "ok",
+        "content": [
+            {"type": "text", "text": "Summary header"},
+            {"type": "json", "data": {"count": 3, "items": ["a", "b", "c"]}},
+            {"type": "image", "data": png_b64, "mimeType": "image/png"},
+        ],
+    }
+
+    with patch.object(bridge_setup.supervisor, "call_tool", return_value=mixed_payload):
+        res = asyncio.run(bridge_setup._handle_call_tool(None, SimpleNamespace(name="mixed_tool", arguments={})))
+
+    assert res.is_error is False
+    assert len(res.content) == 3
+    assert res.content[0].type == "text"
+    assert res.content[0].text == "Summary header"
+    assert res.content[1].type == "text"
+    assert json.loads(res.content[1].text) == {"count": 3, "items": ["a", "b", "c"]}
+    assert res.content[2].type == "image"
+    assert res.content[2].mime_type == "image/png"
+    assert res.content[2].data == png_b64
+
+
+

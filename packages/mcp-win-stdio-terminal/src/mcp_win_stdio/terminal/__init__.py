@@ -2,4 +2,4 @@
 Workspace Terminal MCP Server for mcp-win-stdio (mws).
 """
 
-__version__ = "0.5.8"
+__version__ = "0.5.9"

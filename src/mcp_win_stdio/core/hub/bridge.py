@@ -373,19 +373,33 @@ class StreamableHttpBridge:
             except Exception:
                 pass
 
-        # Fallback formatting for non-standard child outputs
-        content_items: List[TextContent] = []
-        if isinstance(raw_result, dict) and "content" in raw_result:
+        # Fallback formatting: normalize each content block individually so valid MCP
+        # blocks (image, audio, resource, resource_link) stay intact alongside json blocks.
+        content_items: List[Any] = []
+        if isinstance(raw_result, dict) and isinstance(raw_result.get("content"), list):
             for item in raw_result["content"]:
                 if isinstance(item, dict):
-                    txt = item.get("text", "")
-                    content_items.append(TextContent(type="text", text=txt))
+                    if item.get("type") == "json" and "data" in item:
+                        content_items.append(TextContent(type="text", text=json.dumps(item["data"], default=str)))
+                    elif item.get("type") == "text":
+                        content_items.append(TextContent(type="text", text=str(item.get("text") or "")))
+                    else:
+                        try:
+                            validated_item = CallToolResult.model_validate(
+                                {"isError": False, "content": [item]}
+                            ).content[0]
+                            content_items.append(validated_item)
+                        except Exception:
+                            txt = str(item["text"]) if "text" in item and item["text"] is not None else json.dumps(item, default=str)
+                            content_items.append(TextContent(type="text", text=txt))
                 elif isinstance(item, str):
                     content_items.append(TextContent(type="text", text=item))
+                else:
+                    content_items.append(TextContent(type="text", text=json.dumps(item, default=str)))
         elif isinstance(raw_result, str):
             content_items.append(TextContent(type="text", text=raw_result))
         else:
-            content_items.append(TextContent(type="text", text=json.dumps(raw_result)))
+            content_items.append(TextContent(type="text", text=json.dumps(raw_result, default=str)))
 
         is_error = False
         if isinstance(raw_result, dict):
