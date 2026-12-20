@@ -238,6 +238,16 @@ function SidebarContent({
               Installation &amp; Setup
             </span>
           </Link>
+          <SidebarLink
+            item={{
+              href: "/demos",
+              label: "Real Demos",
+              badge: "live log",
+            }}
+            active={pathname.startsWith("/demos")}
+            layoutPrefix={layoutPrefix}
+            onNavigate={onNavigate}
+          />
         </div>
       </div>
 

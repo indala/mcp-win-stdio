@@ -534,6 +534,15 @@ export default function HomePage() {
             </StaggerItem>
           ))}
         </StaggerGrid>
+          <div className="mt-6">
+            <Link
+              href="/demos"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+            >
+              Inspect real captured MWS outputs (Git, Explorer, TSC, DB &amp; guardrails)
+              <ArrowRight aria-hidden="true" className="h-4 w-4" />
+            </Link>
+          </div>
       </section>
 
       <Separator />
