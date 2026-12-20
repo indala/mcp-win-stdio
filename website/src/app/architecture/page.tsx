@@ -26,6 +26,9 @@ export const metadata: Metadata = {
   title: "Architecture",
   description:
     "How mcp-win-stdio (MWS) works: single-gateway orchestration, on-demand discovery, separate child processes, session-scoped context, workflows, and engineering reports.",
+  alternates: {
+    canonical: "/architecture",
+  },
 };
 
 export default function ArchitecturePage() {

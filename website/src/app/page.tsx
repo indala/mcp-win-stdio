@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -153,6 +154,56 @@ const ONBOARDING_STEPS = [
     cta: "Doctor docs",
   },
 ];
+
+const WORKFLOW_EXAMPLES = [
+  {
+    title: "AI Coding Agent",
+    stack: "Git · Explorer · TSC",
+    request: "Find why the build fails, trace the affected files, and verify the fix.",
+    detail:
+      "Discovers explorer, git, and tsc tools on demand, checks compiler errors in the watched project, and confirms clean diffs before finishing.",
+    boundary: "Scoped to workspace paths and local stdio.",
+  },
+  {
+    title: "Database Engineering",
+    stack: "DB · Excel DB",
+    request: "Compare dev and staging schemas and export the differences to Excel.",
+    detail:
+      "Uses saved connection profiles via manage_context, runs read-only schema queries, and streams table outputs without blowing up prompt context.",
+    boundary: "Respects read_only / read_write mode and secret redaction.",
+  },
+  {
+    title: "Engineering Workspace",
+    stack: "Explorer · Git · RAG · Arch",
+    request: "Explore this repository, search its docs, and draft an architecture overview.",
+    detail:
+      "Indexes docs and source files incrementally, combines git history with semantic lookup, and outputs structured diagrams and paired reports.",
+    boundary: "Artifacts bound to creating session and principal.",
+  },
+  {
+    title: "Remote Infrastructure",
+    stack: "SSH · Tunnel",
+    request: "Check service health on a configured Linux host over an authenticated tunnel.",
+    detail:
+      "Routes through explicit SSH host profiles in ~/.mcp-win-stdio/ with OAuth 2.0 PKCE + TOTP MFA when remote access is enabled.",
+    boundary: "Tunnels default to read_only; unverified foreign MCPs fail closed.",
+  },
+];
+
+const HEALTH_LINKS = [
+  { label: `Release v${SITE_INFO.version}`, href: SITE_INFO.releasesUrl },
+  { label: "GitHub Actions CI", href: `${SITE_INFO.githubUrl}/actions` },
+  { label: "PyPI Package", href: SITE_INFO.pypiUrl },
+  { label: "Changelog", href: `${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md` },
+  { label: "GitHub Issues", href: `${SITE_INFO.githubUrl}/issues` },
+  { label: "MIT License", href: `${SITE_INFO.githubUrl}/blob/main/LICENSE` },
+];
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/",
+  },
+};
 
 const jsonLd = {
   "@context": "https://schema.org",
@@ -408,17 +459,18 @@ export default function HomePage() {
 
       <Separator />
 
-      {/* 04 · Live Demonstration */}
+      {/* 04 · Interactive MWS Walkthrough */}
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="mb-6 max-w-2xl">
           <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-            Live demonstration
+            Interactive MWS walkthrough
           </p>
           <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             How a request flows through MWS
           </h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Inspect the five-stage gateway lifecycle or preview the live CLI inventory output.
+            Explore how MWS discovers tools, applies authorization, executes requests, and returns
+            results.
           </p>
         </SectionReveal>
 
@@ -426,7 +478,7 @@ export default function HomePage() {
           <Tabs defaultValue="flow" className="w-full">
             <TabsList className="mb-4">
               <TabsTrigger value="flow">Request Lifecycle</TabsTrigger>
-              <TabsTrigger value="cli">mws CLI Output</TabsTrigger>
+              <TabsTrigger value="cli">Example mws Output</TabsTrigger>
             </TabsList>
             <TabsContent value="flow">
               <InteractiveRequestFlow />
@@ -436,6 +488,51 @@ export default function HomePage() {
             </TabsContent>
           </Tabs>
         </SectionReveal>
+      </section>
+
+      <Separator />
+
+      {/* 04b · Real-World Engineering Workflows */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="max-w-2xl">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            Workflow examples
+          </p>
+          <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            What agents actually run with MWS
+          </h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Combine multiple MCP servers in a single conversation with clear policy boundaries.
+          </p>
+        </SectionReveal>
+
+        <StaggerGrid className="mt-8 grid gap-4 md:grid-cols-2">
+          {WORKFLOW_EXAMPLES.map((wf) => (
+            <StaggerItem key={wf.title}>
+              <Card className="h-full border-border bg-card">
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="text-base font-semibold text-foreground">
+                      {wf.title}
+                    </CardTitle>
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      {wf.stack}
+                    </Badge>
+                  </div>
+                  <p className="pt-1 text-xs font-medium italic text-foreground">
+                    &ldquo;{wf.request}&rdquo;
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  <p className="text-xs leading-relaxed text-muted-foreground">{wf.detail}</p>
+                  <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
+                    <strong className="text-foreground">Boundary:</strong> {wf.boundary}
+                  </p>
+                </CardContent>
+              </Card>
+            </StaggerItem>
+          ))}
+        </StaggerGrid>
       </section>
 
       <Separator />
@@ -505,6 +602,26 @@ export default function HomePage() {
               Read architecture details →
             </Link>
           </p>
+        </SectionReveal>
+        <SectionReveal
+          delay={0.1}
+          className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-xs"
+        >
+          <span className="mr-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Project health
+          </span>
+          {HEALTH_LINKS.map((link) => (
+            <a
+              key={link.label}
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 font-medium text-foreground transition hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400"
+            >
+              {link.label}
+              <ExternalLink aria-hidden="true" className="h-3 w-3 opacity-60" />
+            </a>
+          ))}
         </SectionReveal>
       </section>
 

@@ -19,6 +19,9 @@ export const metadata: Metadata = {
   title: "Security & Remote Access",
   description:
     "Security model, permission ceilings, tool scope filters, session isolation, secret redaction, explicit limitations, and mws tunnel OAuth 2.0 PKCE + TOTP MFA.",
+  alternates: {
+    canonical: "/security",
+  },
 };
 
 export default function SecurityPage() {

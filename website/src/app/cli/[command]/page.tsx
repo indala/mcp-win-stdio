@@ -32,6 +32,9 @@ export async function generateMetadata({
   return {
     title: `mws ${cmd.name} — CLI Reference`,
     description: `${cmd.tagline} Usage: ${cmd.usage}`,
+    alternates: {
+      canonical: `/cli/${command}`,
+    },
   };
 }
 

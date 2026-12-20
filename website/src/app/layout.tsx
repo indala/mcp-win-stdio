@@ -40,9 +40,6 @@ export const metadata: Metadata = {
     template: `%s | ${SITE_INFO.name}`,
   },
   description: SITE_INFO.description,
-  alternates: {
-    canonical: "/",
-  },
   keywords: [
     "mcp",
     "mcp-win-stdio",

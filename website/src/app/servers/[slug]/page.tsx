@@ -35,6 +35,9 @@ export async function generateMetadata({
   return {
     title: `${data.meta.name} MCP Server`,
     description: `${data.meta.shortDesc} Package: ${data.generated.pkg}. Full capability & parameter reference.`,
+    alternates: {
+      canonical: `/servers/${slug}`,
+    },
   };
 }
 

@@ -9,6 +9,9 @@ export const metadata: Metadata = {
   title: "CLI Reference",
   description:
     "Reference for all 12 user-facing mws management commands (guide, doctor, status, list, config, install, update, uninstall, workflow, hub, tunnel, mcp) plus gateway runtime entrypoints.",
+  alternates: {
+    canonical: "/cli",
+  },
 };
 
 export default function CliIndexPage() {

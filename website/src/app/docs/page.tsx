@@ -3,83 +3,232 @@
 import Link from "next/link";
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, FolderTree } from "lucide-react";
+import { ArrowRight, CheckCircle2, FolderTree } from "lucide-react";
 import { CodeBlock } from "@/components/CodeBlock";
 import { InstallTabs } from "@/components/InstallTabs";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { SITE_INFO } from "@/data/mws";
+import { cn } from "@/lib/utils";
 
-const CLIENT_TABS = [
+type ClientConfig = {
+  id: string;
+  label: string;
+  format: "json" | "toml";
+  cmd: string;
+  paths: string[];
+  snippet: string;
+  instructions: string[];
+};
+
+const JSON_MCP_SERVERS_SNIPPET = `{
+  "mcpServers": {
+    "mws": {
+      "command": "mws",
+      "args": [
+        "server"
+      ]
+    }
+  }
+}`;
+
+const CLIENT_TABS: ClientConfig[] = [
   {
-    id: "copilot",
-    label: "VS Code / Copilot",
-    cmd: "mws guide copilot",
+    id: "vscode",
+    label: "VS Code",
+    format: "json",
+    cmd: "mws guide vscode",
     paths: [
-      "%APPDATA%\\Code\\User\\mcp.json (VS Code)",
-      "%USERPROFILE%\\.copilot\\mcp-config.json (GitHub Copilot CLI)",
-      "<workspace>\\.mcp.json",
+      "%APPDATA%\\Code\\User\\mcp.json (global)",
+      "<workspace>\\.vscode\\mcp.json (project)",
     ],
     snippet: `{
   "servers": {
     "mws": {
       "type": "stdio",
       "command": "mws",
-      "args": ["server"]
+      "args": [
+        "server"
+      ]
     }
   }
 }`,
+    instructions: [
+      "Open %APPDATA%\\Code\\User\\mcp.json (global) or <workspace>\\.vscode\\mcp.json.",
+      'Paste the snippet under the top-level "servers" object (note VS Code uses "servers" with "type": "stdio").',
+      "Reload the VS Code window or restart MCP servers from the Command Palette.",
+    ],
+  },
+  {
+    id: "copilot",
+    label: "GitHub Copilot CLI",
+    format: "json",
+    cmd: "mws guide copilot",
+    paths: [
+      "%USERPROFILE%\\.copilot\\mcp-config.json (global)",
+      "<workspace>\\.mcp.json (project)",
+    ],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Create or edit %USERPROFILE%\\.copilot\\mcp-config.json (or <workspace>\\.mcp.json).",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Start a new GitHub Copilot CLI session to load MWS.",
+    ],
   },
   {
     id: "claude",
-    label: "Claude Desktop & Code",
+    label: "Claude Desktop",
+    format: "json",
     cmd: "mws guide claude",
-    paths: [
-      "%APPDATA%\\Claude\\claude_desktop_config.json (Claude Desktop)",
-      "%USERPROFILE%\\.claude.json (Claude Code CLI)",
+    paths: ["%APPDATA%\\Claude\\claude_desktop_config.json"],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open Claude Desktop → Settings → Developer → Edit Config (or open %APPDATA%\\Claude\\claude_desktop_config.json).",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Fully quit and restart Claude Desktop.",
     ],
-    snippet: `{
-  "mcpServers": {
-    "mws": {
-      "command": "mws",
-      "args": ["server"]
-    }
-  }
-}`,
   },
   {
-    id: "cursor",
-    label: "Cursor / Windsurf",
-    cmd: "mws guide cursor",
-    paths: [
-      "%APPDATA%\\Cursor\\User\\mcp.json (Cursor)",
-      "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json (Windsurf)",
+    id: "claude-code",
+    label: "Claude Code",
+    format: "json",
+    cmd: "mws guide claude-code",
+    paths: ["%USERPROFILE%\\.claude.json"],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open %USERPROFILE%\\.claude.json in your editor.",
+      'Paste the snippet inside "mcpServers" (or run: claude mcp add mws mws server).',
+      "Restart your Claude Code CLI session.",
     ],
-    snippet: `{
-  "mcpServers": {
-    "mws": {
-      "command": "mws",
-      "args": ["server"]
-    }
-  }
-}`,
+  },
+  {
+    id: "codex",
+    label: "ChatGPT / Codex",
+    format: "toml",
+    cmd: "mws guide codex",
+    paths: [
+      "%USERPROFILE%\\.codex\\config.toml (global)",
+      "<workspace>\\.codex\\config.toml (trusted project)",
+    ],
+    snippet: `[mcp_servers.mws]
+command = "mws"
+args = ["server"]`,
+    instructions: [
+      "Open %USERPROFILE%\\.codex\\config.toml (or <workspace>\\.codex\\config.toml for a trusted project).",
+      "Add the TOML [mcp_servers.mws] table—Codex uses TOML, not JSON.",
+      "For ChatGPT Desktop: Settings → MCP servers → Add server → STDIO with command 'mws' and args ['server'], then restart ChatGPT.",
+      "Verify with: codex mcp list",
+    ],
   },
   {
     id: "gemini",
-    label: "Gemini / Kiro / CLI",
+    label: "Gemini / Antigravity",
+    format: "json",
     cmd: "mws guide gemini",
     paths: [
-      "%USERPROFILE%\\.gemini\\config\\mcp_config.json (Gemini / Antigravity)",
-      "%APPDATA%\\Kiro\\mcp.json (Kiro IDE)",
-      "%USERPROFILE%\\.opencode\\mcp.json (OpenCode)",
-      "%USERPROFILE%\\.codex\\config.toml (ChatGPT / Codex)",
+      "%USERPROFILE%\\.gemini\\config\\mcp_config.json (global)",
+      "<workspace>\\.agents\\mcp_config.json (project)",
+      "<workspace>\\.mcp.json (project)",
     ],
-    snippet: `{
-  "mcpServers": {
-    "mws": {
-      "command": "mws",
-      "args": ["server"]
-    }
-  }
-}`,
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open or create %USERPROFILE%\\.gemini\\config\\mcp_config.json (or .agents\\mcp_config.json in your workspace).",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Restart Gemini / Antigravity or reload MCP servers.",
+    ],
+  },
+  {
+    id: "cursor",
+    label: "Cursor",
+    format: "json",
+    cmd: "mws guide cursor",
+    paths: [
+      "%APPDATA%\\Cursor\\User\\mcp.json (global)",
+      "<workspace>\\.cursor\\mcp.json (project)",
+      "<workspace>\\.mcp.json (project)",
+    ],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open Cursor Settings → Features → MCP, or edit %APPDATA%\\Cursor\\User\\mcp.json.",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Reload Cursor or toggle the server on in MCP settings.",
+    ],
+  },
+  {
+    id: "windsurf",
+    label: "Windsurf",
+    format: "json",
+    cmd: "mws guide windsurf",
+    paths: [
+      "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json (global)",
+      "<workspace>\\.mcp.json (project)",
+    ],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json in your editor.",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Reload Windsurf to discover MWS.",
+    ],
+  },
+  {
+    id: "kiro",
+    label: "Kiro",
+    format: "json",
+    cmd: "mws guide kiro",
+    paths: [
+      "%APPDATA%\\Kiro\\mcp.json (global)",
+      "<workspace>\\.kiro\\mcp.json (project)",
+    ],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open %APPDATA%\\Kiro\\mcp.json or your project's .kiro\\mcp.json.",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Restart Kiro.",
+    ],
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    format: "json",
+    cmd: "mws guide opencode",
+    paths: [
+      "%USERPROFILE%\\.opencode\\mcp.json (global)",
+      "<workspace>\\.opencode\\mcp.json (project)",
+    ],
+    snippet: JSON_MCP_SERVERS_SNIPPET,
+    instructions: [
+      "Open %USERPROFILE%\\.opencode\\mcp.json or your project's .opencode\\mcp.json.",
+      'Paste the snippet inside the "mcpServers" object.',
+      "Restart your OpenCode session.",
+    ],
+  },
+];
+
+const FIRST_FIVE_MINUTES = [
+  {
+    step: "1",
+    title: "Install",
+    code: "pip install mcp-win-stdio",
+    note: "Adds the mws CLI and unified stdio gateway.",
+  },
+  {
+    step: "2",
+    title: "Check readiness",
+    code: "mws doctor",
+    note: "Confirms PATH, Python version, and installed components.",
+  },
+  {
+    step: "3",
+    title: "Inspect servers",
+    code: "mws list",
+    note: "Shows which of the 11 built-in servers are installed.",
+  },
+  {
+    step: "4",
+    title: "Connect your AI client",
+    code: "mws guide <client>",
+    note: "Prints the exact config file path and snippet for your client.",
   },
 ];
 
@@ -90,61 +239,77 @@ export default function DocsPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
       <div className="max-w-3xl">
-        <p className="font-mono text-xs uppercase tracking-wider text-sky-400">
+        <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
           Get Started
         </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+        <h1 className="mt-2 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
           Up and running in 3 simple steps
         </h1>
-        <p className="mt-4 text-base leading-relaxed text-slate-300">
-          <code className="text-sky-300">mws</code> never edits your AI app&apos;s config files
-          behind your back. Install once, check your environment, and paste one short snippet into
-          the assistant you already use.
+        <p className="mt-4 text-base leading-relaxed text-muted-foreground">
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-foreground">
+            mws
+          </code>{" "}
+          never edits your AI app&apos;s config files behind your back. Install once, check your
+          environment, and paste the verified snippet for the client you already use.
         </p>
       </div>
 
       {/* Step 1: Install */}
       <section className="mt-12 space-y-5">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
-          1. Install <code className="text-sky-300">mcp-win-stdio</code>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
+          1. Install{" "}
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xl text-sky-600 dark:text-sky-400">
+            mcp-win-stdio
+          </code>
         </h2>
-        <p className="text-sm text-slate-300">
-          You need <strong className="text-slate-100">Windows 10 or 11</strong> (some servers
-          like Terminal also work on macOS/Linux) and{" "}
-          <strong className="text-slate-100">Python 3.11+</strong>.
+        <p className="text-sm text-muted-foreground">
+          You need <strong className="text-foreground">Windows 10 or 11</strong> (some servers like
+          Terminal also work on macOS/Linux) and{" "}
+          <strong className="text-foreground">Python 3.11+</strong>.
         </p>
         <InstallTabs />
       </section>
 
       {/* Step 2: Check */}
       <section className="mt-14 space-y-4">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           2. Check your environment
         </h2>
-        <p className="text-sm text-slate-300">
-          Run a quick health check to make sure <code className="text-sky-300">mws</code> is on
-          your PATH and see which built-in servers are ready.
+        <p className="text-sm text-muted-foreground">
+          Run a quick health check to make sure{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+            mws
+          </code>{" "}
+          is on your PATH and see which built-in servers are ready.
         </p>
         <CodeBlock
           label="Run Diagnostics"
           language="powershell"
           code={`mws doctor
 mws doctor --fix-path
-mws status`}
+mws list`}
         />
       </section>
 
       {/* Step 3: Connect client */}
       <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           3. Connect your AI assistant
         </h2>
-        <p className="mt-2 text-sm text-slate-300">
-          Run <code className="text-sky-300">mws guide &lt;client&gt;</code> for exact config file
-          paths and tailored copy-paste instructions.
+        <p className="mt-2 text-sm text-muted-foreground">
+          Select your client below—each snippet matches{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+            mws guide &lt;client&gt;
+          </code>{" "}
+          with the exact file format (including TOML for ChatGPT / Codex and separate configs for VS
+          Code vs GitHub Copilot CLI).
         </p>
 
-        <div className="mt-6 flex flex-wrap gap-2" role="tablist" aria-label="AI client configuration">
+        <div
+          className="mt-6 flex flex-wrap gap-2"
+          role="tablist"
+          aria-label="AI client configuration"
+        >
           {CLIENT_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -154,20 +319,33 @@ mws status`}
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+                className={cn(
+                  "relative rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
                   isActive
                     ? "text-white"
-                    : "border border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                }`}
+                    : "border border-border bg-card text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
+                )}
               >
                 {isActive && (
                   <motion.span
                     layoutId="docs-client-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className="absolute inset-0 rounded-lg bg-sky-500 shadow-sm shadow-sky-500/25"
+                    className="absolute inset-0 rounded-lg bg-sky-600 shadow-sm"
                   />
                 )}
-                <span className="relative z-10">{tab.label}</span>
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  {tab.label}
+                  {tab.format === "toml" && (
+                    <span
+                      className={cn(
+                        "rounded px-1 font-mono text-[9px] uppercase",
+                        isActive ? "bg-white/20 text-white" : "bg-muted text-foreground"
+                      )}
+                    >
+                      toml
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -188,38 +366,108 @@ mws status`}
                 language="powershell"
                 code={current.cmd}
               />
-              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Config File Locations (Windows)
-                </p>
-                <ul className="mt-2 space-y-1.5 font-mono text-[11px] text-slate-300">
-                  {current.paths.map((p) => (
-                    <li key={p} className="break-all">
-                      • {p}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <Card className="border-border bg-card">
+                <CardHeader className="pb-2">
+                  <CardTitle className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Config File Locations (Windows)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <ul className="space-y-1.5 font-mono text-[11px] text-foreground">
+                    {current.paths.map((p) => (
+                      <li key={p} className="break-all">
+                        • {p}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="border-t border-border pt-3">
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Setup &amp; Restart
+                    </p>
+                    <ol className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
+                      {current.instructions.map((line, i) => (
+                        <li key={line}>
+                          {i + 1}. {line}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </CardContent>
+              </Card>
             </div>
             <CodeBlock
-              label={`Client Config Snippet (${current.label})`}
-              language="json"
+              label={`Client Config (${current.label} · ${current.format.toUpperCase()})`}
+              language={current.format}
               code={current.snippet}
             />
           </motion.div>
         </AnimatePresence>
-        <p className="mt-3 text-xs leading-relaxed text-slate-400">
-          If your desktop AI app can&apos;t find <code className="text-slate-200">mws</code> on PATH,
-          run <code className="text-sky-300">{current.cmd}</code> to print a copy-paste snippet with
-          your exact full <code className="text-slate-200">python.exe</code> path.
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+          If your desktop AI app can&apos;t find{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">mws</code> on
+          PATH, run{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-sky-600 dark:text-sky-400">
+            {current.cmd}
+          </code>{" "}
+          to print a copy-paste snippet with your exact full{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">python.exe</code>{" "}
+          path.
         </p>
+      </section>
+
+      {/* First 5 minutes milestone */}
+      <section className="mt-16">
+        <Badge
+          variant="outline"
+          className="mb-2 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+        >
+          First milestone
+        </Badge>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
+          Your first five minutes with MWS
+        </h2>
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {FIRST_FIVE_MINUTES.map((item) => (
+            <Card key={item.step} className="border-border bg-card">
+              <CardHeader className="pb-2">
+                <span className="font-mono text-[11px] font-semibold text-muted-foreground">
+                  {item.step}. {item.title}
+                </span>
+                <code className="mt-1.5 block rounded border border-border bg-muted px-2 py-1 font-mono text-xs text-foreground">
+                  {item.code}
+                </code>
+              </CardHeader>
+              <CardContent>
+                <p className="text-xs leading-relaxed text-muted-foreground">{item.note}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+        <Card className="mt-4 border-sky-500/30 bg-sky-500/5">
+          <CardContent className="flex items-start gap-3 pt-5 text-sm">
+            <CheckCircle2
+              aria-hidden="true"
+              className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
+            />
+            <div className="space-y-1">
+              <p className="font-semibold text-foreground">Try your first request</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Ask your connected AI assistant:{" "}
+                <em className="font-medium text-foreground">
+                  &ldquo;Use MWS to list the available MCP servers and explain what each one can
+                  do.&rdquo;
+                </em>
+              </p>
+            </div>
+          </CardContent>
+        </Card>
       </section>
 
       {/* Configuration Layout */}
       <section className="mt-14">
         <div className="flex items-center gap-2">
-          <FolderTree className="h-5 w-5 text-emerald-400" />
-          <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+          <FolderTree className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+          <h2 className="text-2xl font-bold tracking-tight text-foreground">
             Configuration &amp; State Layout
           </h2>
         </div>
@@ -244,57 +492,79 @@ mws status`}
 
       {/* Troubleshooting */}
       <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">Troubleshooting</h2>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">Troubleshooting</h2>
         <div className="mt-5 grid gap-4 md:grid-cols-3">
-          <div className="card p-5">
-            <h3 className="text-sm font-semibold text-slate-100">
-              &quot;mws&quot; is not recognized
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Run <code className="text-slate-200">python -m mcp_win_stdio doctor --fix-path</code>{" "}
-              and restart your terminal or IDE so Windows User PATH refreshes.
-            </p>
-          </div>
-          <div className="card p-5">
-            <h3 className="text-sm font-semibold text-slate-100">
-              Server shows [Not installed]
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Built-in servers are independently packaged. Install only what you need with{" "}
-              <code className="text-slate-200">mws install &lt;server&gt;</code>.
-            </p>
-          </div>
-          <div className="card p-5">
-            <h3 className="text-sm font-semibold text-slate-100">
-              Third-party server blocked remotely
-            </h3>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Remote tunnels default to safe <code className="text-slate-200">read_only</code> mode,
-              so unverified third-party capabilities stay blocked unless you explicitly opt in.
-            </p>
-          </div>
+          <Card className="border-border bg-card">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold text-foreground">
+                &quot;mws&quot; is not recognized
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Run{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+                  python -m mcp_win_stdio doctor --fix-path
+                </code>{" "}
+                and restart your terminal or IDE so Windows User PATH refreshes.
+              </p>
+            </CardContent>
+          </Card>
+          <Card className="border-border bg-card">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold text-foreground">
+                Server shows [Not installed]
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Built-in servers are independently packaged. Install only what you need with{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+                  mws install &lt;server&gt;
+                </code>
+                .
+              </p>
+            </CardContent>
+          </Card>
+          <Card className="border-border bg-card">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold text-foreground">
+                Third-party server blocked remotely
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Remote tunnels default to safe{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+                  read_only
+                </code>{" "}
+                mode, so unverified third-party capabilities stay blocked unless you explicitly opt
+                in.
+              </p>
+            </CardContent>
+          </Card>
         </div>
       </section>
 
-      <div className="mt-14 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-8">
+      <div className="mt-14 flex flex-wrap items-center gap-3 border-t border-border pt-8">
         <Link
           href="/cli"
-          className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+          className={cn(
+            buttonVariants({ size: "default" }),
+            "gap-2 bg-sky-600 text-white hover:bg-sky-500"
+          )}
         >
           Explore mws Commands
           <ArrowRight className="h-4 w-4" />
         </Link>
-        <Link
-          href="/servers"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-sky-400/60"
-        >
+        <Link href="/servers" className={buttonVariants({ variant: "outline" })}>
           Browse Built-in Servers
         </Link>
         <a
           href={`${SITE_INFO.githubUrl}/blob/main/docs/tunnel-and-remote-access.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-800 px-4 py-2.5 text-xs font-medium text-slate-400 transition hover:border-sky-400/50 hover:text-slate-200"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
         >
           Remote Tunnel Guide
         </a>
@@ -302,7 +572,7 @@ mws status`}
           href={`${SITE_INFO.githubUrl}/blob/main/docs/project_auto_config_guide.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-800 px-4 py-2.5 text-xs font-medium text-slate-400 transition hover:border-sky-400/50 hover:text-slate-200"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
         >
           Auto-Config Guide
         </a>
@@ -310,7 +580,7 @@ mws status`}
           href={`${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-800 px-4 py-2.5 text-xs font-medium text-slate-400 transition hover:border-sky-400/50 hover:text-slate-200"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
         >
           Changelog
         </a>
