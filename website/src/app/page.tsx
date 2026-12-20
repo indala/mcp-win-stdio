@@ -496,13 +496,14 @@ export default function HomePage() {
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="max-w-2xl">
           <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-            Workflow examples
+            Illustrative workflow patterns
           </p>
           <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
-            What agents actually run with MWS
+            What agents can run with MWS
           </h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Combine multiple MCP servers in a single conversation with clear policy boundaries.
+            Illustrative examples showing how agents combine multiple MCP servers in one
+            conversation under explicit policy boundaries (not live recorded runs).
           </p>
         </SectionReveal>
 

@@ -56,7 +56,7 @@ const CLIENT_TABS: ClientConfig[] = [
 }`,
     instructions: [
       "Open %APPDATA%\\Code\\User\\mcp.json (global) or <workspace>\\.vscode\\mcp.json.",
-      'Paste the snippet under the top-level "servers" object (note VS Code uses "servers" with "type": "stdio").',
+      'If creating a new file, use the full snippet above as the root object. If the file already exists, merge only the "mws" entry inside its existing "servers" object—never nest a second "servers" key.',
       "Reload the VS Code window or restart MCP servers from the Command Palette.",
     ],
   },
@@ -72,7 +72,7 @@ const CLIENT_TABS: ClientConfig[] = [
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Create or edit %USERPROFILE%\\.copilot\\mcp-config.json (or <workspace>\\.mcp.json).",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Start a new GitHub Copilot CLI session to load MWS.",
     ],
   },
@@ -85,7 +85,7 @@ const CLIENT_TABS: ClientConfig[] = [
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open Claude Desktop → Settings → Developer → Edit Config (or open %APPDATA%\\Claude\\claude_desktop_config.json).",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Fully quit and restart Claude Desktop.",
     ],
   },
@@ -98,13 +98,13 @@ const CLIENT_TABS: ClientConfig[] = [
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open %USERPROFILE%\\.claude.json in your editor.",
-      'Paste the snippet inside "mcpServers" (or run: claude mcp add mws mws server).',
+      'Merge only the "mws" entry into your existing "mcpServers" object (never nest a second "mcpServers" key), or run: claude mcp add mws mws server.',
       "Restart your Claude Code CLI session.",
     ],
   },
   {
     id: "codex",
-    label: "ChatGPT / Codex",
+    label: "Codex",
     format: "toml",
     cmd: "mws guide codex",
     paths: [
@@ -116,9 +116,26 @@ command = "mws"
 args = ["server"]`,
     instructions: [
       "Open %USERPROFILE%\\.codex\\config.toml (or <workspace>\\.codex\\config.toml for a trusted project).",
-      "Add the TOML [mcp_servers.mws] table—Codex uses TOML, not JSON.",
-      "For ChatGPT Desktop: Settings → MCP servers → Add server → STDIO with command 'mws' and args ['server'], then restart ChatGPT.",
+      "Append the TOML [mcp_servers.mws] table—Codex uses TOML, not JSON.",
       "Verify with: codex mcp list",
+    ],
+  },
+  {
+    id: "chatgpt-desktop",
+    label: "ChatGPT Desktop",
+    format: "toml",
+    cmd: "mws guide codex",
+    paths: [
+      "Settings → MCP servers → Add server (UI)",
+      "%USERPROFILE%\\.codex\\config.toml (shared Codex host config)",
+    ],
+    snippet: `[mcp_servers.mws]
+command = "mws"
+args = ["server"]`,
+    instructions: [
+      "Open ChatGPT Desktop → Settings → MCP servers → Add server and choose STDIO.",
+      "Enter command: mws and args: server, then save and restart ChatGPT.",
+      "ChatGPT Desktop shares %USERPROFILE%\\.codex\\config.toml on the same Codex host if you prefer editing TOML directly.",
     ],
   },
   {
@@ -134,7 +151,7 @@ args = ["server"]`,
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open or create %USERPROFILE%\\.gemini\\config\\mcp_config.json (or .agents\\mcp_config.json in your workspace).",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Restart Gemini / Antigravity or reload MCP servers.",
     ],
   },
@@ -151,7 +168,7 @@ args = ["server"]`,
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open Cursor Settings → Features → MCP, or edit %APPDATA%\\Cursor\\User\\mcp.json.",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Reload Cursor or toggle the server on in MCP settings.",
     ],
   },
@@ -167,7 +184,7 @@ args = ["server"]`,
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json in your editor.",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Reload Windsurf to discover MWS.",
     ],
   },
@@ -183,7 +200,7 @@ args = ["server"]`,
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open %APPDATA%\\Kiro\\mcp.json or your project's .kiro\\mcp.json.",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Restart Kiro.",
     ],
   },
@@ -199,7 +216,7 @@ args = ["server"]`,
     snippet: JSON_MCP_SERVERS_SNIPPET,
     instructions: [
       "Open %USERPROFILE%\\.opencode\\mcp.json or your project's .opencode\\mcp.json.",
-      'Paste the snippet inside the "mcpServers" object.',
+      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
       "Restart your OpenCode session.",
     ],
   },

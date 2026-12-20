@@ -64,7 +64,7 @@ export const metadata: Metadata = {
     siteName: SITE_INFO.name,
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
     title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
     description: SITE_INFO.description,
   },
