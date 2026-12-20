@@ -63,17 +63,17 @@ export function InteractiveRequestFlow() {
   const CurrentIcon = current.icon;
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-[#050811] p-5 sm:p-7">
+    <div className="rounded-2xl border border-border bg-card p-5 sm:p-7">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-wider text-sky-400">
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
             Interactive Walkthrough
           </p>
-          <h3 className="mt-1 text-lg font-semibold text-slate-100">
+          <h3 className="mt-1 text-lg font-semibold text-foreground">
             Follow a single request end to end
           </h3>
         </div>
-        <span className="text-xs text-slate-500">Click any step to compare views</span>
+        <span className="text-xs text-muted-foreground">Click any step to compare views</span>
       </div>
 
       {/* Step selector strip */}
@@ -90,8 +90,8 @@ export function InteractiveRequestFlow() {
                 onClick={() => setActiveId(step.id)}
                 className={`relative inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
                   active
-                    ? "border-sky-400/60 text-sky-300"
-                    : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                    ? "border-sky-500/60 text-sky-700 dark:text-sky-300"
+                    : "border-border bg-muted/50 text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
                 }`}
               >
                 {active && (
@@ -120,27 +120,27 @@ export function InteractiveRequestFlow() {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className="mt-6 rounded-xl border border-slate-800/90 bg-slate-900/40 p-5"
+          className="mt-6 rounded-xl border border-border bg-muted/35 p-5"
         >
-          <div className="flex items-center gap-2.5 text-slate-100">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400">
+          <div className="flex items-center gap-2.5 text-foreground">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400">
               <CurrentIcon aria-hidden="true" className="h-4 w-4" />
             </span>
             <h4 className="text-base font-semibold">{current.title}</h4>
           </div>
 
           <div className="mt-5 grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] p-4">
-              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                 Plain English
               </p>
-              <p className="mt-2 text-sm leading-relaxed text-slate-200">{current.functional}</p>
+              <p className="mt-2 text-sm leading-relaxed text-foreground">{current.functional}</p>
             </div>
-            <div className="rounded-xl border border-sky-500/20 bg-sky-500/[0.05] p-4">
-              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-sky-400">
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-4">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-400">
                 Under the Hood
               </p>
-              <p className="mt-2 text-sm leading-relaxed text-slate-300">{current.technical}</p>
+              <p className="mt-2 text-sm leading-relaxed text-foreground">{current.technical}</p>
             </div>
           </div>
         </motion.div>

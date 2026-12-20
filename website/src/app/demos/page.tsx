@@ -7,6 +7,7 @@ import {
   Database,
   Layers,
   ShieldCheck,
+  Workflow,
 } from "lucide-react";
 import { CodeBlock } from "@/components/CodeBlock";
 import { Badge } from "@/components/ui/badge";
@@ -178,24 +179,55 @@ const DB_GUARDRAIL_OUTPUT = `{
   "statement": "DELETE FROM locations"
 }`;
 
+const E2E_PLAN_OUTPUT = `// plan_engineering_task(task="Audit the repository structure, git status, and TypeScript watcher health")
+{
+  "status": "plan_ready",
+  "plan_id": "plan-a5e089d65106",
+  "intent": { "intent": "engineering_audit", "confidence": "medium" },
+  "execution_mode": "planning_only",
+  "execution_started": false,
+  "stages": [
+    { "step": 1, "id": "project_reconnaissance", "candidate_servers": ["explorer", "arch"], "execution_boundary": "read_only_discovery" },
+    { "step": 2, "id": "execution_trace",        "candidate_servers": ["explorer", "arch", "rag"], "depends_on": ["project_reconnaissance"] },
+    { "step": 3, "id": "data_model",             "candidate_servers": ["db", "arch", "explorer"], "depends_on": ["execution_trace"] },
+    { "step": 4, "id": "security_boundaries",    "candidate_servers": ["explorer", "arch", "db"], "depends_on": ["data_model"] },
+    { "step": 5, "id": "test_coverage",          "candidate_servers": ["tsc", "explorer", "terminal"], "depends_on": ["security_boundaries"] },
+    { "step": 6, "id": "repository_context",     "candidate_servers": ["git"], "depends_on": ["test_coverage"] }
+  ],
+  "safety": { "child_tools_executed": false, "project_files_modified": false, "approval_required_before_execution": true }
+}`;
+
+const E2E_PARALLEL_OUTPUT = `// parallel_execute(calls=[
+//   { id: "git_check",  server: "git",      tool: "git_status",         arguments: { repo_path: "Z:/projects/mcp-win-stdio" } },
+//   { id: "tree_check", server: "explorer", tool: "get_directory_tree", arguments: { path: "Z:/projects/mcp-win-stdio/website/src", max_depth: 1 } }
+// ])
+{
+  "execution_id": "parallel_batch_914003507d07",
+  "execution_mode": "dag",
+  "status": "success",
+  "summary": { "total": 2, "succeeded": 2, "failed": 0, "skipped": 0 },
+  "duration_ms": 258.15,
+  "results": [
+    {
+      "id": "git_check", "server": "git", "tool": "git_status", "status": "success", "duration_ms": 192.17,
+      "output": { "branch": "main...origin/main", "clean": true, "staged": 0, "unstaged": 0, "untracked": 0 }
+    },
+    {
+      "id": "tree_check", "server": "explorer", "tool": "get_directory_tree", "status": "success", "duration_ms": 81.24,
+      "output": "src/\\n|-- app/\\n|-- components/\\n|-- data/\\n\\\\-- lib/"
+    }
+  ]
+}`;
+
 const ARCH_LIST_SERVERS_OUTPUT = `{
   "total_servers": 14,
-  "servers": {
-    "arch":            { "installed": true, "tool_count": 5  },
-    "db":              { "installed": true, "tool_count": 37 },
-    "excel":           { "installed": true, "tool_count": 45 },
-    "excel-db":        { "installed": true, "tool_count": 11 },
-    "explorer":        { "installed": true, "tool_count": 16 },
-    "git":             { "installed": true, "tool_count": 46 },
-    "rag":             { "installed": true, "tool_count": 11 },
-    "ssh":             { "installed": true, "tool_count": 34 },
-    "terminal":        { "installed": true, "tool_count": 6  },
-    "tsc":             { "installed": true, "tool_count": 12 },
-    "word":            { "installed": true, "tool_count": 20 },
-    "chrome-devtools": { "installed": true, "tool_count": 38 },
-    "playwright":      { "installed": true, "tool_count": 25 },
-    "hostinger":       { "installed": true, "tool_count": 3  }
-  }
+  "built_in_servers": [
+    "arch", "db", "excel", "excel-db", "explorer",
+    "git", "rag", "ssh", "terminal", "tsc", "word"
+  ],
+  "foreign_mcp_servers": [
+    "chrome-devtools", "playwright", "hostinger"
+  ]
 }`;
 
 const ARCH_SESSION_OUTPUT = `// manage_context(action="session_info")
@@ -268,22 +300,81 @@ export default function DemosPage() {
 
       <Separator className="my-10" />
 
-      {/* Three evidence tabs */}
-      <Tabs defaultValue="developer" className="w-full">
+      {/* Four evidence tabs */}
+      <Tabs defaultValue="workflow" className="w-full">
         <TabsList className="mb-6 flex h-auto flex-wrap justify-start gap-1">
+          <TabsTrigger value="workflow" className="gap-2">
+            <Workflow className="h-3.5 w-3.5" />
+            End-to-End Workflow
+          </TabsTrigger>
           <TabsTrigger value="developer" className="gap-2">
             <Code2 className="h-3.5 w-3.5" />
-            1. Git, Explorer &amp; TSC
+            Git, Explorer &amp; TSC
           </TabsTrigger>
           <TabsTrigger value="database" className="gap-2">
             <Database className="h-3.5 w-3.5" />
-            2. Database &amp; Guardrails
+            Database &amp; Guardrails
           </TabsTrigger>
           <TabsTrigger value="architecture" className="gap-2">
             <Layers className="h-3.5 w-3.5" />
-            3. Gateway &amp; Context
+            Gateway &amp; Context
           </TabsTrigger>
         </TabsList>
+
+        {/* Asset 0: Complete End-to-End Workflow */}
+        <TabsContent value="workflow" className="space-y-6">
+          <Card className="border-border bg-card">
+            <CardHeader>
+              <CardTitle className="text-lg">
+                From natural-language task to verified multi-server result
+              </CardTitle>
+              <CardDescription>
+                One gateway session plans an engineering audit without modifying files, runs
+                independent read-only calls concurrently through{" "}
+                <code className="font-mono text-xs">parallel_execute</code>, and produces a
+                grounded final answer.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+
+          <CodeBlock
+            label="1 · Plan task (plan_engineering_task — read-only planning, zero child executions)"
+            language="json"
+            code={E2E_PLAN_OUTPUT}
+          />
+          <CodeBlock
+            label="2 · Execute independent calls concurrently (parallel_execute DAG scheduler)"
+            language="json"
+            code={E2E_PARALLEL_OUTPUT}
+          />
+          <Card className="border-emerald-500/30 bg-emerald-500/5">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold text-foreground">
+                3 · Useful final result delivered to the developer
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-1.5 text-xs leading-relaxed text-foreground">
+              <p>
+                • <strong>Repository state:</strong> Branch{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">main...origin/main</code>{" "}
+                is clean (0 staged, 0 unstaged, 0 untracked).
+              </p>
+              <p>
+                • <strong>Website layout:</strong>{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">website/src/</code>{" "}
+                contains <code className="rounded bg-muted px-1 py-0.5 font-mono">app/</code>,{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">components/</code>,{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">data/</code>, and{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">lib/</code>.
+              </p>
+              <p>
+                • <strong>Total batch duration:</strong> Both cross-server calls finished in{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">258.15 ms</code> under one
+                gateway connection with zero manual server switching.
+              </p>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
         {/* Asset 1: Real Developer Demonstration */}
         <TabsContent value="developer" className="space-y-6">

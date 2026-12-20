@@ -167,7 +167,7 @@ function SidebarContent({
   const serverItems: NavItem[] = ALL_SERVERS.map((srv) => ({
     href: `/servers/${srv.slug}`,
     label: SERVER_META[srv.slug]?.name ?? srv.title,
-    badge: srv.declaredTools,
+    badge: undefined,
   }));
 
   const cliItems: NavItem[] = CLI_COMMANDS.map((cmd) => ({
@@ -436,7 +436,7 @@ function SidebarContent({
           <span style={{ color: "var(--text-muted)" }}>Python {SITE_INFO.pythonVersion}</span>
         </div>
         <p className="mt-1 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-          11 servers · 243 tools · 18 meta
+          11 modular servers · Windows 10/11
         </p>
       </div>
     </nav>

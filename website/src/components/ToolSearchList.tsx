@@ -167,7 +167,7 @@ export function ToolSearchList({
           <h2 className="text-xl font-bold text-slate-100">
             What This Server Can Do{" "}
             <span className="font-mono text-sm font-normal text-slate-500">
-              ({totalTools} capabilities)
+              (filtered)
             </span>
           </h2>
           <p className="text-xs text-slate-400">

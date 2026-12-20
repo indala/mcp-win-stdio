@@ -131,8 +131,8 @@ export function InteractiveCliPreview() {
               onClick={() => setActive(t.id)}
               className={`relative inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-xs font-medium transition-colors ${
                 isActive
-                  ? "border-sky-400/60 text-sky-300"
-                  : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  ? "border-sky-500/60 text-sky-700 dark:text-sky-300"
+                  : "border-border bg-muted/50 text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
               }`}
             >
               {isActive && (
@@ -149,7 +149,7 @@ export function InteractiveCliPreview() {
         })}
       </div>
 
-      <p className="text-xs text-slate-400">{current.caption}</p>
+      <p className="text-xs text-muted-foreground">{current.caption}</p>
 
       <div className="terminal-dark overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b1120]">
         <div className="terminal-bar flex items-center gap-2 border-b border-slate-800 bg-[#0c1220] px-4 py-2 font-mono text-[11px] text-slate-300">

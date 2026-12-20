@@ -14,46 +14,46 @@ import {
 
 export function SystemArchitectureDiagram() {
   return (
-    <div className="rounded-2xl border border-slate-800/90 bg-[#050811] p-5 sm:p-8">
+    <div className="rounded-2xl border border-border bg-card p-5 sm:p-8">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="font-mono text-xs uppercase tracking-wider text-sky-400">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
             System at a Glance
           </p>
-          <h3 className="mt-1 text-lg font-semibold text-slate-100">
+          <h3 className="mt-1 text-lg font-semibold text-foreground">
             Client-facing gateway orchestration vs. child-server execution
           </h3>
         </div>
-        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] text-emerald-300">
+        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
           local-first stdio
         </span>
       </div>
 
       {/* Layer 1: Clients */}
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-700/80 bg-slate-900/60 p-4">
-          <div className="flex items-center gap-2 text-slate-200">
-            <Laptop className="h-4 w-4 text-sky-400" />
+        <div className="rounded-xl border border-border bg-muted/40 p-4">
+          <div className="flex items-center gap-2 text-foreground">
+            <Laptop className="h-4 w-4 text-sky-600 dark:text-sky-400" />
             <span className="text-sm font-semibold">Local AI Clients / IDEs / Agents</span>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-muted-foreground">
             Claude, ChatGPT, Gemini, Cursor, Windsurf, Kiro, OpenCode, GitHub Copilot
           </p>
-          <div className="mt-3 flex items-center gap-2 font-mono text-[11px] text-sky-300">
+          <div className="mt-3 flex items-center gap-2 font-mono text-[11px] font-medium text-sky-700 dark:text-sky-300">
             <span>local stdio</span>
             <ArrowDown className="h-3.5 w-3.5" />
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-700/80 bg-slate-900/60 p-4">
-          <div className="flex items-center gap-2 text-slate-200">
-            <Globe className="h-4 w-4 text-emerald-400" />
+        <div className="rounded-xl border border-border bg-muted/40 p-4">
+          <div className="flex items-center gap-2 text-foreground">
+            <Globe className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <span className="text-sm font-semibold">Remote Web MCP Clients</span>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Explicit <code className="text-slate-200">mws tunnel</code> mode with Bearer or OAuth 2.0 PKCE + TOTP MFA
+          <p className="mt-1 text-xs text-muted-foreground">
+            Explicit <code className="font-mono text-foreground">mws tunnel</code> mode with Bearer or OAuth 2.0 PKCE + TOTP MFA
           </p>
-          <div className="mt-3 flex items-center gap-2 font-mono text-[11px] text-emerald-300">
+          <div className="mt-3 flex items-center gap-2 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
             <span>Streamable HTTP bridge</span>
             <ArrowDown className="h-3.5 w-3.5" />
           </div>

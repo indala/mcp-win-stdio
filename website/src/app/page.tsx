@@ -51,7 +51,7 @@ const PROBLEM_SOLUTION = [
     icon: Zap,
     problem: "Schema bloat",
     solution: "On-demand discovery",
-    desc: "Instead of loading 243+ tool schemas into every prompt, search_tools and describe_tool pull only what the current task needs.",
+    desc: "Instead of loading hundreds of tool schemas into every prompt, search_tools and describe_tool pull only what the current task needs.",
     accent: "text-sky-600 dark:text-sky-400",
   },
   {
@@ -92,7 +92,7 @@ const CAPABILITY_GROUPS = [
   {
     icon: Workflow,
     title: "Gateway Infrastructure",
-    desc: "18 meta-tools for discovery, parallel execution (up to 32 calls), session context, planning, reports, and reusable workflows.",
+    desc: "Meta-tools for discovery, parallel execution (up to 32 calls), session context, planning, reports, and reusable workflows.",
     servers: [],
     metaTools: [
       "search_tools",
@@ -124,7 +124,7 @@ const TRUST_ITEMS = [
   {
     icon: Blocks,
     title: "Verifiable release surface",
-    desc: `v${SITE_INFO.version} (MIT), Python ${SITE_INFO.pythonVersion}, 11 built-in servers, ${GATEWAY_META_TOOLS.length} gateway meta-tools, and up to ${SITE_INFO.maxParallelCalls} parallel calls.`,
+    desc: `v${SITE_INFO.version} (MIT), Python ${SITE_INFO.pythonVersion}, 11 modular servers, and up to ${SITE_INFO.maxParallelCalls} parallel calls per batch.`,
   },
 ];
 
@@ -367,8 +367,7 @@ export default function HomePage() {
               Built for real engineering workflows
             </h2>
             <p className="mt-1.5 text-sm text-muted-foreground">
-              11 modular built-in servers, 243 documented capabilities, and{" "}
-              {GATEWAY_META_TOOLS.length} gateway meta-tools—all discoverable on demand.
+              11 modular built-in servers plus gateway orchestration—all discoverable on demand.
             </p>
           </div>
           <Link

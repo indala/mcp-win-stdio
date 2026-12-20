@@ -69,8 +69,7 @@ export default function OpenGraphImage() {
             <span style={{ color: "#38bdf8" }}>developer workspace</span>
           </div>
           <div style={{ fontSize: "26px", color: "#cbd5e1", lineHeight: 1.4 }}>
-            11 modular MCP servers · 243 capabilities · 18 gateway meta-tools · On-demand discovery
-            &amp; local-first stdio security.
+            11 modular MCP servers · On-demand discovery · Local-first stdio security.
           </div>
         </div>
 
