@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import {
   AlertTriangle,
+  CheckCircle2,
   EyeOff,
   Filter,
   Globe,
@@ -8,8 +9,10 @@ import {
   Lock,
   ShieldAlert,
   ShieldCheck,
+  XCircle,
 } from "lucide-react";
 import { CodeBlock } from "@/components/CodeBlock";
+import { SectionReveal } from "@/components/MotionPrimitives";
 import { SITE_INFO } from "@/data/mws";
 
 export const metadata: Metadata = {
@@ -37,7 +40,7 @@ export default function SecurityPage() {
       </div>
 
       {/* Permission Modes */}
-      <section className="mt-12 grid gap-5 md:grid-cols-2">
+      <SectionReveal className="mt-12 grid gap-5 md:grid-cols-2">
         <div className="card border-emerald-500/30 p-6">
           <div className="flex items-center gap-2 text-emerald-400">
             <ShieldCheck className="h-5 w-5" />
@@ -71,7 +74,7 @@ export default function SecurityPage() {
             <li>• Still constrained by tool scope filters and invocation-time gateway policies.</li>
           </ul>
         </div>
-      </section>
+      </SectionReveal>
 
       {/* Layered Controls */}
       <section className="mt-14">
@@ -114,7 +117,7 @@ export default function SecurityPage() {
       </section>
 
       {/* Remote Access & Tunnel */}
-      <section className="mt-16 rounded-2xl border border-slate-800 bg-[#050811] p-6 sm:p-8">
+      <SectionReveal className="mt-16 rounded-2xl border border-slate-800 bg-[#050811] p-6 sm:p-8">
         <div className="flex items-center gap-2 text-sky-400">
           <Globe className="h-5 w-5" />
           <span className="font-mono text-xs uppercase tracking-wider">Remote Access</span>
@@ -144,49 +147,98 @@ export default function SecurityPage() {
             </ul>
           </div>
         </div>
-      </section>
+      </SectionReveal>
 
-      {/* Honest Limitations */}
-      <section className="mt-16 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6 sm:p-8">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-          <div>
-            <h2 className="text-lg font-bold text-amber-200">
-              Explicit Operational Limitations
-            </h2>
-            <p className="mt-1 text-sm text-slate-300">
-              MWS documents its boundaries honestly rather than claiming guarantees it cannot enforce:
-            </p>
-            <ul className="mt-4 space-y-2 text-xs leading-relaxed text-slate-300">
-              <li>• A <code className="text-slate-200">read_write</code> terminal, file, Git, SSH, or DB tool operates with the host user&apos;s OS privileges.</li>
-              <li>• <code className="text-slate-200">MWS_TERMINAL_ALLOWED_ROOTS</code> must be configured explicitly when a terminal path allowlist is needed; it is not an OS sandbox.</li>
-              <li>• Secret redaction masks configured env values and known token patterns—arbitrary unprefixed secrets in free-form output are not guaranteed to be caught.</li>
-              <li>• Office COM automation requires locally installed Microsoft Excel / Word applications.</li>
-              <li>• Tunnel providers require their corresponding executable (e.g., <code className="text-slate-200">cloudflared</code> or <code className="text-slate-200">ngrok</code>).</li>
+      {/* Clear Trust Matrix: What MWS Protects vs. What It Doesn't */}
+      <section className="mt-16">
+        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+          What MWS Protects vs. What It Doesn&apos;t
+        </h2>
+        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
+          We prefer being clear about exact boundaries instead of overclaiming security guarantees.
+        </p>
+
+        <div className="mt-6 grid gap-5 md:grid-cols-2">
+          <div className="card border-emerald-500/25 bg-emerald-500/[0.03] p-6">
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+              What MWS actively enforces
+            </h3>
+            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-200">
+              <li className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Local-first stdio transport with zero open network ports by default.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Invocation-time <code className="text-emerald-300">read_only</code> / <code className="text-emerald-300">read_write</code> ceilings and scope filters.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Separate child-server processes with clean shutdown and session-scoped context.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Authenticated remote tunnels (Bearer, OAuth 2.0 PKCE, optional DPAPI-protected TOTP MFA).</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Secret masking for configured env values and known token formats in responses.</span>
+              </li>
             </ul>
-            <p className="mt-4 text-xs text-slate-400">
-              For the complete threat model, see{" "}
-              <a
-                href={`${SITE_INFO.githubUrl}/blob/main/docs/security-architecture.md`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-300 underline hover:text-sky-200"
-              >
-                docs/security-architecture.md
-              </a>{" "}
-              and{" "}
-              <a
-                href={`${SITE_INFO.githubUrl}/blob/main/SECURITY.md`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-300 underline hover:text-sky-200"
-              >
-                SECURITY.md
-              </a>
-              .
-            </p>
+          </div>
+
+          <div className="card border-amber-500/25 bg-amber-500/[0.03] p-6">
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-amber-300">
+              <XCircle className="h-4 w-4" />
+              What MWS does not claim to do
+            </h3>
+            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-300">
+              <li className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>Not an OS-level kernel sandbox, VM, or container boundary.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>Not multi-tenant isolation between untrusted OS users—child processes run as your host user.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>Cannot guarantee catching arbitrary unprefixed secrets inside free-form command output.</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>Cannot statically prove third-party MCP servers are read-only (so they fail closed in remote <code className="text-amber-200">read_only</code> mode).</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span><code className="text-slate-200">MWS_TERMINAL_ALLOWED_ROOTS</code> must be set explicitly when a terminal path allowlist is desired.</span>
+              </li>
+            </ul>
           </div>
         </div>
+
+        <p className="mt-5 text-xs text-slate-400">
+          For the complete threat model and reporting instructions, see{" "}
+          <a
+            href={`${SITE_INFO.githubUrl}/blob/main/docs/security-architecture.md`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sky-300 underline hover:text-sky-200"
+          >
+            docs/security-architecture.md
+          </a>{" "}
+          and{" "}
+          <a
+            href={`${SITE_INFO.githubUrl}/blob/main/SECURITY.md`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sky-300 underline hover:text-sky-200"
+          >
+            SECURITY.md
+          </a>
+          .
+        </p>
       </section>
     </div>
   );

@@ -14,6 +14,8 @@ import {
   CallLifecycleStrip,
   SystemArchitectureDiagram,
 } from "@/components/ArchitectureDiagram";
+import { InteractiveRequestFlow } from "@/components/InteractiveRequestFlow";
+import { SectionReveal } from "@/components/MotionPrimitives";
 import {
   ARCHITECTURAL_INVARIANTS,
   GATEWAY_META_TOOLS,
@@ -23,7 +25,7 @@ import {
 export const metadata: Metadata = {
   title: "Architecture",
   description:
-    "Current-state architecture guide for mcp-win-stdio (MWS): gateway orchestration, lazy child-process pooling, 18 meta-tools, session isolation, workflows, and engineering reports.",
+    "How mcp-win-stdio (MWS) works: single-gateway orchestration, on-demand discovery, separate child processes, session-scoped context, workflows, and engineering reports.",
 };
 
 export default function ArchitecturePage() {
@@ -32,7 +34,7 @@ export default function ArchitecturePage() {
       {/* Header */}
       <div className="max-w-3xl">
         <p className="font-mono text-xs uppercase tracking-wider text-sky-400">
-          docs/architecture.md
+          Architecture
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
           MWS Architecture Guide
@@ -41,7 +43,7 @@ export default function ArchitecturePage() {
           MWS separates <strong className="text-slate-200">client-facing gateway orchestration</strong>{" "}
           from <strong className="text-slate-200">child-server capability execution</strong>. An MCP
           client connects to one gateway (<code className="text-sky-300">mws server</code>), which
-          discovers capabilities, exposes 18 compact meta-tools, and starts the selected built-in or
+          discovers capabilities, exposes a compact set of meta-tools, and starts the selected built-in or
           foreign MCP server only when needed.
         </p>
       </div>
@@ -60,9 +62,9 @@ export default function ArchitecturePage() {
       </div>
 
       {/* System Diagram */}
-      <section className="mt-12">
+      <SectionReveal className="mt-12">
         <SystemArchitectureDiagram />
-      </section>
+      </SectionReveal>
 
       {/* Main Architectural Properties */}
       <section className="mt-16">
@@ -115,20 +117,19 @@ export default function ArchitecturePage() {
       </section>
 
       {/* Call Lifecycle */}
-      <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
-          End-to-End Tool-Call Lifecycle
-        </h2>
-        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-400">
-          Every registered gateway operation has an invocation-time policy in{" "}
-          <code className="text-slate-300">core/gateway_authorization.py</code>. Missing policies,
-          permission modes, trusted session identity, or principal context fail closed.
-          Non-standard internal JSON blocks are normalized to standard MCP text content before
-          returning results to clients.
-        </p>
-        <div className="mt-6">
-          <CallLifecycleStrip />
+      <section className="mt-16 space-y-6">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+            How a Request Flows Through MWS
+          </h2>
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
+            Every registered gateway operation checks invocation-time policy in{" "}
+            <code className="text-slate-200">core/gateway_authorization.py</code> before running.
+            Missing policies, permission modes, or trusted session identity fail closed.
+          </p>
         </div>
+        <InteractiveRequestFlow />
+        <CallLifecycleStrip />
       </section>
 
       {/* Runtime Subsystems */}
@@ -195,12 +196,13 @@ export default function ArchitecturePage() {
         </div>
       </section>
 
-      {/* 18 Meta-tools Table */}
-      <section className="mt-16">
+      {/* Gateway Meta-tools Table */}
+      <SectionReveal className="mt-16">
+        <section id="meta-tools" className="scroll-mt-24">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h2 className="text-2xl font-bold tracking-tight text-slate-100">
-              Gateway API: The {SITE_INFO.totalMetaTools} Meta-Tools
+              Gateway API: Meta-Tools
             </h2>
             <p className="mt-1.5 text-sm text-slate-400">
               A small, stable surface exposed at startup. Child-server tools are invoked through{" "}
@@ -209,10 +211,10 @@ export default function ArchitecturePage() {
             </p>
           </div>
           <Link
-            href="/servers#meta-tools"
+            href="/cli#runtime-entrypoints"
             className="inline-flex items-center gap-1 text-sm font-medium text-sky-400 hover:text-sky-300"
           >
-            Interactive explorer
+            Gateway entrypoints
             <ArrowRight className="h-4 w-4" />
           </Link>
         </div>
@@ -244,6 +246,7 @@ export default function ArchitecturePage() {
           </table>
         </div>
       </section>
+      </SectionReveal>
 
       {/* Architectural Invariants */}
       <section className="mt-16">
@@ -272,7 +275,7 @@ export default function ArchitecturePage() {
           href="/servers"
           className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
         >
-          Browse 11 Built-in Servers
+          Browse Built-in Servers
           <ArrowRight className="h-4 w-4" />
         </Link>
         <Link

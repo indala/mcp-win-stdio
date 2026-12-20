@@ -1,0 +1,1333 @@
+{
+  "generatedFrom": "docs/tools-reference.md",
+  "version": "0.6.0",
+  "totalServers": 11,
+  "totalDeclaredTools": 243,
+  "totalParsedTools": 243,
+  "servers": [
+    {
+      "slug": "git",
+      "pkg": "mcp-win-stdio-git",
+      "title": "Git & GitHub MCP",
+      "declaredTools": 46,
+      "categories": [
+        {
+          "name": "Local Git Management",
+          "summary": "`git_init`, `git_remote`, `git_restore`, `use_repo`, `list_repos`, `add_repo`, `remove_repo`, `rename_alias`, `git_status`, `git_diff`, `git_log`, `git_commit`, `git_branch`, `git_stash`, `git_sync`, `git_blame`, `git_reset`, `git_tag`, `git_grep`, `git_worktree`, `git_config`, `git_conflict_resolve`, `git_cherry_pick`, `git_clean_untracked`.",
+          "tools": [
+            {
+              "name": "git_init",
+              "note": ""
+            },
+            {
+              "name": "git_remote",
+              "note": ""
+            },
+            {
+              "name": "git_restore",
+              "note": ""
+            },
+            {
+              "name": "use_repo",
+              "note": ""
+            },
+            {
+              "name": "list_repos",
+              "note": ""
+            },
+            {
+              "name": "add_repo",
+              "note": ""
+            },
+            {
+              "name": "remove_repo",
+              "note": ""
+            },
+            {
+              "name": "rename_alias",
+              "note": ""
+            },
+            {
+              "name": "git_status",
+              "note": ""
+            },
+            {
+              "name": "git_diff",
+              "note": ""
+            },
+            {
+              "name": "git_log",
+              "note": ""
+            },
+            {
+              "name": "git_commit",
+              "note": ""
+            },
+            {
+              "name": "git_branch",
+              "note": ""
+            },
+            {
+              "name": "git_stash",
+              "note": ""
+            },
+            {
+              "name": "git_sync",
+              "note": ""
+            },
+            {
+              "name": "git_blame",
+              "note": ""
+            },
+            {
+              "name": "git_reset",
+              "note": ""
+            },
+            {
+              "name": "git_tag",
+              "note": ""
+            },
+            {
+              "name": "git_grep",
+              "note": ""
+            },
+            {
+              "name": "git_worktree",
+              "note": ""
+            },
+            {
+              "name": "git_config",
+              "note": ""
+            },
+            {
+              "name": "git_conflict_resolve",
+              "note": ""
+            },
+            {
+              "name": "git_cherry_pick",
+              "note": ""
+            },
+            {
+              "name": "git_clean_untracked",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "GitHub CLI Integration (`gh`)",
+          "summary": "`gh_auth_status`, `gh_switch_account`, `gh_pr_list`, `gh_pr_view`, `gh_pr_diff`, `gh_pr_checkout`, `gh_pr_action`, `gh_pr_checks`, `gh_pr_review_comments`, `gh_release_list`, `gh_release_create`, `gh_issue_list`, `gh_issue_view`, `gh_issue_create`, `gh_issue_comment`, `gh_run_status`, `gh_gist_create`, `gh_search`, `gh_api`.",
+          "tools": [
+            {
+              "name": "gh_auth_status",
+              "note": ""
+            },
+            {
+              "name": "gh_switch_account",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_list",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_view",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_diff",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_checkout",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_action",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_checks",
+              "note": ""
+            },
+            {
+              "name": "gh_pr_review_comments",
+              "note": ""
+            },
+            {
+              "name": "gh_release_list",
+              "note": ""
+            },
+            {
+              "name": "gh_release_create",
+              "note": ""
+            },
+            {
+              "name": "gh_issue_list",
+              "note": ""
+            },
+            {
+              "name": "gh_issue_view",
+              "note": ""
+            },
+            {
+              "name": "gh_issue_create",
+              "note": ""
+            },
+            {
+              "name": "gh_issue_comment",
+              "note": ""
+            },
+            {
+              "name": "gh_run_status",
+              "note": ""
+            },
+            {
+              "name": "gh_gist_create",
+              "note": ""
+            },
+            {
+              "name": "gh_search",
+              "note": ""
+            },
+            {
+              "name": "gh_api",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Synergy Workflows",
+          "summary": "",
+          "tools": [
+            {
+              "name": "repo_overview",
+              "note": "Consolidated 360° health combining branch state, commit ahead/behind, open pull request, and active GitHub Actions runs"
+            },
+            {
+              "name": "pr_quickstart",
+              "note": "Stage, commit, push, and open PR in one turn"
+            },
+            {
+              "name": "issue_start_work",
+              "note": "Fetches issue metadata and branches cleanly to `feature/<id>-<slug>`"
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 46
+    },
+    {
+      "slug": "db",
+      "pkg": "mcp-win-stdio-db",
+      "title": "Polyglot Database MCP",
+      "declaredTools": 37,
+      "categories": [
+        {
+          "name": "Schema & Inspection",
+          "summary": "`list_connections`, `use_database`, `list_databases`, `list_schemas`, `describe_table` (automatic cross-schema resolution), `get_table_ddl`, `schema_overview`, `compact_schema_overview`, `get_table_sample`, `search_schema`, `generate_erd`.",
+          "tools": [
+            {
+              "name": "list_connections",
+              "note": ""
+            },
+            {
+              "name": "use_database",
+              "note": ""
+            },
+            {
+              "name": "list_databases",
+              "note": ""
+            },
+            {
+              "name": "list_schemas",
+              "note": ""
+            },
+            {
+              "name": "describe_table",
+              "note": "automatic cross-schema resolution"
+            },
+            {
+              "name": "get_table_ddl",
+              "note": ""
+            },
+            {
+              "name": "schema_overview",
+              "note": ""
+            },
+            {
+              "name": "compact_schema_overview",
+              "note": ""
+            },
+            {
+              "name": "get_table_sample",
+              "note": ""
+            },
+            {
+              "name": "search_schema",
+              "note": ""
+            },
+            {
+              "name": "generate_erd",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Execution & Diagnostics",
+          "summary": "`read_query` (hardened read-only execution with lexical/token SQL validation and database-level transaction limits), `execute_query` (transactional DDL/DML with destructive-DDL confirmation and before-image DML undo), `execute_sql_file` (bounded `.sql` migration/script execution directly from disk via `execute_query` safety guardrails), `explain_query`, `undo_query`, `get_database_stats`, `analyze_table_indexes`, `compare_schemas` (structural diff with migration SQL), `audit_database_health` (unindexed foreign keys, dead tuples, table bloat), `list_slow_queries`, `get_locks`, `diff_data`.",
+          "tools": [
+            {
+              "name": "read_query",
+              "note": "hardened read-only execution with lexical/token SQL validation and database-level transaction limits"
+            },
+            {
+              "name": "execute_query",
+              "note": "transactional DDL/DML with destructive-DDL confirmation and before-image DML undo"
+            },
+            {
+              "name": "execute_sql_file",
+              "note": "bounded `.sql` migration/script execution directly from disk via `execute_query` safety guardrails"
+            },
+            {
+              "name": "explain_query",
+              "note": ""
+            },
+            {
+              "name": "undo_query",
+              "note": ""
+            },
+            {
+              "name": "get_database_stats",
+              "note": ""
+            },
+            {
+              "name": "analyze_table_indexes",
+              "note": ""
+            },
+            {
+              "name": "compare_schemas",
+              "note": "structural diff with migration SQL"
+            },
+            {
+              "name": "audit_database_health",
+              "note": "unindexed foreign keys, dead tuples, table bloat"
+            },
+            {
+              "name": "list_slow_queries",
+              "note": ""
+            },
+            {
+              "name": "get_locks",
+              "note": ""
+            },
+            {
+              "name": "diff_data",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Connection & DBA Operations",
+          "summary": "`add_connection`, `edit_connection`, `remove_connection`, `test_connection`, `create_database`, `drop_database` (safety confirmation required), `clone_database` (instant template clone on PostgreSQL), `terminate_connections`, `list_active_queries`, `get_audit_log`.",
+          "tools": [
+            {
+              "name": "add_connection",
+              "note": ""
+            },
+            {
+              "name": "edit_connection",
+              "note": ""
+            },
+            {
+              "name": "remove_connection",
+              "note": ""
+            },
+            {
+              "name": "test_connection",
+              "note": ""
+            },
+            {
+              "name": "create_database",
+              "note": ""
+            },
+            {
+              "name": "drop_database",
+              "note": "safety confirmation required"
+            },
+            {
+              "name": "clone_database",
+              "note": "instant template clone on PostgreSQL"
+            },
+            {
+              "name": "terminate_connections",
+              "note": ""
+            },
+            {
+              "name": "list_active_queries",
+              "note": ""
+            },
+            {
+              "name": "get_audit_log",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Streaming Utilities",
+          "summary": "`dump_database` (`pg_dump`/`mysqldump`), `restore_database` (`psql`/`mysql`), `export_table`, `import_csv`.",
+          "tools": [
+            {
+              "name": "dump_database",
+              "note": "`pg_dump`/`mysqldump`"
+            },
+            {
+              "name": "restore_database",
+              "note": "`psql`/`mysql`"
+            },
+            {
+              "name": "export_table",
+              "note": ""
+            },
+            {
+              "name": "import_csv",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 37
+    },
+    {
+      "slug": "excel",
+      "pkg": "mcp-win-stdio-excel",
+      "title": "Excel MCP",
+      "declaredTools": 45,
+      "categories": [
+        {
+          "name": "Pandas Querying & Analysis",
+          "summary": "`get_workbook_info`, `preview_sheet`, `query_rows`, `read_range`, `get_column_values`, `compare_column_values`, `summarize_column`, `search_text`, `profile_sheet`, `query_excel_sql`.",
+          "tools": [
+            {
+              "name": "get_workbook_info",
+              "note": ""
+            },
+            {
+              "name": "preview_sheet",
+              "note": ""
+            },
+            {
+              "name": "query_rows",
+              "note": ""
+            },
+            {
+              "name": "read_range",
+              "note": ""
+            },
+            {
+              "name": "get_column_values",
+              "note": ""
+            },
+            {
+              "name": "compare_column_values",
+              "note": ""
+            },
+            {
+              "name": "summarize_column",
+              "note": ""
+            },
+            {
+              "name": "search_text",
+              "note": ""
+            },
+            {
+              "name": "profile_sheet",
+              "note": ""
+            },
+            {
+              "name": "query_excel_sql",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Reconciliation & Merging",
+          "summary": "`analyze_reconciliation_keys`, `reconcile_and_merge` (RapidFuzz fuzzy joins with 3-tab audit workbook).",
+          "tools": [
+            {
+              "name": "analyze_reconciliation_keys",
+              "note": ""
+            },
+            {
+              "name": "reconcile_and_merge",
+              "note": "RapidFuzz fuzzy joins with 3-tab audit workbook"
+            }
+          ]
+        },
+        {
+          "name": "OpenPyXL Editing & Formatting",
+          "summary": "`create_workbook`, `append_rows`, `add_sheet`, `rename_sheet`, `delete_sheet`, `update_cells`, `write_range`, `batch_update_sheets`, `format_cells`, `get_cell_formatting`, `apply_conditional_formatting`, `set_sheet_layout_and_freeze`, `clean_and_deduplicate_sheet`, `transform_sheet_data`, `export_transformed_workbook`, `audit_formulas`, `search_and_replace_cells`, `create_table`, `list_tables`, `insert_column`, `delete_column`, `insert_rows`, `delete_rows`, `merge_cells`, `diff_workbooks`, `create_chart`, `export_to_csv`, `export_to_json`.",
+          "tools": [
+            {
+              "name": "create_workbook",
+              "note": ""
+            },
+            {
+              "name": "append_rows",
+              "note": ""
+            },
+            {
+              "name": "add_sheet",
+              "note": ""
+            },
+            {
+              "name": "rename_sheet",
+              "note": ""
+            },
+            {
+              "name": "delete_sheet",
+              "note": ""
+            },
+            {
+              "name": "update_cells",
+              "note": ""
+            },
+            {
+              "name": "write_range",
+              "note": ""
+            },
+            {
+              "name": "batch_update_sheets",
+              "note": ""
+            },
+            {
+              "name": "format_cells",
+              "note": ""
+            },
+            {
+              "name": "get_cell_formatting",
+              "note": ""
+            },
+            {
+              "name": "apply_conditional_formatting",
+              "note": ""
+            },
+            {
+              "name": "set_sheet_layout_and_freeze",
+              "note": ""
+            },
+            {
+              "name": "clean_and_deduplicate_sheet",
+              "note": ""
+            },
+            {
+              "name": "transform_sheet_data",
+              "note": ""
+            },
+            {
+              "name": "export_transformed_workbook",
+              "note": ""
+            },
+            {
+              "name": "audit_formulas",
+              "note": ""
+            },
+            {
+              "name": "search_and_replace_cells",
+              "note": ""
+            },
+            {
+              "name": "create_table",
+              "note": ""
+            },
+            {
+              "name": "list_tables",
+              "note": ""
+            },
+            {
+              "name": "insert_column",
+              "note": ""
+            },
+            {
+              "name": "delete_column",
+              "note": ""
+            },
+            {
+              "name": "insert_rows",
+              "note": ""
+            },
+            {
+              "name": "delete_rows",
+              "note": ""
+            },
+            {
+              "name": "merge_cells",
+              "note": ""
+            },
+            {
+              "name": "diff_workbooks",
+              "note": ""
+            },
+            {
+              "name": "create_chart",
+              "note": ""
+            },
+            {
+              "name": "export_to_csv",
+              "note": ""
+            },
+            {
+              "name": "export_to_json",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Native Windows COM Automation",
+          "summary": "`recalculate_and_save`, `export_to_pdf`, `refresh_data_and_pivots`, `run_vba_macro`, `get_active_excel_window`.",
+          "tools": [
+            {
+              "name": "recalculate_and_save",
+              "note": ""
+            },
+            {
+              "name": "export_to_pdf",
+              "note": ""
+            },
+            {
+              "name": "refresh_data_and_pivots",
+              "note": ""
+            },
+            {
+              "name": "run_vba_macro",
+              "note": ""
+            },
+            {
+              "name": "get_active_excel_window",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 45
+    },
+    {
+      "slug": "ssh",
+      "pkg": "mcp-win-stdio-ssh",
+      "title": "Multi-SSH MCP",
+      "declaredTools": 34,
+      "categories": [
+        {
+          "name": "Host Management",
+          "summary": "`list_hosts`, `use_host`, `add_host`, `remove_host`, `test_host`, `list_active_connections`, `disconnect_host`, `ssh_system_overview`.",
+          "tools": [
+            {
+              "name": "list_hosts",
+              "note": ""
+            },
+            {
+              "name": "use_host",
+              "note": ""
+            },
+            {
+              "name": "add_host",
+              "note": ""
+            },
+            {
+              "name": "remove_host",
+              "note": ""
+            },
+            {
+              "name": "test_host",
+              "note": ""
+            },
+            {
+              "name": "list_active_connections",
+              "note": ""
+            },
+            {
+              "name": "disconnect_host",
+              "note": ""
+            },
+            {
+              "name": "ssh_system_overview",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Execution & Interactive Shells",
+          "summary": "`ssh_exec`, `ssh_exec_sudo`, `ssh_exec_script`, `ssh_exec_background`, `ssh_check_job`, `ssh_kill_job`, `ssh_pty_start`, `ssh_pty_send`, `ssh_pty_read`, `ssh_list_pty_sessions`, `ssh_pty_close`.",
+          "tools": [
+            {
+              "name": "ssh_exec",
+              "note": ""
+            },
+            {
+              "name": "ssh_exec_sudo",
+              "note": ""
+            },
+            {
+              "name": "ssh_exec_script",
+              "note": ""
+            },
+            {
+              "name": "ssh_exec_background",
+              "note": ""
+            },
+            {
+              "name": "ssh_check_job",
+              "note": ""
+            },
+            {
+              "name": "ssh_kill_job",
+              "note": ""
+            },
+            {
+              "name": "ssh_pty_start",
+              "note": ""
+            },
+            {
+              "name": "ssh_pty_send",
+              "note": ""
+            },
+            {
+              "name": "ssh_pty_read",
+              "note": ""
+            },
+            {
+              "name": "ssh_list_pty_sessions",
+              "note": ""
+            },
+            {
+              "name": "ssh_pty_close",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Remote Service & Package Management",
+          "summary": "`ssh_list_packages`, `ssh_list_services`, `ssh_service_action` (start, stop, restart systemd units), `ssh_tail_logs`, `ssh_list_processes`.",
+          "tools": [
+            {
+              "name": "ssh_list_packages",
+              "note": ""
+            },
+            {
+              "name": "ssh_list_services",
+              "note": ""
+            },
+            {
+              "name": "ssh_service_action",
+              "note": "start, stop, restart systemd units"
+            },
+            {
+              "name": "ssh_tail_logs",
+              "note": ""
+            },
+            {
+              "name": "ssh_list_processes",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "SFTP & Port Forwarding",
+          "summary": "`sftp_list_dir`, `sftp_read_file`, `sftp_write_file`, `sftp_stat`, `sftp_upload`, `sftp_download`, `sftp_remove`, `ssh_tunnel_open`, `ssh_tunnel_list`, `ssh_tunnel_close`.",
+          "tools": [
+            {
+              "name": "sftp_list_dir",
+              "note": ""
+            },
+            {
+              "name": "sftp_read_file",
+              "note": ""
+            },
+            {
+              "name": "sftp_write_file",
+              "note": ""
+            },
+            {
+              "name": "sftp_stat",
+              "note": ""
+            },
+            {
+              "name": "sftp_upload",
+              "note": ""
+            },
+            {
+              "name": "sftp_download",
+              "note": ""
+            },
+            {
+              "name": "sftp_remove",
+              "note": ""
+            },
+            {
+              "name": "ssh_tunnel_open",
+              "note": ""
+            },
+            {
+              "name": "ssh_tunnel_list",
+              "note": ""
+            },
+            {
+              "name": "ssh_tunnel_close",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 34
+    },
+    {
+      "slug": "word",
+      "pkg": "mcp-win-stdio-word",
+      "title": "Word MCP",
+      "declaredTools": 20,
+      "categories": [
+        {
+          "name": "Geometry & Layout",
+          "summary": "`get_document_layout` (margins in inches, cm, mm, pt, orientation, section breaks), `get_paragraph_spacing_and_indentation`.",
+          "tools": [
+            {
+              "name": "get_document_layout",
+              "note": "margins in inches, cm, mm, pt, orientation, section breaks"
+            },
+            {
+              "name": "get_paragraph_spacing_and_indentation",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Typography & Styles",
+          "summary": "`get_document_typography` (font names, point sizes, hex colors).",
+          "tools": [
+            {
+              "name": "get_document_typography",
+              "note": "font names, point sizes, hex colors"
+            }
+          ]
+        },
+        {
+          "name": "Images & Tables",
+          "summary": "`get_document_images` (inline vs anchored floating graphics, dimensions, placement), `get_document_tables`, `insert_table`, `insert_image`.",
+          "tools": [
+            {
+              "name": "get_document_images",
+              "note": "inline vs anchored floating graphics, dimensions, placement"
+            },
+            {
+              "name": "get_document_tables",
+              "note": ""
+            },
+            {
+              "name": "insert_table",
+              "note": ""
+            },
+            {
+              "name": "insert_image",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Document Authoring",
+          "summary": "`create_document`, `add_paragraph`, `add_heading`, `fill_template` (placeholder substitution), `replace_text`, `edit_paragraph`.",
+          "tools": [
+            {
+              "name": "create_document",
+              "note": ""
+            },
+            {
+              "name": "add_paragraph",
+              "note": ""
+            },
+            {
+              "name": "add_heading",
+              "note": ""
+            },
+            {
+              "name": "fill_template",
+              "note": "placeholder substitution"
+            },
+            {
+              "name": "replace_text",
+              "note": ""
+            },
+            {
+              "name": "edit_paragraph",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Inspection & Conversion",
+          "summary": "`read_word_document`, `search_word_document`, `get_document_outline`, `get_document_metadata`, `get_headers_and_footers`, `inspect_revisions_and_comments`, `export_to_pdf` (Word COM automation).",
+          "tools": [
+            {
+              "name": "read_word_document",
+              "note": ""
+            },
+            {
+              "name": "search_word_document",
+              "note": ""
+            },
+            {
+              "name": "get_document_outline",
+              "note": ""
+            },
+            {
+              "name": "get_document_metadata",
+              "note": ""
+            },
+            {
+              "name": "get_headers_and_footers",
+              "note": ""
+            },
+            {
+              "name": "inspect_revisions_and_comments",
+              "note": ""
+            },
+            {
+              "name": "export_to_pdf",
+              "note": "Word COM automation"
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 20
+    },
+    {
+      "slug": "explorer",
+      "pkg": "mcp-win-stdio-explorer",
+      "title": "Workspace Explorer MCP",
+      "declaredTools": 16,
+      "categories": [
+        {
+          "name": "Token-Safe Directory Navigation",
+          "summary": "`list_dir`, `get_directory_tree` (collapses heavy dependencies like `node_modules`, `.next`, `dist`, `.git`), `workspace_summary`, `export_tree_to_file`.",
+          "tools": [
+            {
+              "name": "list_dir",
+              "note": ""
+            },
+            {
+              "name": "get_directory_tree",
+              "note": "collapses heavy dependencies like `node_modules`, `.next`, `dist`, `.git`"
+            },
+            {
+              "name": "workspace_summary",
+              "note": ""
+            },
+            {
+              "name": "export_tree_to_file",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Fast Search",
+          "summary": "`find_files` (glob matching), `fuzzy_find` (RapidFuzz typo-tolerant filename searching), `grep_search` (in-file regex grep with context windows).",
+          "tools": [
+            {
+              "name": "find_files",
+              "note": "glob matching"
+            },
+            {
+              "name": "fuzzy_find",
+              "note": "RapidFuzz typo-tolerant filename searching"
+            },
+            {
+              "name": "grep_search",
+              "note": "in-file regex grep with context windows"
+            }
+          ]
+        },
+        {
+          "name": "Code Intelligence",
+          "summary": "`get_code_outline` (AST extraction of Python classes/functions and JS/TS signatures), `get_file_info`, `find_symbol`, `get_code_stats`, `find_duplicate_files`.",
+          "tools": [
+            {
+              "name": "get_code_outline",
+              "note": "AST extraction of Python classes/functions and JS/TS signatures"
+            },
+            {
+              "name": "get_file_info",
+              "note": ""
+            },
+            {
+              "name": "find_symbol",
+              "note": ""
+            },
+            {
+              "name": "get_code_stats",
+              "note": ""
+            },
+            {
+              "name": "find_duplicate_files",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Content Access",
+          "summary": "`read_file` (windowed line slicing with binary protection), `read_head_tail`.",
+          "tools": [
+            {
+              "name": "read_file",
+              "note": "windowed line slicing with binary protection"
+            },
+            {
+              "name": "read_head_tail",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "File Authoring (Mutating)",
+          "summary": "`replace_in_file` (exact contiguous text replacement), `write_file` (file creation, overwrite, or append at the supplied host path).",
+          "tools": [
+            {
+              "name": "replace_in_file",
+              "note": "exact contiguous text replacement"
+            },
+            {
+              "name": "write_file",
+              "note": "file creation, overwrite, or append at the supplied host path"
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox."
+      ],
+      "parsedTools": 16
+    },
+    {
+      "slug": "tsc",
+      "pkg": "mcp-win-stdio-tsc",
+      "title": "TypeScript Diagnostic Watcher MCP",
+      "declaredTools": 12,
+      "categories": [
+        {
+          "name": "Dynamic Multi-Project Registry",
+          "summary": "`list_projects`, `use_project`, `add_project`, `remove_project`.",
+          "tools": [
+            {
+              "name": "list_projects",
+              "note": ""
+            },
+            {
+              "name": "use_project",
+              "note": ""
+            },
+            {
+              "name": "add_project",
+              "note": ""
+            },
+            {
+              "name": "remove_project",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Instant Diagnostic Querying",
+          "summary": "`get_tsc_errors` (0ms in-memory cache), `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.",
+          "tools": [
+            {
+              "name": "get_tsc_errors",
+              "note": "0ms in-memory cache"
+            },
+            {
+              "name": "get_file_errors",
+              "note": ""
+            },
+            {
+              "name": "get_error_summary",
+              "note": ""
+            },
+            {
+              "name": "get_error_category_breakdown",
+              "note": ""
+            },
+            {
+              "name": "suggest_error_fixes",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Compiler Watchers",
+          "summary": "`list_watched_projects`, `watch_project`, `restart_tsc_watcher`.",
+          "tools": [
+            {
+              "name": "list_watched_projects",
+              "note": ""
+            },
+            {
+              "name": "watch_project",
+              "note": ""
+            },
+            {
+              "name": "restart_tsc_watcher",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 12
+    },
+    {
+      "slug": "rag",
+      "pkg": "mcp-win-stdio-rag",
+      "title": "RAG Knowledge Base MCP",
+      "declaredTools": 11,
+      "categories": [
+        {
+          "name": "Ingestion & Crawling",
+          "summary": "`crawl_and_index_url` (crawls documentation and extracts content), `index_local_codebase`, `index_remote_repo`.",
+          "tools": [
+            {
+              "name": "crawl_and_index_url",
+              "note": "crawls documentation and extracts content"
+            },
+            {
+              "name": "index_local_codebase",
+              "note": ""
+            },
+            {
+              "name": "index_remote_repo",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Hybrid Search & Retrieval",
+          "summary": "`query_knowledge_base` (hybrid BM25 + TF-IDF semantic retrieval), `find_related_chunks`, `get_chunk_context`, `get_knowledge_tree`.",
+          "tools": [
+            {
+              "name": "query_knowledge_base",
+              "note": "hybrid BM25 + TF-IDF semantic retrieval"
+            },
+            {
+              "name": "find_related_chunks",
+              "note": ""
+            },
+            {
+              "name": "get_chunk_context",
+              "note": ""
+            },
+            {
+              "name": "get_knowledge_tree",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Lifecycle & Maintenance",
+          "summary": "`list_rag_collections`, `rag_status`, `delete_rag_collection`, `prune_rag_cache`.",
+          "tools": [
+            {
+              "name": "list_rag_collections",
+              "note": ""
+            },
+            {
+              "name": "rag_status",
+              "note": ""
+            },
+            {
+              "name": "delete_rag_collection",
+              "note": ""
+            },
+            {
+              "name": "prune_rag_cache",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 11
+    },
+    {
+      "slug": "excel-db",
+      "pkg": "mcp-win-stdio-excel-db",
+      "title": "Excel & DB Power Engine MCP",
+      "declaredTools": 11,
+      "categories": [
+        {
+          "name": "Zero-Context Streaming",
+          "summary": "`db_to_excel_stream` (streams millions of database rows directly to Excel without loading data into the LLM context window).",
+          "tools": [
+            {
+              "name": "db_to_excel_stream",
+              "note": "streams millions of database rows directly to Excel without loading data into the LLM context window"
+            }
+          ]
+        },
+        {
+          "name": "Chunked Batch Upserting",
+          "summary": "`excel_to_db_upsert` (bulk-inserts Excel data into PostgreSQL or MySQL with validation).",
+          "tools": [
+            {
+              "name": "excel_to_db_upsert",
+              "note": "bulk-inserts Excel data into PostgreSQL or MySQL with validation"
+            }
+          ]
+        },
+        {
+          "name": "Federated Cross-Joins",
+          "summary": "`query_unified_sources` (in-memory SQLite join across an SQL database table and an Excel sheet).",
+          "tools": [
+            {
+              "name": "query_unified_sources",
+              "note": "in-memory SQLite join across an SQL database table and an Excel sheet"
+            }
+          ]
+        },
+        {
+          "name": "Master Reconciliation",
+          "summary": "`reconcile_db_vs_excel`, `compare_master_datasets`, `generate_master_migration_plan`, `sync_master_to_db`, `generate_multi_table_migration_plan`, `sync_multi_table_to_db`, `py_template_pipeline`, `db_to_excel_template`.",
+          "tools": [
+            {
+              "name": "reconcile_db_vs_excel",
+              "note": ""
+            },
+            {
+              "name": "compare_master_datasets",
+              "note": ""
+            },
+            {
+              "name": "generate_master_migration_plan",
+              "note": ""
+            },
+            {
+              "name": "sync_master_to_db",
+              "note": ""
+            },
+            {
+              "name": "generate_multi_table_migration_plan",
+              "note": ""
+            },
+            {
+              "name": "sync_multi_table_to_db",
+              "note": ""
+            },
+            {
+              "name": "py_template_pipeline",
+              "note": ""
+            },
+            {
+              "name": "db_to_excel_template",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 11
+    },
+    {
+      "slug": "arch",
+      "pkg": "mcp-win-stdio-arch",
+      "title": "Architecture Knowledge Graph MCP",
+      "declaredTools": 5,
+      "categories": [
+        {
+          "name": "Blueprint Generation",
+          "summary": "`blueprint_feature` (generates full-stack vertical feature flowcharts across UI, API, and database layers).",
+          "tools": [
+            {
+              "name": "blueprint_feature",
+              "note": "generates full-stack vertical feature flowcharts across UI, API, and database layers"
+            }
+          ]
+        },
+        {
+          "name": "Tracing & Blast-Radius",
+          "summary": "`blueprint_trace` (traces entry points through service layers down to database entities), `blueprint_impact` (dependency impact analysis for proposed refactors).",
+          "tools": [
+            {
+              "name": "blueprint_trace",
+              "note": "traces entry points through service layers down to database entities"
+            },
+            {
+              "name": "blueprint_impact",
+              "note": "dependency impact analysis for proposed refactors"
+            }
+          ]
+        },
+        {
+          "name": "Diagramming & Auditing",
+          "summary": "`blueprint_erd` (generates entity-relationship diagrams from schema models), `blueprint_audit` (audits workspace architecture health and cross-layer mismatches).",
+          "tools": [
+            {
+              "name": "blueprint_erd",
+              "note": "generates entity-relationship diagrams from schema models"
+            },
+            {
+              "name": "blueprint_audit",
+              "note": "audits workspace architecture health and cross-layer mismatches"
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 5
+    },
+    {
+      "slug": "terminal",
+      "pkg": "mcp-win-stdio-terminal",
+      "title": "Workspace Terminal MCP",
+      "declaredTools": 6,
+      "categories": [
+        {
+          "name": "Session & Alias Management",
+          "summary": "`terminal_configure`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.",
+          "tools": [
+            {
+              "name": "terminal_configure",
+              "note": ""
+            },
+            {
+              "name": "terminal_workspace_add",
+              "note": ""
+            },
+            {
+              "name": "terminal_workspace_list",
+              "note": ""
+            },
+            {
+              "name": "terminal_workspace_remove",
+              "note": ""
+            },
+            {
+              "name": "terminal_workspace_select",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "Execution",
+          "summary": "`terminal_run` for bounded foreground command and multi-step execution across supported shells.",
+          "tools": [
+            {
+              "name": "terminal_run",
+              "note": ""
+            }
+          ]
+        }
+      ],
+      "notes": [],
+      "parsedTools": 6
+    }
+  ]
+}

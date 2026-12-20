@@ -37,7 +37,8 @@ DEFAULT_CODE_EXTENSIONS = {
     ".swift",
     ".kt",
     ".sql",
-    ".sh",
+    ".sh",Y
+    
 }
 DEFAULT_CONFIG_EXTENSIONS = {".json", ".yaml", ".yml", ".toml", ".prisma", ".graphql"}
 

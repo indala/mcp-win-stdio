@@ -60,10 +60,10 @@ export function SystemArchitectureDiagram() {
         </div>
       </div>
 
-      {/* Connector */}
+      {/* Layer 2 connector */}
       <div className="my-3 flex justify-center">
         <div className="flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-4 py-1 font-mono text-[11px] text-sky-300">
-          <span>mws server · 18 gateway meta-tools</span>
+          <span>mws server · unified on-demand gateway</span>
         </div>
       </div>
 
@@ -78,10 +78,10 @@ export function SystemArchitectureDiagram() {
           <div className="rounded-lg border border-slate-700/70 bg-[#070b14]/90 p-3">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Server className="h-3.5 w-3.5 text-sky-400" />
-              Discovery &amp; Catalog
+              On-Demand Discovery
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-              Canonical names, collision checks, on-demand schema lookup.
+              Finds the right server only when needed—keeps chats fast and avoids name conflicts.
             </p>
           </div>
           <div className="rounded-lg border border-slate-700/70 bg-[#070b14]/90 p-3">
@@ -117,10 +117,10 @@ export function SystemArchitectureDiagram() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3.5 py-2.5">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
             <Cpu className="h-3.5 w-3.5 text-sky-400" />
-            <span>Lazy Child-Process Pool &amp; Supervisor</span>
+            <span>On-Demand Child Processes</span>
           </div>
           <span className="font-mono text-[11px] text-slate-400">
-            process leases · lifecycle generations · Windows Job Object cleanup
+            starts only on use · clean shutdown on Windows
           </span>
         </div>
       </div>
@@ -137,9 +137,9 @@ export function SystemArchitectureDiagram() {
         <div className="rounded-xl border border-slate-700/80 bg-slate-900/50 p-4">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-100">
-              11 Built-in MCP Packages
+              Built-in MCP Packages
             </span>
-            <span className="font-mono text-[11px] text-sky-300">243 tools</span>
+            <span className="font-mono text-[11px] text-sky-300">modular</span>
           </div>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {[
