@@ -173,7 +173,7 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     OUT_CAPABILITIES.write_text(json.dumps(result, indent=2), encoding="utf-8")
     OUT_RELEASE.write_text(json.dumps({"version": version, "source": "pyproject.toml"}, indent=2), encoding="utf-8")
-    print(f"✓ Extracted {total_extracted} capabilities with full docstrings & parameters -> {OUT_CAPABILITIES}")
+    print(f"[OK] Extracted {total_extracted} capabilities with full docstrings & parameters -> {OUT_CAPABILITIES}")
 
 
 if __name__ == "__main__":

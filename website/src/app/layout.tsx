@@ -34,11 +34,15 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_INFO.url),
   title: {
-    default: `${SITE_INFO.name} — Unified MCP Gateway for Windows AI Clients`,
+    default: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
     template: `%s | ${SITE_INFO.name}`,
   },
   description: SITE_INFO.description,
+  alternates: {
+    canonical: "/",
+  },
   keywords: [
     "mcp",
     "mcp-win-stdio",
@@ -46,6 +50,7 @@ export const metadata: Metadata = {
     "Model Context Protocol",
     "Windows",
     "MCP gateway",
+    "AI developer workspace",
     "Claude",
     "Cursor",
     "Gemini",
@@ -54,10 +59,17 @@ export const metadata: Metadata = {
     "GitHub Copilot",
   ],
   openGraph: {
-    title: `${SITE_INFO.name} — Unified MCP Gateway`,
+    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
     description: SITE_INFO.description,
     type: "website",
+    url: SITE_INFO.url,
+    locale: "en_US",
     siteName: SITE_INFO.name,
+  },
+  twitter: {
+    card: "summary",
+    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
+    description: SITE_INFO.description,
   },
 };
 

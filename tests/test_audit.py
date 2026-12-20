@@ -74,6 +74,7 @@ def test_tsc_safety(mock_get_active):
             patch("mcp_win_stdio.core.config.load_config", return_value={}),
             patch("mcp_win_stdio.tsc.server.get_active_project_name", return_value=None),
             patch("mcp_win_stdio.tsc.server.WATCHED_PROJECTS", {}),
+            patch("mcp_win_stdio.tsc.server.find_tsconfigs", return_value=[]),
         ):
             assert get_default_watch_dir() is None
             status = list_watched_projects()
