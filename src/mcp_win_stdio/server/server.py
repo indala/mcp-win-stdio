@@ -1939,7 +1939,7 @@ def delete_workflow(
     return core_delete_workflow(name=name, scope=scope)
 
 
-_DYNAMIC_SUMMARY_MARKER = "\n\nInstalled servers at startup: "
+_DYNAMIC_SUMMARY_MARKER = "\n\nInstalled servers available via mws:\n"
 
 
 def _apply_dynamic_tool_descriptions() -> None:
@@ -1956,10 +1956,10 @@ def _apply_dynamic_tool_descriptions() -> None:
     if not isinstance(tools_map, dict):
         return
 
-    server_names = ", ".join(name for name, _ in summaries)
+    compact_lines = [f"- {name}: {desc}" for name, desc in summaries]
     if omitted > 0:
-        server_names += f", ... (+{omitted} more)"
-    compact_block = f"{_DYNAMIC_SUMMARY_MARKER}{server_names}."
+        compact_lines.append(f"- ... (+{omitted} more; call list_servers)")
+    compact_block = _DYNAMIC_SUMMARY_MARKER + "\n".join(compact_lines)
 
     tool_obj = tools_map.get("list_servers")
     if tool_obj is not None and hasattr(tool_obj, "description"):
