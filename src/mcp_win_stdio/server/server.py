@@ -9,7 +9,9 @@ import threading
 import time
 import uuid
 import weakref
-from typing import Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Optional, Union
+
+from pydantic import Field
 
 try:
     from mcp.server.mcpserver import Context
@@ -24,7 +26,12 @@ except (ImportError, ModuleNotFoundError):
         Context = Any  # type: ignore[assignment]
         from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
-from mcp.types import CallToolResult, TextContent
+try:
+    from mcp.types import CallToolResult, TextContent, ToolAnnotations
+except ImportError:
+    from mcp.types import CallToolResult, TextContent
+
+    ToolAnnotations = None  # type: ignore[assignment,misc]
 
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT
 from mcp_win_stdio.core.gateway_authorization import (
@@ -168,7 +175,7 @@ def build_gateway_instructions() -> str:
             "   - Supported types: `'db_connection'` (`db`, `excel-db`), `'ssh_host'` (`ssh`), `'workspace'` (tools with workspace/directory params & terminal fallback), `'workbook'` (`excel`, `excel-db`), `'terminal'` (`terminal`).",
             "   - Prefer `push`/`pop` when temporarily switching context so the previous scope is preserved.",
             "4. **Large Outputs, Resources, Prompts & Sessions**:",
-            "   - Oversized tool responses automatically spill to durable artifacts; page through them with `read_artifact(artifact_id=..., offset=..., limit=...)`.",
+            "   - Oversized tool responses automatically spill to durable artifacts; page through them with `read_artifact(handle=..., offset=..., limit=...)`.",
             "   - Proxy server resources and prompts via `list_server_resources`, `list_server_resource_templates`, `read_server_resource`, `list_server_prompts`, and `get_server_prompt`.",
             "5. **Structured Engineering Audits & Reports (Optional)**:",
             "   - For multi-server audits or investigations, `plan_engineering_task(task=..., project_path=...)` generates a read-only investigation plan and `create_engineering_report(...)` writes a durable JSON + Markdown report under `<project_path>/.mws/reports/engineering/`.",
@@ -440,71 +447,188 @@ def _proxy_server_capability(server: str, method: str, params: Dict[str, Any]) -
     return payload
 
 
-@mcp.tool()
-def list_server_resources(server: str, cursor: Optional[str] = None) -> Dict[str, Any]:
-    """
-    List resources exposed by a child MCP server.
-    Returns the server's page and any nextCursor value for follow-up requests.
+def _tool_annotations(
+    *,
+    read_only_hint: bool = False,
+    destructive_hint: bool = False,
+    idempotent_hint: bool = False,
+    open_world_hint: bool = False,
+) -> Any:
+    """Build MCP ToolAnnotations when supported by the installed SDK."""
+    if ToolAnnotations is None:
+        return None
+    return ToolAnnotations(
+        read_only_hint=read_only_hint,
+        destructive_hint=destructive_hint,
+        idempotent_hint=idempotent_hint,
+        open_world_hint=open_world_hint,
+    )
 
-    Args:
-        server: Target server name (e.g. 'rag', 'db').
-        cursor: Optional pagination cursor returned by a previous request.
+
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
+def list_server_resources(
+    server: Annotated[
+        str,
+        Field(description="Target child MCP server name (e.g. 'rag', 'db'). Use list_servers to discover valid names."),
+    ],
+    cursor: Annotated[
+        Optional[str],
+        Field(description="Optional opaque pagination cursor returned as nextCursor by a previous list_server_resources call."),
+    ] = None,
+) -> Dict[str, Any]:
+    """
+    List concrete resources exposed by a child MCP server (read-only, paginated).
+
+    Starts or reuses the child server on demand via the process pool and requires capability
+    permission for resources/list. Returns the server's page and an optional nextCursor; when
+    nextCursor is absent, pagination is complete.
+
+    Use list_server_resource_templates instead to inspect parameterized URI patterns, and use
+    read_server_resource to fetch the contents of a URI returned here. Returns
+    {'isError': True, 'error': ...} for an unknown server, permission denial, or transport/MCP failure.
     """
     params = {"cursor": cursor} if cursor else {}
     return _proxy_server_capability(server, "resources/list", params)
 
 
-@mcp.tool()
-def list_server_resource_templates(server: str, cursor: Optional[str] = None) -> Dict[str, Any]:
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
+def list_server_resource_templates(
+    server: Annotated[
+        str,
+        Field(description="Target child MCP server name. Use list_servers to discover valid names."),
+    ],
+    cursor: Annotated[
+        Optional[str],
+        Field(description="Optional opaque pagination cursor returned as nextCursor by a previous call."),
+    ] = None,
+) -> Dict[str, Any]:
     """
-    List resource templates exposed by a child MCP server.
+    List parameterized resource URI templates exposed by a child MCP server (read-only, paginated).
 
-    Args:
-        server: Target server name.
-        cursor: Optional pagination cursor returned by a previous request.
+    Starts or reuses the child server on demand and requires capability permission for
+    resources/templates/list. Returns the server's page and an optional nextCursor; pagination ends
+    when nextCursor is absent.
+
+    Use list_server_resources instead for concrete resource URIs, and read_server_resource to fetch
+    a specific resolved URI. Returns {'isError': True, 'error': ...} for an unknown server,
+    permission denial, or transport/MCP failure.
     """
     params = {"cursor": cursor} if cursor else {}
     return _proxy_server_capability(server, "resources/templates/list", params)
 
 
-@mcp.tool()
-def read_server_resource(server: str, uri: str) -> Dict[str, Any]:
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
+def read_server_resource(
+    server: Annotated[
+        str,
+        Field(description="Target child MCP server name. Use list_servers to discover valid names."),
+    ],
+    uri: Annotated[
+        str,
+        Field(description="Resource URI to fetch (from list_server_resources or expanded from a template in list_server_resource_templates)."),
+    ],
+) -> Dict[str, Any]:
     """
-    Read a resource URI from a child MCP server.
+    Read a resource URI from a child MCP server (read-only).
 
-    Args:
-        server: Target server name.
-        uri: Resource URI returned by list_server_resources.
+    Starts or reuses the child server on demand via the process pool (no pre-connection required)
+    and requires capability permission for resources/read. Preserves the child server's MCP
+    contents payload (text or base64 blob depending on MIME/content type); oversized payloads are
+    spilled to an artifact handle readable with read_artifact.
+
+    Use list_server_resources first to discover available URIs, and use read_artifact instead when
+    paging through a spilled gateway artifact handle. Returns {'isError': True, 'error': ...} for
+    an unknown server, invalid/missing URI, permission denial, or transport/MCP failure.
     """
     return _proxy_server_capability(server, "resources/read", {"uri": uri})
 
 
-@mcp.tool()
-def list_server_prompts(server: str, cursor: Optional[str] = None) -> Dict[str, Any]:
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
+def list_server_prompts(
+    server: Annotated[
+        str,
+        Field(description="Target child MCP server name. Use list_servers to discover valid names."),
+    ],
+    cursor: Annotated[
+        Optional[str],
+        Field(description="Optional opaque pagination cursor returned as nextCursor by a previous list_server_prompts call."),
+    ] = None,
+) -> Dict[str, Any]:
     """
-    List prompt templates exposed by a child MCP server.
+    List prompt templates exposed by a child MCP server (read-only, paginated).
 
-    Args:
-        server: Target server name.
-        cursor: Optional pagination cursor returned by a previous request.
+    Starts or reuses the child server on demand and requires capability permission for prompts/list.
+    Returns the server's page and an optional nextCursor; pagination ends when nextCursor is absent.
+
+    Use get_server_prompt to fetch and render a specific prompt once you have its name here. Do not
+    use this tool for resources (use list_server_resources or list_server_resource_templates).
+    Returns {'isError': True, 'error': ...} for an unknown server, permission denial, or
+    transport/MCP failure.
     """
     params = {"cursor": cursor} if cursor else {}
     return _proxy_server_capability(server, "prompts/list", params)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
+)
 def get_server_prompt(
-    server: str,
-    name: str,
-    arguments: Optional[Dict[str, str]] = None,
+    server: Annotated[
+        str,
+        Field(description="Target child MCP server name. Use list_servers to discover valid names."),
+    ],
+    name: Annotated[
+        str,
+        Field(description="Prompt name returned by list_server_prompts."),
+    ],
+    arguments: Annotated[
+        Optional[Dict[str, str]],
+        Field(description="Optional prompt template arguments as string key/value pairs."),
+    ] = None,
 ) -> Dict[str, Any]:
     """
-    Get a rendered prompt from a child MCP server.
+    Fetch and render a named prompt template from a child MCP server (read-only).
 
-    Args:
-        server: Target server name.
-        name: Prompt name returned by list_server_prompts.
-        arguments: Optional prompt arguments as string key/value pairs.
+    Use list_server_prompts first to discover available prompt names and required arguments.
+    Starts or reuses the child server on demand and requires capability permission for prompts/get.
+    Do not use this tool to execute child tools (use call_tool) or read resources (use
+    read_server_resource).
+
+    Returns {'isError': True, 'error': ...} for an unknown server, unknown prompt name, invalid
+    arguments, permission denial, or transport/MCP failure.
     """
     return _proxy_server_capability(
         server,
@@ -523,34 +647,53 @@ def _redact_context_value(ctype: Optional[str], val: Any) -> Any:
     return val
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+)
 def manage_context(
-    action: str = "get",
-    type: Optional[str] = None,
-    value: Optional[Union[str, Dict[str, Any]]] = None,
+    action: Annotated[
+        str,
+        Field(description="Action: 'get' (default), 'set', 'push', 'pop', 'clear', 'session_info', or 'list_sessions'."),
+    ] = "get",
+    type: Annotated[
+        Optional[str],
+        Field(description="Context type: 'db_connection', 'ssh_host', 'workspace', 'workbook', or 'terminal'. Required for set/push/pop; optional for get/clear (omitting targets all)."),
+    ] = None,
+    value: Annotated[
+        Optional[Union[str, Dict[str, Any]]],
+        Field(description="Value to store (required for set/push). Use a string alias/path for db_connection, ssh_host, workspace, or workbook; use a JSON object (or JSON string) for terminal."),
+    ] = None,
     ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """
     Manage scoped session context stacks for this MWS gateway session.
-    Context values are automatically injected into eligible target servers when parameters are omitted,
-    eliminating argument repetition. Independent stacks ensure changing one context never alters another.
-    Session identity is securely derived from the transport connection to prevent cross-agent interference.
 
-    Actions:
-      - 'get':           Get active context value for a type, or snapshot of all if type is omitted.
-      - 'set':           Set or replace active value for a context type.
-      - 'push':          Push a new temporary value onto stack (preserves previous value for later pop).
-      - 'pop':           Pop active value from stack, restoring previous context.
-      - 'clear':         Clear a specific context stack or all stacks.
-      - 'session_info':  Inspect the calling client's own active session and idle duration.
-      - 'list_sessions': Alias for 'session_info' (intentionally scoped to the caller's session to prevent cross-client session enumeration).
+    Context values are auto-injected into eligible child tool calls when parameters are omitted,
+    eliminating repetition. Independent stacks isolate each type, and session identity is derived
+    from the transport connection. Do not use this to select a default 'server' or 'tool' — pass
+    those directly to call_tool.
+
+    Actions & permissions:
+      - 'get' (read_only allowed): Return active value for 'type', or all contexts if omitted.
+      - 'session_info' / 'list_sessions' (read_only allowed): Caller's own session status and idle time.
+      - 'set' / 'push' (requires read_write; both 'type' and 'value' required): Replace top or push onto stack.
+      - 'pop' (requires read_write; 'type' required): Remove top value and restore the previous one.
+      - 'clear' (requires read_write; 'type' optional): Clear one stack or ALL stacks when 'type' is omitted.
 
     Supported Types & Injection Scope:
-      - 'db_connection': Active database connection alias (injected into 'db' and 'excel-db').
-      - 'ssh_host':      Active remote SSH host alias (injected into 'ssh').
-      - 'workspace':     Active project/workspace directory (injected only into tools with workspace/directory params, and as terminal fallback).
-      - 'workbook':      Active Excel workbook file (injected into 'excel' and 'excel-db').
-      - 'terminal':      Active terminal execution configuration (shell type, workspace, optional env overrides; injected into 'terminal').
+      - 'db_connection': Active database connection alias ('db', 'excel-db').
+      - 'ssh_host':      Active remote SSH host alias ('ssh').
+      - 'workspace':     Active project/workspace directory (tools with workspace/directory params & terminal fallback).
+      - 'workbook':      Active Excel workbook path ('excel', 'excel-db').
+      - 'terminal':      Terminal config object (shell, workspace, optional env overrides; env values are redacted in responses).
+
+    Invalid actions, missing required parameters, unsupported types ('server'/'tool'), malformed
+    terminal JSON, or session mismatches return {'status': 'error', 'error': ...} (or isError=True).
     """
     act = action.lower().strip()
     scoped_session_id = CURRENT_SESSION_ID.get()
@@ -669,24 +812,37 @@ def manage_context(
         }
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def plan_engineering_task(
-    task: str,
-    project_path: Optional[str] = None,
-    max_tools_per_stage: int = 4,
+    task: Annotated[
+        str,
+        Field(description="Natural-language engineering objective, e.g. 'Audit the author submission lifecycle end to end'."),
+    ],
+    project_path: Annotated[
+        Optional[str],
+        Field(description="Optional project/repository path recorded as intended scope; does not read files or change workspace context."),
+    ] = None,
+    max_tools_per_stage: Annotated[
+        int,
+        Field(description="Maximum recommended child tools per plan stage (1-10, default: 4)."),
+    ] = 4,
 ) -> Dict[str, Any]:
     """
-    Convert a natural-language engineering objective into a transparent, multi-server investigation plan.
+    Convert a natural-language engineering objective into a staged, multi-server investigation plan.
 
-    Classifies the task, maps stages to installed MCP capabilities, and recommends matching child tools.
-    Planning only: this tool does not execute child tools, run commands, change files, or access databases.
-    Review the returned plan before taking any execution action.
+    Read-only planning step: classifies the task, maps stages to installed MCP capabilities, and
+    recommends matching child tools. Does not execute child tools, run commands, modify files, or
+    access databases. Review the returned plan before taking any execution action.
 
-    Args:
-        task: Engineering objective, e.g. "Audit the author submission lifecycle end to end".
-        project_path: Optional project/repository path to record as the intended scope. This does not
-            configure workspace context or cause project files to be read.
-        max_tools_per_stage: Maximum matching tool recommendations per stage (1-10, default 4).
+    Skip this tool if you already have a plan or only need a single known tool call (use call_tool
+    directly, parallel_execute for batches, or create_engineering_report after collecting evidence).
     """
     return build_engineering_plan(
         task=task,
@@ -695,38 +851,63 @@ def plan_engineering_task(
     )
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+)
 def create_engineering_report(
-    task: str,
-    project_path: str,
-    intent: str = "",
-    plan_id: str = "",
-    planned_stage_ids: Optional[List[str]] = None,
-    evidence: Optional[List[Dict[str, Any]]] = None,
-    findings: Optional[List[Dict[str, Any]]] = None,
-    test_results: Optional[List[Dict[str, Any]]] = None,
-    unresolved_questions: Optional[List[str]] = None,
+    task: Annotated[
+        str,
+        Field(description="Engineering objective summarized in the report."),
+    ],
+    project_path: Annotated[
+        str,
+        Field(description="Existing absolute project directory; report files are written strictly under <project_path>/.mws/reports/engineering/."),
+    ],
+    intent: Annotated[
+        str,
+        Field(description="Intent string returned by plan_engineering_task (optional)."),
+    ] = "",
+    plan_id: Annotated[
+        str,
+        Field(description="Plan ID returned by plan_engineering_task (optional)."),
+    ] = "",
+    planned_stage_ids: Annotated[
+        Optional[List[str]],
+        Field(description="Stage IDs from the plan; when supplied, every evidence record's stage_id must be in this list."),
+    ] = None,
+    evidence: Annotated[
+        Optional[List[Dict[str, Any]]],
+        Field(description="Up to 100 evidence objects: {stage_id, server, tool, status, summary, source_refs?}. Each source_refs entry (max 20) is {path, line_start?, line_end?, note?} with project-relative path (no '..'), 1-based line bounds within file length, and line_start required when line_end is set."),
+    ] = None,
+    findings: Annotated[
+        Optional[List[Dict[str, Any]]],
+        Field(description="Up to 100 finding objects: {title, severity, status, description, evidence_ids} referencing generated evidence IDs (E001, E002, ...)."),
+    ] = None,
+    test_results: Annotated[
+        Optional[List[Dict[str, Any]]],
+        Field(description="Up to 100 test result summaries: {suite, status, summary, passed?, failed?, skipped?}."),
+    ] = None,
+    unresolved_questions: Annotated[
+        Optional[List[str]],
+        Field(description="List of open questions remaining after investigation."),
+    ] = None,
 ) -> Dict[str, Any]:
     """
     Validate agent-collected engineering evidence and write a durable JSON + Markdown report.
 
-    Evidence records identify the stage, source MCP server/tool, status, and factual summary.
-    Optional source_refs must point to existing project-relative files and valid line ranges.
-    Findings link to evidence IDs (E001, E002, ...); test results are recorded separately.
+    Requires read_write mode. Writes only beneath <project_path>/.mws/reports/engineering/ and
+    validates that all source_refs point to existing project-relative files with valid 1-based line
+    ranges. Does not execute child tools, run tests, access databases, or independently verify
+    submitted claims.
 
-    Writes only beneath <project_path>/.mws/reports/engineering/. It does not execute child
-    tools, run tests, access databases, or independently verify submitted claims.
-
-    Args:
-        task: Engineering objective described in the report.
-        project_path: Existing absolute project directory; report output stays inside it.
-        intent: Intent returned by plan_engineering_task.
-        plan_id: Plan ID returned by plan_engineering_task, if available.
-        planned_stage_ids: Stage IDs from the plan; evidence records must use one of these IDs when supplied.
-        evidence: Up to 100 records with stage_id, server, tool, status, summary, source_refs.
-        findings: Up to 100 findings with title, severity, status, description, evidence_ids.
-        test_results: Up to 100 test summaries with suite, status, summary, and optional counts.
-        unresolved_questions: Questions that remain unanswered after investigation.
+    Do not call this tool until evidence collection is complete (use plan_engineering_task to plan
+    and call_tool/parallel_execute to gather evidence first). Validation failures raise/return an
+    error without writing partial report files.
     """
     return build_engineering_report(
         task=task,
@@ -741,23 +922,41 @@ def create_engineering_report(
     )
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def list_servers(
-    server: Optional[str] = None,
-    include_tools: bool = False,
-    include_signatures: bool = False,
-    refresh: bool = False,
+    server: Annotated[
+        Optional[str],
+        Field(description="Optional server name to inspect (e.g. 'excel', 'db', 'tsc'). Omit to list all available servers."),
+    ] = None,
+    include_tools: Annotated[
+        bool,
+        Field(description="If True, include tool names for each returned server (default: False)."),
+    ] = False,
+    include_signatures: Annotated[
+        bool,
+        Field(description="If True (requires include_tools=True), include compact parameter signatures (default: False)."),
+    ] = False,
+    refresh: Annotated[
+        bool,
+        Field(description="If True, bypass the cached catalog and re-probe child server tools; slower because child servers may be started."),
+    ] = False,
 ) -> Dict[str, Any]:
     """
-    Dynamically lists all available MCP servers or inspects a specific server.
-    Returns installed status, tool counts, and capability descriptions.
-    Servers are started and managed automatically on demand via call_tool.
+    List available MCP servers or inspect a single server's status, tool count, and capabilities (read-only).
 
-    Args:
-        server: Optional server name to inspect (e.g. 'excel', 'db', 'tsc'). When provided, only returns that server.
-        include_tools: If True, includes tool names for each server.
-        include_signatures: If True (with include_tools), includes compact parameter signatures for each tool.
-        refresh: If True, forces re-probing of server tools.
+    Servers are started and reused automatically on demand via call_tool. Supplying an unknown or
+    disallowed server name returns an empty/error response depending on active scope policy.
+    Setting refresh=True forces live re-probing and incurs higher latency than reading the cache.
+
+    Use search_tools instead to find tools by keyword across servers, and describe_tool to fetch a
+    single tool's full JSON schema.
     """
     return get_server_catalog(
         server=server,
@@ -767,42 +966,82 @@ def list_servers(
     )
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def search_tools(
-    query: str = "",
-    server: Optional[str] = None,
-    limit: int = 25,
-    detail: bool = False,
+    query: Annotated[
+        str,
+        Field(description="Natural-language search keywords (e.g. 'read excel range', 'postgres table ddl', 'git branch'). Empty or '*' lists tools."),
+    ] = "",
+    server: Annotated[
+        Optional[str],
+        Field(description="Optional server filter (e.g. 'excel', 'db', 'git', 'ssh', 'tsc', 'arch')."),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(description="Maximum number of matching tools to return (default: 25)."),
+    ] = 25,
+    detail: Annotated[
+        bool,
+        Field(description="If True, include full JSON parameter schemas; default False returns compact signatures."),
+    ] = False,
 ) -> List[Dict[str, Any]]:
     """
-    Search for tools across all available MCP servers using natural language keywords.
-    Returns compact signatures by default (saving context tokens), or full schemas when detail=True.
+    Search for child tools across available MCP servers by keyword (read-only).
 
-    Args:
-        query: Search keywords (e.g. 'read excel range', 'postgres table ddl', 'git branch').
-        server: Optional server filter (e.g. 'excel', 'db', 'git', 'ssh', 'tsc', 'arch').
-        limit: Maximum number of matching tools to return (default: 10).
-        detail: If True, includes full JSON parameter schemas. Default False returns compact signatures.
+    Returns compact signatures by default to conserve context tokens (up to 25 matches). Set
+    detail=True to include full JSON parameter schemas. Returns an empty list if no tools match or
+    if the filtered server is unknown.
+
+    Use list_servers to browse available servers and tool counts, and use describe_tool once you
+    already know a tool's name and want its complete parameter schema.
     """
     return catalog_search_tools(query=query, server=server, limit=limit, detail=detail)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def describe_tool(
-    name: Optional[str] = None,
-    server: Optional[str] = None,
-    tool_name: Optional[str] = None,
-    tool: Optional[str] = None,
+    name: Annotated[
+        Optional[str],
+        Field(description="Tool name to describe (e.g. 'read_query', 'get_workbook_info'), or dot notation ('db.read_query')."),
+    ] = None,
+    server: Annotated[
+        Optional[str],
+        Field(description="Optional target server name. Auto-resolved when unique; required when a tool name exists on multiple servers or under a restricted tool allowlist."),
+    ] = None,
+    tool_name: Annotated[
+        Optional[str],
+        Field(description="Legacy alias for 'name'."),
+    ] = None,
+    tool: Annotated[
+        Optional[str],
+        Field(description="Legacy alias for 'name'."),
+    ] = None,
 ) -> Dict[str, Any]:
     """
-    Get full parameter schema, data types, required fields, and docstring for a specific tool.
-    Pass the server name when a tool exists on multiple servers. Use search_tools for discovery.
+    Get the full parameter schema, data types, required fields, and docstring for one child tool (read-only).
 
-    Args:
-        name: The tool name to describe (e.g. 'read_query', 'get_workbook_info', 'ssh_exec').
-        server: Optional target server name. Auto-resolved from catalog if omitted.
-        tool_name: Alias for name.
-        tool: Alias for name.
+    Use search_tools first when you do not yet know the tool name. Skip this call if the tool's
+    schema is already in context, and use call_tool to execute it.
+
+    Error & ambiguity behavior:
+      - Missing name returns {'error': ...}.
+      - Passing a server name as 'name' returns a notice with sample tools for that server.
+      - Ambiguous tool name with omitted 'server' returns {'error': ..., 'candidate_servers': [...]}.
+      - Unknown tool or server returns {'error': ...} pointing back to search_tools.
     """
     raw_tool = name or tool_name or tool
     if not raw_tool:
@@ -890,36 +1129,55 @@ def _extract_tool_payload(res: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
 def call_tool(
-    name: Optional[str] = None,
-    arguments: Optional[Union[Dict[str, Any], str]] = None,
-    server: Optional[str] = None,
-    tool_name: Optional[str] = None,
-    tool: Optional[str] = None,
+    name: Annotated[
+        Optional[str],
+        Field(description="Child tool name (e.g. 'read_query', 'preview_sheet') or dot notation ('db.read_query'). Use search_tools to discover names."),
+    ] = None,
+    arguments: Annotated[
+        Optional[Union[Dict[str, Any], str]],
+        Field(description="Dictionary of tool arguments (or a JSON object string) matching the child tool's schema."),
+    ] = None,
+    server: Annotated[
+        Optional[str],
+        Field(description="Optional target server name (e.g. 'db', 'excel', 'git', 'ssh', 'tsc', 'arch'). Required when a tool exists on multiple servers."),
+    ] = None,
+    tool_name: Annotated[
+        Optional[str],
+        Field(description="Legacy alias for 'name'."),
+    ] = None,
+    tool: Annotated[
+        Optional[str],
+        Field(description="Legacy alias for 'name'."),
+    ] = None,
     ctx: Optional[Context] = None,
 ) -> Any:
     """
-    Execute a tool dynamically on a target MCP server with smart auto-routing and context stack inheritance.
-    Spawns the child server process on-demand if not already running,
-    forwards the execution, and returns structured results with context protection.
-    Automatically normalizes parameter aliases and camelCase names.
+    Execute a single child tool on a target MCP server with auto-routing and session context injection.
 
-    Routing & Context:
-    - If 'server' is omitted, 'call_tool' resolves a unique match from the tool catalog.
-    - If a tool exists on multiple servers, specify 'server' explicitly.
-    - Child servers are started on demand and reused automatically.
-    - Contextual parameters ('connection', 'host', 'workspace', 'workbook') are auto-injected from session context.
-    - Supports dot notation (e.g. 'db.read_query', 'excel.preview_sheet').
-    - Accepts 'name' (primary) as well as legacy aliases ('tool_name', 'tool').
-    - Sessions are isolated via transport-level session identity to prevent multi-agent crosstalk.
+    Starts or reuses the child server on demand, normalizes parameter aliases/camelCase, and enforces
+    per-tool permission mode (read_only vs read_write) and active scope rules before dispatch. Side
+    effects, idempotency, and destructiveness depend on the invoked child tool.
 
-    Args:
-        name: The tool name to execute (e.g. 'read_query', 'preview_sheet', 'get_workbook_info'). Use search_tools to discover names.
-        arguments: Dictionary of arguments matching the tool's parameter schema.
-        server: Optional target server name (e.g. 'db', 'excel', 'word', 'tsc', 'ssh', 'git', 'arch').
-        tool_name: Alias for name.
-        tool: Alias for name.
+    Return shape & errors:
+      - Returns the child server's MCP tool result (dict with content/structuredContent/isError).
+      - Oversized results automatically spill to a durable artifact handle (read with read_artifact).
+      - Authorization denials, invalid JSON arguments, unknown servers/tools, or child transport
+        failures return {'isError': True, 'error': ...}.
+
+    Routing & siblings:
+      - Omitting 'server' auto-resolves only when the tool name matches a single server.
+      - Use parallel_execute instead to run multiple independent or dependency-linked calls in one
+        round trip, and use run_workflow for saved multi-step recipes.
+      - Use search_tools / describe_tool to discover names and schemas before calling unfamiliar tools.
     """
     # Defensive recovery for legacy positional invocations: call_tool(server, tool, args)
     if isinstance(server, (dict, list)) and isinstance(arguments, str) and isinstance(name, str):
@@ -1288,78 +1546,143 @@ def call_tool(
     return res
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def read_artifact(
-    handle: str,
-    offset: int = 0,
-    limit: int = 50,
-    query: Optional[str] = None,
-    char_offset: int = 0,
+    handle: Annotated[
+        str,
+        Field(description="Artifact handle matching 'art_YYYYMMDD_<token>' returned by an oversized tool result."),
+    ],
+    offset: Annotated[
+        int,
+        Field(description="0-based record/line offset to start reading from (negative values clamp to 0; out-of-range returns empty items)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum records/lines to return (default: 50; clamped to 1-100)."),
+    ] = 50,
+    query: Annotated[
+        Optional[str],
+        Field(description="Optional case-insensitive substring filter applied across records/lines."),
+    ] = None,
+    char_offset: Annotated[
+        int,
+        Field(description="0-based character offset within the first returned line to resume a truncated long line (default: 0)."),
+    ] = 0,
 ) -> Dict[str, Any]:
     """
-    Page through or inspect large result payloads spilled to an artifact file.
-    Protects LLM context from token blowouts while allowing access to entire datasets.
+    Page through or search a large tool result payload spilled to a gateway artifact file (read-only).
 
-    Args:
-        handle: The artifact handle (e.g. 'art_20261112_f91a2b').
-        offset: Record/line offset to start reading from (default: 0).
-        limit: Maximum number of records/lines to retrieve (default: 50).
-        query: Optional case-insensitive substring search across records.
-        char_offset: Optional character offset within the first line for continuing a truncated long line (default: 0).
+    Requires an authenticated principal matching the owning session and principal. Use this only for
+    gateway artifact handles (not child server URIs — use read_server_resource for those).
+
+    Error & edge-case behavior:
+      - Invalid handle format, missing/expired artifacts, or ownership mismatch return {'isError': True, 'error': ...}.
+      - Out-of-range offset returns an empty items list with returned_items=0 and has_more=False.
     """
     from mcp_win_stdio.core.artifacts import read_artifact_payload
 
     return read_artifact_payload(handle=handle, offset=offset, limit=limit, query=query, char_offset=char_offset)
 
 
-@mcp.tool()
-def list_workflows(scope: str = "all") -> List[Dict[str, Any]]:
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def list_workflows(
+    scope: Annotated[
+        str,
+        Field(description="Scope filter: 'all' (default), 'project' (.mws/workflows/), or 'global' (~/.mcp-win-stdio/workflows/)."),
+    ] = "all",
+) -> List[Dict[str, Any]]:
     """
-    List all reusable custom workflows discovered in the current workspace (.mws/workflows/)
-    and global user configuration (~/.mcp-win-stdio/workflows/).
+    List reusable custom workflows saved in project and/or global scope (read-only).
 
-    Args:
-        scope: Filter by scope: 'all' (default), 'project', or 'global'.
+    Filters out scopes not visible under the caller's active scope policy. An invalid scope or a
+    request with no accessible scopes is denied by gateway authorization before execution.
+
+    Use this tool to discover workflow names before calling run_workflow, save_workflow, or
+    delete_workflow.
     """
     return core_list_workflows(scope=scope, allowed_scopes=get_visible_workflow_scopes())
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def save_workflow(
-    name: str,
-    definition: Dict[str, Any],
-    scope: str = "project",
+    name: Annotated[
+        str,
+        Field(description="Unique workflow identifier (normalized to lowercase [a-z0-9_-]; e.g. 'deploy_staging')."),
+    ],
+    definition: Annotated[
+        Dict[str, Any],
+        Field(description="Workflow dict with required non-empty 'steps' list (each step needs 'server', 'tool', and optional 'arguments' with {{ param }} templating) plus optional 'title', 'description', and 'parameters'."),
+    ],
+    scope: Annotated[
+        str,
+        Field(description="Target scope: 'project' (default, .mws/workflows/<name>.json) or 'global' (~/.mcp-win-stdio/workflows/<name>.json)."),
+    ] = "project",
 ) -> Dict[str, Any]:
     """
-    Save a custom multi-step workflow recipe for future zero-latency execution.
-    Composite workflows allow agents and users to chain multiple MCP tools together without
-    burning context or waiting for round-trip LLM turns.
+    Save a custom multi-step workflow recipe to disk for reuse with run_workflow.
 
-    Args:
-        name: Unique workflow identifier (e.g. 'deploy_staging', 'sync_master_data').
-        definition: Workflow dictionary containing 'title', 'description', 'parameters', and 'steps'.
-                    Each step must specify 'server', 'tool', and 'arguments' (with optional {{ param }} templating).
-        scope: Where to store: 'project' (default, in .mws/workflows/) or 'global' (in ~/.mcp-win-stdio/workflows/).
+    Requires read_write mode and explicit authorization for the target scope ('project' or 'global').
+    Overwrite warning: saving under an existing workflow name silently replaces the existing JSON
+    file in that scope without prompting. Invalid names, definitions, or missing step fields raise
+    ValueError.
+
+    Use list_workflows first to inspect existing names, use run_workflow to execute a saved recipe,
+    and use parallel_execute instead for one-off ad-hoc batches that do not need persistence.
     """
     return core_save_workflow(name=name, definition=definition, scope=scope)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
 def parallel_execute(
-    calls: List[Dict[str, Any]],
+    calls: Annotated[
+        List[Dict[str, Any]],
+        Field(description="Ordered list of 1-32 call objects: {id, server, tool, arguments?, depends_on?}. 'id' must match [A-Za-z][A-Za-z0-9_-]{0,63} and be unique; 'depends_on' lists earlier call IDs."),
+    ],
     ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """
-    Execute a bounded batch of independent or dependency-linked child tool calls.
+    Execute a bounded DAG batch (1-32 calls) of independent or dependency-linked child tool calls.
 
-    Calls run through the existing workflow DAG scheduler. Cross-server calls may
-    overlap; same-server calls overlap only when their exact tool policies allow it.
-    Unknown tools remain serialized. Every child call is dispatched through call_tool
-    so permissions, scopes, session context, and concurrency policy are checked independently.
+    Cross-server calls may overlap; same-server calls overlap only when their exact tool policies
+    are audited parallel-safe (unknown tools stay serialized). Every child call is dispatched
+    through call_tool, enforcing permissions, scopes, session context, and concurrency policy.
 
-    Args:
-        calls: Ordered call declarations with id, server, tool, optional arguments,
-               and optional depends_on list of earlier call IDs. Maximum 32 calls.
+    Failure & partial-execution behavior:
+      - Preflight validation rejects unknown servers/tools, duplicate IDs, unsupported fields, or
+        invalid dependencies before any call runs (status='preflight_failed').
+      - At runtime, independent calls continue if another call fails (halt_on_failure=False).
+      - Calls whose depends_on target failed are NOT dispatched and are marked status='skipped'.
+      - Top-level status is 'success', 'partial', or 'failed', with per-call results retained.
+
+    Use call_tool for a single call, and use run_workflow for executing a saved reusable workflow.
     """
     if not isinstance(calls, list) or not calls:
         return {"status": "error", "error": "'calls' must be a non-empty list."}
@@ -1493,22 +1816,40 @@ def parallel_execute(
     }
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+)
 def run_workflow(
-    name: str,
-    parameters: Optional[Dict[str, Any]] = None,
-    dry_run: bool = False,
+    name: Annotated[
+        str,
+        Field(description="Name of the saved workflow to execute. Use list_workflows to discover available names."),
+    ],
+    parameters: Annotated[
+        Optional[Dict[str, Any]],
+        Field(description="Optional dictionary of parameter values substituted into {{ param }} placeholders."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        Field(description="If True, resolve variables and return the projected execution plan without invoking any child tools."),
+    ] = False,
     ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """
-    Execute a saved multi-step composite workflow in a single atomic invocation.
-    Pipes variables and step outputs forward, halts safely on failure, supports
-    recovery steps, dry_run previews, and returns a full execution trace with timing metrics.
+    Execute a saved multi-step composite workflow and return its execution trace and timing metrics.
 
-    Args:
-        name: Name of the workflow to execute.
-        parameters: Optional dictionary of parameter values to pass into the workflow.
-        dry_run: If True, resolves variables and returns the projected execution plan without invoking tools.
+    Pipes variables and step outputs forward, halts safely on failure, supports recovery steps, and
+    checks scope authorization against the resolved workflow's scope ('project' or 'global'). Each
+    step dispatches through call_tool, so permissions, side effects, and idempotency depend on the
+    underlying tools. Oversized traces spill to an artifact readable with read_artifact.
+
+    Returns {'isError': True, 'status': 'error', 'error': ...} if the workflow is not found,
+    invalid, or denied by scope policy. Use call_tool or parallel_execute instead for ad-hoc calls
+    that are not saved with save_workflow.
     """
     from mcp_win_stdio.core.workflows import load_workflow as core_load_workflow
 
@@ -1560,19 +1901,45 @@ def run_workflow(
     return wf_res
 
 
-@mcp.tool()
-def delete_workflow(name: str, scope: Optional[str] = None) -> Dict[str, Any]:
+@mcp.tool(
+    annotations=_tool_annotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
+def delete_workflow(
+    name: Annotated[
+        str,
+        Field(description="Exact workflow name (case-insensitive) whose <name>.json file will be permanently deleted."),
+    ],
+    scope: Annotated[
+        Optional[str],
+        Field(description="Scope to delete from: 'project' or 'global'. Required for scoped/restricted callers; when omitted (or 'all') by an unrestricted caller, matching files in BOTH project and global scopes are permanently deleted."),
+    ] = None,
+) -> Dict[str, Any]:
     """
-    Delete a saved custom workflow.
+    PERMANENTLY delete a saved custom workflow JSON file from disk (IRREVERSIBLE).
 
-    Args:
-        name: Name of the workflow to delete.
-        scope: Optional scope filter ('project' or 'global').
+    Warning: removal uses file unlink with no recycle bin or undo. If a workflow name is missing,
+    the call is a no-op returning {'deleted': False, ...}. In-flight executions already loaded into
+    memory are not aborted, but subsequent run_workflow calls will fail with not found.
+
+    Permissions & scope resolution:
+      - Requires read_write mode (denied in read_only mode).
+      - Scoped/restricted callers MUST pass explicit scope='project' or scope='global' (omitting
+        scope or passing 'all' is denied).
+      - Unrestricted callers omitting scope (or passing 'all') delete matching <name>.json files
+        from BOTH project (.mws/workflows/) and global (~/.mcp-win-stdio/workflows/) directories.
+
+    Confirm the workflow name and scope with list_workflows before deleting. Use save_workflow to
+    replace an existing workflow in place, or run_workflow to execute one.
     """
     return core_delete_workflow(name=name, scope=scope)
 
 
-_DYNAMIC_SUMMARY_MARKER = "\n\nInstalled servers available via mws:\n"
+_DYNAMIC_SUMMARY_MARKER = "\n\nInstalled servers at startup: "
 
 
 def _apply_dynamic_tool_descriptions() -> None:
@@ -1589,10 +1956,10 @@ def _apply_dynamic_tool_descriptions() -> None:
     if not isinstance(tools_map, dict):
         return
 
-    compact_lines = [f"- {name}: {desc}" for name, desc in summaries]
+    server_names = ", ".join(name for name, _ in summaries)
     if omitted > 0:
-        compact_lines.append(f"- ... (+{omitted} more; call list_servers)")
-    compact_block = _DYNAMIC_SUMMARY_MARKER + "\n".join(compact_lines)
+        server_names += f", ... (+{omitted} more)"
+    compact_block = f"{_DYNAMIC_SUMMARY_MARKER}{server_names}."
 
     tool_obj = tools_map.get("list_servers")
     if tool_obj is not None and hasattr(tool_obj, "description"):

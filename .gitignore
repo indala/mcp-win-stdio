@@ -28,7 +28,7 @@ MANIFEST
 api.txt
 pypi-api.txt
 
-
+article/
 pip-log.txt
 pip-delete-this-directory.txt
 pypi api.txt

@@ -126,14 +126,29 @@ def print_dashboard() -> None:
 
 
 def print_server_list() -> None:
-    """Print a clean, beautifully formatted inventory of built-in servers and custom plugins."""
+    """Print a clean, beautifully formatted inventory of built-in servers, custom plugins, and foreign MCPs."""
     import textwrap
 
+    from mcp_win_stdio.server.config import load_foreign_mcp_servers
+
     servers = list_available_servers()
+    foreign_error: Optional[str] = None
+    try:
+        raw_foreign = load_foreign_mcp_servers()
+        foreign_servers = {
+            name: spec
+            for name, spec in sorted(raw_foreign.items())
+            if isinstance(spec, dict)
+        }
+    except Exception as exc:
+        foreign_servers = {}
+        foreign_error = str(exc)
+
+    total_count = len(servers) + len(foreign_servers)
     term_width = min(shutil.get_terminal_size(fallback=(80, 24)).columns, 88)
 
     print("\n" + "=" * term_width)
-    print(f"   📦  MCP Server Inventory ({len(servers)} Available)")
+    print(f"   📦  MCP Server Inventory ({total_count} Available)")
     print("=" * term_width)
 
     for name, server in servers.items():
@@ -156,10 +171,43 @@ def print_server_list() -> None:
         if not is_inst:
             print(f"    → Install: mws install {name}")
 
+    if foreign_error:
+        print(f"\n  ⚠ Foreign MCP servers could not be loaded: {foreign_error}")
+    elif foreign_servers:
+        print("\n" + "-" * term_width)
+        print(f"   🌐  Foreign MCP Servers ({len(foreign_servers)} Registered)")
+        print("-" * term_width)
+        for name, spec in foreign_servers.items():
+            is_disabled = spec.get("disabled") is True
+            status_badge = "[Disabled]" if is_disabled else "[Enabled]"
+            bullet = "○" if is_disabled else "●"
+            cmd = str(spec.get("command", "") or "").strip()
+            s_args = _format_redacted_args(list(spec.get("args") or []))
+            cmd_line = f"{cmd} {s_args}".strip()
+            raw_desc = str(spec.get("description", "") or "").strip().replace("\n", " ")
+
+            print(f"\n  {bullet} {name:<14} {status_badge:<16} • Foreign MCP")
+            if raw_desc:
+                for line in textwrap.wrap(raw_desc, width=max(term_width - 6, 40)):
+                    print(f"    {line}")
+            if cmd_line:
+                for line in textwrap.wrap(f"cmd: {cmd_line}", width=max(term_width - 6, 40)):
+                    print(f"    {line}")
+            if is_disabled:
+                print(f"    → Enable: mws mcp enable {name}")
+
     print("\n" + "-" * term_width)
-    print(f" Total: {len(servers)} servers available. All accessible via 'mws server'.")
+    if foreign_servers:
+        print(
+            f" Total: {total_count} servers available "
+            f"({len(servers)} built-in/plugin, {len(foreign_servers)} foreign). "
+            "All accessible via 'mws server'."
+        )
+    else:
+        print(f" Total: {len(servers)} servers available. All accessible via 'mws server'.")
     print(" 💡 Tips:")
     print("   • Run 'mws' for the interactive home dashboard.")
+    print("   • Run 'mws mcp list' or 'mws mcp add' to manage foreign MCP servers.")
     print("   • Run 'mws guide <server>' for tool documentation and copy-paste configs.")
     print("   • Run 'mws server' to start the unified on-demand gateway.")
     print("=" * term_width + "\n")
@@ -4369,7 +4417,7 @@ def main() -> None:
     sub_doctor.set_defaults(func=cmd_doctor)
 
     # 6. list: server inventory
-    sub_list = subparsers.add_parser("list", help="Show built-in servers and custom plugins with install status")
+    sub_list = subparsers.add_parser("list", help="Show built-in servers, custom plugins, and foreign MCP servers")
     sub_list.set_defaults(func=cmd_list)
 
     # 7. status: project environment readiness

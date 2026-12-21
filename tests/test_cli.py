@@ -132,6 +132,50 @@ def test_server_list_is_focused_inventory(monkeypatch):
     assert "Quick Commands" not in rendered
 
 
+def test_print_server_list_includes_foreign_mcp_servers(monkeypatch):
+    servers = {
+        "db": {
+            "is_installed": True,
+            "tools_count": 37,
+            "is_builtin": True,
+            "description": "37 tools: Database tools",
+        }
+    }
+    foreign = {
+        "hostinger-dns": {
+            "command": "npx",
+            "args": ["-y", "hostinger-api-mcp@latest", "--token", "super-secret"],
+            "description": "Manage DNS zones",
+        },
+        "old-mcp": {
+            "command": "node",
+            "args": ["server.js"],
+            "disabled": True,
+        },
+    }
+    monkeypatch.setattr("mcp_win_stdio.cli.list_available_servers", lambda: servers)
+    monkeypatch.setattr(
+        "mcp_win_stdio.server.config.load_foreign_mcp_servers",
+        lambda: foreign,
+    )
+
+    output = io.StringIO()
+    with redirect_stdout(output):
+        print_server_list()
+
+    rendered = output.getvalue()
+    assert "MCP Server Inventory (3 Available)" in rendered
+    assert "Foreign MCP Servers (2 Registered)" in rendered
+    assert "hostinger-dns" in rendered
+    assert "[Enabled]" in rendered
+    assert "Manage DNS zones" in rendered
+    assert "super-secret" not in rendered
+    assert "old-mcp" in rendered
+    assert "[Disabled]" in rendered
+    assert "mws mcp enable old-mcp" in rendered
+    assert "1 built-in/plugin, 2 foreign" in rendered
+
+
 def test_all_servers_import():
     from mcp_win_stdio.db.server import mcp as db_mcp
     from mcp_win_stdio.excel.server import mcp as excel_mcp
