@@ -28,7 +28,7 @@ export default function OpenGraphImage() {
               width: "52px",
               height: "52px",
               borderRadius: "14px",
-              background: "linear-gradient(135deg, #0284c7, #059669)",
+              background: "linear-gradient(135deg, #00d4ff, #2563eb 55%, #7c6af6)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
