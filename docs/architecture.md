@@ -491,7 +491,7 @@ identity fields or shared mutable authorization state.
 
 ## 16. Built-in child-server portfolio
 
-The repository documents 11 independently packaged child servers, with 243
+The repository documents 11 independently packaged child servers, with 253
 built-in tools in the documented inventory. The inventory excludes the 18 MWS
 gateway meta-tools and any foreign MCP tools. Counts may change as packages
 evolve; the live catalog is authoritative for a running installation.

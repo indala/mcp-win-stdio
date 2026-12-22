@@ -46,7 +46,7 @@ def test_discovery():
     assert "terminal" in servers
 
     assert servers["excel"]["tools_count"] == 45
-    assert servers["word"]["tools_count"] == 20
+    assert servers["word"]["tools_count"] == 30
     assert servers["explorer"]["tools_count"] == 16
     assert servers["tsc"]["tools_count"] == 12
     assert servers["db"]["tools_count"] == 37

@@ -8,15 +8,33 @@ Run separately from mocked unit tests:
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
 
 import docx
 import pytest
-
 from mcp_win_stdio.word.rendering.word_com import (
     export_docx_to_pdf_com,
     get_word_com_version,
+)
+
+
+def _is_word_com_available() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application\CLSID"):
+            return True
+    except OSError:
+        return False
+
+
+pytestmark = pytest.mark.skipif(
+    not _is_word_com_available(),
+    reason="Microsoft Word COM (Word.Application) is not installed on this machine",
 )
 
 
