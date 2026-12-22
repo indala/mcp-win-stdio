@@ -12,7 +12,7 @@ import ipaddress
 import re
 import ssl
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, List, Tuple
 
 import httpcore
@@ -73,7 +73,7 @@ def _create_ephemeral_https_server(tmp_path, hostname: str, handler_cls: type[Ba
         )
     )
 
-    srv = HTTPServer(("127.0.0.1", 0), handler_cls)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
     srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     srv_ctx.load_cert_chain(str(cert_path), str(key_path))
@@ -249,6 +249,9 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
                 data, _ = await fetch_ssrf_safe_json(
                     f"https://cimd.example.test:{port}/valid.json",
                     transport=transport,
+                    connect_timeout=10.0,
+                    read_timeout=10.0,
+                    total_timeout=15.0,
                 )
                 assert data["client_id"] == "https://cimd.example.test/valid.json"
                 assert connected_targets[-1] == ("127.0.0.1", port)
@@ -258,6 +261,9 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
                     await fetch_ssrf_safe_json(
                         f"https://cimd.example.test:{port}/redirect.json",
                         transport=transport,
+                        connect_timeout=10.0,
+                        read_timeout=10.0,
+                        total_timeout=15.0,
                     )
 
                 # 3) Streaming size limit (>5 KB) aborts
@@ -265,6 +271,9 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
                     await fetch_ssrf_safe_json(
                         f"https://cimd.example.test:{port}/toolarge.json",
                         transport=transport,
+                        connect_timeout=10.0,
+                        read_timeout=10.0,
+                        total_timeout=15.0,
                     )
 
                 # 4) Non-JSON Content-Type rejected
@@ -272,6 +281,9 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
                     await fetch_ssrf_safe_json(
                         f"https://cimd.example.test:{port}/badtype.json",
                         transport=transport,
+                        connect_timeout=10.0,
+                        read_timeout=10.0,
+                        total_timeout=15.0,
                     )
             finally:
                 await transport.aclose()
@@ -279,6 +291,7 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
         asyncio.run(_run())
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_stage1_stream_lifecycle_closes_on_exception_and_cancellation():

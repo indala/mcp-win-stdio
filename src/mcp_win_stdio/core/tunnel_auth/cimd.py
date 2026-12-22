@@ -482,9 +482,9 @@ async def fetch_ssrf_safe_json(
         raise
     except (asyncio.TimeoutError, TimeoutError) as exc:
         raise CIMDFetchError(f"Total request timeout ({total_timeout}s) exceeded retrieving '{url}': {exc}") from exc
-    except httpx.TimeoutException as exc:
+    except (httpx.TimeoutException, httpcore.TimeoutException) as exc:
         raise CIMDFetchError(f"Timeout retrieving '{url}': {exc}") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpcore.NetworkError, httpcore.ProtocolError, httpcore.ProxyError) as exc:
         raise CIMDFetchError(f"HTTP error retrieving '{url}': {exc}") from exc
     finally:
         if owned_transport is not None:
