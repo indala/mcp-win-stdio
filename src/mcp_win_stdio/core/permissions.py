@@ -149,7 +149,8 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # terminal (1 safe read tool: listing session workspace aliases)
     ("terminal", "terminal_workspace_list"),
 
-    # word (11 tools)
+    # word (13 tools)
+    ("word", "find_text"),
     ("word", "get_document_images"),
     ("word", "get_document_layout"),
     ("word", "get_document_metadata"),
@@ -158,6 +159,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("word", "get_document_typography"),
     ("word", "get_headers_and_footers"),
     ("word", "get_paragraph_spacing_and_indentation"),
+    ("word", "inspect_document"),
     ("word", "inspect_revisions_and_comments"),
     ("word", "read_word_document"),
     ("word", "search_word_document"),
@@ -321,16 +323,24 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("terminal", "terminal_workspace_remove"),
     ("terminal", "terminal_workspace_select"),
 
-    # word (9 tools)
+    # word (17 tools)
     ("word", "add_heading"),
     ("word", "add_paragraph"),
+    ("word", "apply_document_edits"),
     ("word", "create_document"),
+    ("word", "delete_paragraph"),
+    ("word", "edit_hyperlink"),
     ("word", "edit_paragraph"),
     ("word", "export_to_pdf"),
     ("word", "fill_template"),
+    ("word", "format_paragraph"),
+    ("word", "format_text_range"),
     ("word", "insert_image"),
+    ("word", "insert_paragraph_at"),
     ("word", "insert_table"),
+    ("word", "move_paragraphs"),
     ("word", "replace_text"),
+    ("word", "replace_text_range"),
 }
 
 ALL_KNOWN_TOOLS: Set[Tuple[str, str]] = SAFE_READ_TOOLS | MUTATING_TOOLS

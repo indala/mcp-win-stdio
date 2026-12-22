@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from mcp_win_stdio.core.command_resolver import format_command_not_found_error, resolve_command
 from mcp_win_stdio.core.hub.lifecycle import ProcessInstance
 from mcp_win_stdio.core.hub.models import (
     LifecycleEvent,
@@ -201,7 +202,7 @@ class ProcessSupervisor:
 
             # Spawn child with CREATE_SUSPENDED (0x00000004) on Windows to eliminate assignment race conditions
             creationflags = 0x00000004 if job.is_supported else 0
-            cmd = [server_cfg.command, *server_cfg.args]
+            cmd = resolve_command(server_cfg.command, server_cfg.args, env=env)
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -211,6 +212,11 @@ class ProcessSupervisor:
                     env=env,
                     creationflags=creationflags,
                 )
+            except FileNotFoundError as fnf_exc:
+                err = format_command_not_found_error(server_cfg.command, fnf_exc)
+                safe_err = redact_sensitive_data(str(err))
+                instance.transition_to(ServerState.FAILED, reason=f"Spawn failed: {safe_err}")
+                raise err from fnf_exc
             except Exception as spawn_exc:
                 safe_err = redact_sensitive_data(str(spawn_exc))
                 instance.transition_to(ServerState.FAILED, reason=f"Spawn failed: {safe_err}")

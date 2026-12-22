@@ -106,6 +106,21 @@ mws = "mcp_win_stdio.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_win_stdio"]
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/website/node_modules",
+    "/website/.next",
+    "/website/out",
+    "/dist",
+    "/build",
+    "/.venv",
+    "/scratch",
+    "/articles",
+    "/.pytest_cache",
+    "/packages/*/dist",
+    "/packages/*/build",
+]
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

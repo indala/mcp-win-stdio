@@ -238,7 +238,7 @@ For full parameter schemas and examples, see [Complete MCP Servers & Tools Refer
 
 ### Word (`mcp-win-stdio-word`)
 - **Purpose & problem solved:** Automates structured `.docx` creation, layout/typography inspection, template filling, and PDF conversion.
-- **Capabilities & tools:** 20 tools including `create_document`, `read_word_document`, `get_document_metadata`, `get_document_outline`, `get_document_layout`, `get_document_typography`, `get_document_tables`, `get_document_images`, `get_headers_and_footers`, `get_paragraph_spacing_and_indentation`, `inspect_revisions_and_comments`, `add_heading`, `add_paragraph`, `edit_paragraph`, `insert_table`, `insert_image`, `replace_text`, `search_word_document`, `fill_template`, and `export_to_pdf`.
+- **Capabilities & tools:** 30 tools including `create_document`, `read_word_document`, `get_document_metadata`, `get_document_outline`, `get_document_layout`, `get_document_typography`, `get_document_tables`, `get_document_images`, `get_headers_and_footers`, `get_paragraph_spacing_and_indentation`, `inspect_revisions_and_comments`, `add_heading`, `add_paragraph`, `edit_paragraph`, `insert_table`, `insert_image`, `replace_text`, `search_word_document`, `fill_template`, `export_to_pdf`, `inspect_document`, `find_text`, `format_paragraph`, `format_text_range`, `replace_text_range`, `insert_paragraph_at`, `delete_paragraph`, `move_paragraphs`, `edit_hyperlink`, and `apply_document_edits`.
 - **Requirements:** `export_to_pdf` uses Word COM automation on Windows when Microsoft Word is installed.
 
 ### Multi-SSH (`mcp-win-stdio-ssh`)

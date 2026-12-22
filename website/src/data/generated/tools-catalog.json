@@ -2,8 +2,8 @@
   "generatedFrom": "docs/tools-reference.md",
   "version": "0.6.0",
   "totalServers": 11,
-  "totalDeclaredTools": 243,
-  "totalParsedTools": 243,
+  "totalDeclaredTools": 253,
+  "totalParsedTools": 253,
   "servers": [
     {
       "slug": "git",
@@ -787,7 +787,7 @@
       "slug": "word",
       "pkg": "mcp-win-stdio-word",
       "title": "Word MCP",
-      "declaredTools": 20,
+      "declaredTools": 30,
       "categories": [
         {
           "name": "Geometry & Layout",
@@ -866,6 +866,52 @@
           ]
         },
         {
+          "name": "Precision Editing & Transactions (v2)",
+          "summary": "`inspect_document`, `find_text`, `format_paragraph`, `format_text_range`, `replace_text_range`, `insert_paragraph_at`, `delete_paragraph`, `move_paragraphs`, `edit_hyperlink`, `apply_document_edits`.",
+          "tools": [
+            {
+              "name": "inspect_document",
+              "note": ""
+            },
+            {
+              "name": "find_text",
+              "note": ""
+            },
+            {
+              "name": "format_paragraph",
+              "note": ""
+            },
+            {
+              "name": "format_text_range",
+              "note": ""
+            },
+            {
+              "name": "replace_text_range",
+              "note": ""
+            },
+            {
+              "name": "insert_paragraph_at",
+              "note": ""
+            },
+            {
+              "name": "delete_paragraph",
+              "note": ""
+            },
+            {
+              "name": "move_paragraphs",
+              "note": ""
+            },
+            {
+              "name": "edit_hyperlink",
+              "note": ""
+            },
+            {
+              "name": "apply_document_edits",
+              "note": ""
+            }
+          ]
+        },
+        {
           "name": "Inspection & Conversion",
           "summary": "`read_word_document`, `search_word_document`, `get_document_outline`, `get_document_metadata`, `get_headers_and_footers`, `inspect_revisions_and_comments`, `export_to_pdf` (Word COM automation).",
           "tools": [
@@ -901,7 +947,7 @@
         }
       ],
       "notes": [],
-      "parsedTools": 20
+      "parsedTools": 30
     },
     {
       "slug": "explorer",

@@ -20,6 +20,32 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import nsmap
 from docx.shared import Inches, Pt, RGBColor
 
+import tempfile
+
+from mcp_win_stdio.word.engine.anchors import (
+    ensure_all_paragraph_ids,
+    get_paragraph_id,
+    resolve_paragraph,
+    resolve_paragraph_record,
+)
+from mcp_win_stdio.word.engine.text_mapping import (
+    iter_all_tables_recursive,
+    replace_paragraph_text_preserving_style,
+    replace_text_in_paragraph_preserving_runs,
+)
+from mcp_win_stdio.word.engine.locking import file_lock
+from mcp_win_stdio.word.engine.transaction import document_transaction, save_document_atomic
+from mcp_win_stdio.word.operations.editing import (
+    apply_document_edits_op,
+    find_text_op,
+    inspect_document_op,
+)
+from mcp_win_stdio.word.rendering.word_com import (
+    com_initialized,
+    convert_doc_to_docx_com,
+    export_docx_to_pdf_com,
+)
+
 # Register namespaces
 nsmap["wp"] = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 nsmap["a"] = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -64,34 +90,17 @@ def load_document(file_path: str) -> Any:
 
     if clean_path.lower().endswith(".doc") and not clean_path.lower().endswith(".docx"):
         try:
-            import pythoncom
-            import win32com.client
-
-            pythoncom.CoInitialize()
-            word = None
-            doc = None
+            fd, temp_docx = tempfile.mkstemp(prefix="mws_word_doc_", suffix=".docx")
+            os.close(fd)
             try:
-                word = win32com.client.Dispatch("Word.Application")
-                word.Visible = False
-                word.DisplayAlerts = False
-                doc = word.Documents.Open(clean_path)
-                temp_docx = clean_path + "x"
-                doc.SaveAs2(temp_docx, FileFormat=16)
-                doc.Close(False)
-                doc = None
+                convert_doc_to_docx_com(clean_path, temp_docx)
                 return docx.Document(temp_docx)
             finally:
-                if doc:
+                if os.path.exists(temp_docx):
                     try:
-                        doc.Close(False)
-                    except Exception:
+                        os.remove(temp_docx)
+                    except OSError:
                         pass
-                if word:
-                    try:
-                        word.Quit()
-                    except Exception:
-                        pass
-                pythoncom.CoUninitialize()
         except Exception as e:
             raise RuntimeError(f"Could not convert legacy .doc file using MS Word: {e}")
 
@@ -1215,44 +1224,53 @@ def search_word_document(
 
 @mcp.tool()
 def edit_paragraph(
-    file_path: str, paragraph_index: int, new_text: str, output_path: Optional[str] = None, overwrite: bool = False
+    file_path: str,
+    paragraph_index: Optional[int] = None,
+    new_text: str = "",
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    paragraph_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Safely edit the text of a specific paragraph (1-indexed) in a Word document, preserving its style and formatting.
+    Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing,
+    preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks.
+    Supports body paragraphs, tables (including nested tables), headers, and footers via
+    part-qualified anchors or persistent w14:paraId values.
 
     Args:
         file_path: Path to the .docx file.
-        paragraph_index: 1-based index of the paragraph to edit.
+        paragraph_index: 1-based index of the body paragraph to edit (kept for backward compatibility).
         new_text: Replacement text for the paragraph.
         output_path: Optional destination path to save modified document. If omitted and overwrite=True, modifies original file.
-        overwrite: Safety confirmation flag required if modifying the file directly without output_path.
+        overwrite: Safety confirmation flag required to overwrite the source file or an existing output_path.
+        paragraph_id: Optional persistent w14:paraId, part-qualified anchor, or temporary SYN-* selector from inspect_document.
     """
     try:
-        doc = load_document(file_path)
-        if paragraph_index < 1 or paragraph_index > len(doc.paragraphs):
-            return {
-                "error": f"Invalid paragraph_index {paragraph_index}. Document has {len(doc.paragraphs)} paragraphs (1-indexed)."
-            }
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            output_path=output_path,
+            overwrite=overwrite,
+        ) as tx:
+            doc = tx["doc"]
+            rec = resolve_paragraph_record(
+                doc,
+                paragraph_id=paragraph_id,
+                paragraph_index=paragraph_index,
+            )
+            resolved_idx, target_para = rec["paragraph_index"], rec["paragraph"]
+            res = replace_paragraph_text_preserving_style(target_para, new_text)
+            resolved_id = get_paragraph_id(target_para)
 
-        target_para = doc.paragraphs[paragraph_index - 1]
-        old_text = target_para.text
-
-        if target_para.runs:
-            target_para.runs[0].text = new_text
-            for extra_run in target_para.runs[1:]:
-                extra_run.text = ""
-        else:
-            target_para.text = new_text
-
-        save_dest = output_path if output_path else file_path
-        if not output_path and not overwrite:
-            return {"error": "Overwriting the original file requires 'overwrite=True' or specifying an 'output_path'."}
-
-        doc.save(save_dest)
+        old_text = res["old_text"]
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "file_path": os.path.abspath(save_dest),
-            "paragraph_index": paragraph_index,
+            "file_path": tx["destination_path"],
+            "part": rec["part"],
+            "paragraph_index": resolved_idx,
+            "paragraph_id": resolved_id,
+            "revision_hash": commit.get("revision_hash"),
             "old_text_preview": old_text[:100] + ("..." if len(old_text) > 100 else ""),
             "new_text_preview": new_text[:100] + ("..." if len(new_text) > 100 else ""),
         }
@@ -1284,39 +1302,44 @@ def insert_table(
         if not headers:
             return {"error": "Headers list cannot be empty."}
 
-        doc = load_document(file_path)
-        num_cols = len(headers)
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            output_path=output_path,
+            overwrite=overwrite,
+        ) as tx:
+            doc = tx["doc"]
+            num_cols = len(headers)
 
-        if len(rows) > 500:
-            return {"error": "Maximum 500 rows allowed per insert_table call to prevent corruption/bloat."}
+            if len(rows) > 500:
+                return {"error": "Maximum 500 rows allowed per insert_table call to prevent corruption/bloat."}
 
-        table = doc.add_table(rows=1 + len(rows), cols=num_cols)
-        try:
-            table.style = style
-        except Exception:
-            pass
+            table = doc.add_table(rows=1 + len(rows), cols=num_cols)
+            try:
+                table.style = style
+            except Exception:
+                pass
 
-        hdr_cells = table.rows[0].cells
-        for col_idx, header_text in enumerate(headers):
-            hdr_cells[col_idx].text = str(header_text)
+            hdr_cells = table.rows[0].cells
+            for col_idx, header_text in enumerate(headers):
+                hdr_cells[col_idx].text = str(header_text)
 
-        for row_idx, row_data in enumerate(rows):
-            row_cells = table.rows[row_idx + 1].cells
-            for col_idx in range(num_cols):
-                val = row_data[col_idx] if col_idx < len(row_data) else ""
-                row_cells[col_idx].text = str(val)
+            for row_idx, row_data in enumerate(rows):
+                row_cells = table.rows[row_idx + 1].cells
+                for col_idx in range(num_cols):
+                    val = row_data[col_idx] if col_idx < len(row_data) else ""
+                    row_cells[col_idx].text = str(val)
 
-        save_dest = output_path if output_path else file_path
-        if not output_path and not overwrite:
-            return {"error": "Overwriting the original file requires 'overwrite=True' or specifying an 'output_path'."}
+            table_idx = len(doc.tables)
 
-        doc.save(save_dest)
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "file_path": os.path.abspath(save_dest),
+            "file_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
             "columns": num_cols,
             "rows_inserted": len(rows),
-            "table_index": len(doc.tables),
+            "table_index": table_idx,
         }
     except Exception as e:
         return {"error": str(e)}
@@ -1337,6 +1360,7 @@ def inspect_revisions_and_comments(file_path: str, max_items: int = 50) -> Dict[
         comments = []
         insertions = []
         deletions = []
+        warnings = []
 
         # 1. Search for comments in docx package parts
         try:
@@ -1344,7 +1368,11 @@ def inspect_revisions_and_comments(file_path: str, max_items: int = 50) -> Dict[
 
             for part in doc.part.package.parts:
                 if "comments" in part.partname:
-                    root = ET.fromstring(part.blob)
+                    try:
+                        root = ET.fromstring(part.blob)
+                    except Exception as parse_err:
+                        warnings.append(f"Failed to parse comments part '{part.partname}': {parse_err}")
+                        continue
                     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
                     for c_elem in root.findall(".//w:comment", ns):
                         cid = c_elem.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id", "")
@@ -1354,8 +1382,8 @@ def inspect_revisions_and_comments(file_path: str, max_items: int = 50) -> Dict[
                         comments.append({"id": cid, "author": author, "date": date, "text": text[:200]})
                         if len(comments) >= safe_max:
                             break
-        except Exception:
-            pass
+        except Exception as err:
+            warnings.append(f"Failed to inspect comments parts: {err}")
 
         # 2. Search for tracked changes in body elements
         try:
@@ -1371,10 +1399,10 @@ def inspect_revisions_and_comments(file_path: str, max_items: int = 50) -> Dict[
                 text = "".join(d.itertext()).strip()
                 if text:
                     deletions.append({"author": author, "date": date, "text": text[:150]})
-        except Exception:
-            pass
+        except Exception as err:
+            warnings.append(f"Failed to inspect tracked changes: {err}")
 
-        return {
+        result: Dict[str, Any] = {
             "file_path": os.path.abspath(file_path),
             "total_comments": len(comments),
             "total_insertions": len(insertions),
@@ -1383,6 +1411,9 @@ def inspect_revisions_and_comments(file_path: str, max_items: int = 50) -> Dict[
             "tracked_insertions": insertions,
             "tracked_deletions": deletions,
         }
+        if warnings:
+            result["warnings"] = warnings
+        return result
     except Exception as e:
         return {"error": str(e)}
 
@@ -1449,15 +1480,17 @@ def create_document(
             doc.core_properties.title = title
             doc.add_heading(title, level=0)
 
-        doc.save(abs_path)
+        with file_lock(abs_path):
+            commit = save_document_atomic(doc, abs_path, validate=True)
         return {
             "status": "success",
-            "file_path": abs_path,
+            "file_path": commit["file_path"],
+            "revision_hash": commit["revision_hash"],
             "title": title,
             "paper_size": paper_size,
             "orientation": orientation,
             "margin_inches": margin_inches,
-            "file_size_bytes": os.path.getsize(abs_path),
+            "file_size_bytes": os.path.getsize(commit["file_path"]),
         }
     except Exception as e:
         return {"error": str(e)}
@@ -1498,50 +1531,56 @@ def add_paragraph(
         line_spacing: Line spacing multiple (e.g. 1.0, 1.15, 1.5, 2.0).
     """
     try:
-        doc = load_document(file_path)
-        p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
-        run = p.add_run(text)
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            overwrite=True,
+        ) as tx:
+            doc = tx["doc"]
+            p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
+            run = p.add_run(text)
 
-        if font_name:
-            run.font.name = font_name
-        if font_size_pt:
-            run.font.size = Pt(font_size_pt)
-        if bold:
-            run.bold = True
-        if italic:
-            run.italic = True
-        if underline:
-            run.underline = True
-        if color_hex:
-            clean_hex = color_hex.lstrip("#")
-            if len(clean_hex) == 6:
-                r, g, b = int(clean_hex[0:2], 16), int(clean_hex[2:4], 16), int(clean_hex[4:6], 16)
-                run.font.color.rgb = RGBColor(r, g, b)
+            if font_name:
+                run.font.name = font_name
+            if font_size_pt:
+                run.font.size = Pt(font_size_pt)
+            if bold:
+                run.bold = True
+            if italic:
+                run.italic = True
+            if underline:
+                run.underline = True
+            if color_hex:
+                clean_hex = color_hex.lstrip("#")
+                if len(clean_hex) == 6:
+                    r, g, b = int(clean_hex[0:2], 16), int(clean_hex[2:4], 16), int(clean_hex[4:6], 16)
+                    run.font.color.rgb = RGBColor(r, g, b)
 
-        if alignment:
-            align_map = {
-                "center": WD_ALIGN_PARAGRAPH.CENTER,
-                "right": WD_ALIGN_PARAGRAPH.RIGHT,
-                "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
-                "left": WD_ALIGN_PARAGRAPH.LEFT,
-            }
-            if alignment.lower() in align_map:
-                p.alignment = align_map[alignment.lower()]
+            if alignment:
+                align_map = {
+                    "center": WD_ALIGN_PARAGRAPH.CENTER,
+                    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+                    "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+                    "left": WD_ALIGN_PARAGRAPH.LEFT,
+                }
+                if alignment.lower() in align_map:
+                    p.alignment = align_map[alignment.lower()]
 
-        pf = p.paragraph_format
-        if space_before_pt is not None:
-            pf.space_before = Pt(space_before_pt)
-        if space_after_pt is not None:
-            pf.space_after = Pt(space_after_pt)
-        if line_spacing is not None:
-            pf.line_spacing = line_spacing
+            pf = p.paragraph_format
+            if space_before_pt is not None:
+                pf.space_before = Pt(space_before_pt)
+            if space_after_pt is not None:
+                pf.space_after = Pt(space_after_pt)
+            if line_spacing is not None:
+                pf.line_spacing = line_spacing
+            para_index = len(doc.paragraphs) - 1
 
-        clean_path = os.path.abspath(file_path.strip("\"'"))
-        doc.save(clean_path)
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "file_path": clean_path,
-            "paragraph_index": len(doc.paragraphs) - 1,
+            "file_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
+            "paragraph_index": para_index,
             "text_length": len(text),
         }
     except Exception as e:
@@ -1559,18 +1598,32 @@ def add_heading(file_path: str, text: str, level: int = 1) -> Dict[str, Any]:
         level: Heading level from 0 (Title) to 9 (default: 1).
     """
     try:
-        doc = load_document(file_path)
         safe_level = max(0, min(9, int(level)))
-        doc.add_heading(text, level=safe_level)
-        clean_path = os.path.abspath(file_path.strip("\"'"))
-        doc.save(clean_path)
-        return {"status": "success", "file_path": clean_path, "heading": text, "level": safe_level}
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            overwrite=True,
+        ) as tx:
+            tx["doc"].add_heading(text, level=safe_level)
+        commit = tx["commit_result"] or {}
+        return {
+            "status": "success",
+            "file_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
+            "heading": text,
+            "level": safe_level,
+        }
     except Exception as e:
         return {"error": str(e)}
 
 
 @mcp.tool()
-def fill_template(template_path: str, output_path: str, replacements: Dict[str, str]) -> Dict[str, Any]:
+def fill_template(
+    template_path: str,
+    output_path: str,
+    replacements: Dict[str, str],
+    overwrite: bool = False,
+) -> Dict[str, Any]:
     """
     Populate a Word document template by replacing placeholder tags (e.g. {{client_name}}, {{date}}, {{total_amount}})
     across body paragraphs, tables, headers, and footers while preserving styles.
@@ -1579,51 +1632,57 @@ def fill_template(template_path: str, output_path: str, replacements: Dict[str, 
         template_path: Path to the source .docx template file.
         output_path: Destination path for the populated .docx file.
         replacements: Key-value dictionary of placeholders to replacement strings (e.g. {"{{client_name}}": "Acme Inc"}).
+        overwrite: Required True to overwrite an already-existing output_path or the template in place (default: False).
     """
     try:
-        doc = load_document(template_path)
         total_replaced = 0
 
-        def replace_in_p(p):
-            nonlocal total_replaced
-            for old_token, new_val in replacements.items():
-                if old_token in p.text:
-                    replaced_in_runs = False
-                    for run in p.runs:
-                        if old_token in run.text:
-                            run.text = run.text.replace(old_token, str(new_val))
-                            replaced_in_runs = True
-                            total_replaced += 1
-                    if not replaced_in_runs and old_token in p.text:
-                        p.text = p.text.replace(old_token, str(new_val))
-                        total_replaced += 1
+        with document_transaction(
+            template_path,
+            loader=load_document,
+            output_path=output_path,
+            overwrite=overwrite,
+        ) as tx:
+            doc = tx["doc"]
 
-        for p in doc.paragraphs:
-            replace_in_p(p)
+            def replace_in_p(p):
+                nonlocal total_replaced
+                for old_token, new_val in replacements.items():
+                    count = replace_text_in_paragraph_preserving_runs(
+                        p, old_token, str(new_val), match_case=True
+                    )
+                    total_replaced += count
 
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    for p in cell.paragraphs:
-                        replace_in_p(p)
+            for p in doc.paragraphs:
+                replace_in_p(p)
 
-        for sec in doc.sections:
-            for h in (sec.header, sec.first_page_header, sec.even_page_header):
-                if h:
-                    for p in h.paragraphs:
-                        replace_in_p(p)
-            for f in (sec.footer, sec.first_page_footer, sec.even_page_footer):
-                if f:
-                    for p in f.paragraphs:
-                        replace_in_p(p)
+            for table in iter_all_tables_recursive(doc):
+                seen_cells = set()
+                for row in table.rows:
+                    for cell in row.cells:
+                        cid = id(cell._tc)
+                        if cid in seen_cells:
+                            continue
+                        seen_cells.add(cid)
+                        for p in cell.paragraphs:
+                            replace_in_p(p)
 
-        dest = os.path.abspath(output_path.strip("\"'"))
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        doc.save(dest)
+            for sec in doc.sections:
+                for h in (sec.header, sec.first_page_header, getattr(sec, "even_page_header", None)):
+                    if h:
+                        for p in h.paragraphs:
+                            replace_in_p(p)
+                for f in (sec.footer, sec.first_page_footer, getattr(sec, "even_page_footer", None)):
+                    if f:
+                        for p in f.paragraphs:
+                            replace_in_p(p)
+
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "template_path": os.path.abspath(template_path),
-            "output_path": dest,
+            "template_path": tx["source_path"],
+            "output_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
             "placeholders_count": len(replacements),
             "total_replacements_applied": total_replaced,
         }
@@ -1633,45 +1692,73 @@ def fill_template(template_path: str, output_path: str, replacements: Dict[str, 
 
 @mcp.tool()
 def replace_text(
-    file_path: str, search_text: str, replace_text: str, match_case: bool = False, output_path: Optional[str] = None
+    file_path: str,
+    search_text: str,
+    replace_text: str,
+    match_case: bool = False,
+    output_path: Optional[str] = None,
+    overwrite: bool = True,
 ) -> Dict[str, Any]:
     """
-    Find and replace text across the entire Word document (paragraphs and tables).
+    Find and replace text across the entire Word document (body paragraphs, nested tables, headers, and footers)
+    using run-aware OOXML replacement that preserves unrelated formatting, hyperlinks, drawings, and bookmarks.
 
     Args:
         file_path: Path to the .docx document.
-        search_text: Substring to find.
+        search_text: Substring to find (works across run boundaries).
         replace_text: Replacement substring.
         match_case: Whether to match case sensitive (default: False).
-        output_path: Optional output path (overwrites file_path if omitted).
+        output_path: Optional output path (overwrites file_path if omitted and overwrite=True).
+        overwrite: Whether to allow modifying file_path in place when output_path is omitted (default: True).
     """
     try:
-        doc = load_document(file_path)
         replacements_count = 0
-        flags = 0 if match_case else re.IGNORECASE
-        pattern = re.compile(re.escape(search_text), flags)
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            output_path=output_path,
+            overwrite=overwrite,
+        ) as tx:
+            doc = tx["doc"]
 
-        def do_replace(p):
-            nonlocal replacements_count
-            if pattern.search(p.text):
-                count_in_p = len(pattern.findall(p.text))
-                p.text = pattern.sub(replace_text, p.text)
-                replacements_count += count_in_p
+            def do_replace(p):
+                nonlocal replacements_count
+                replacements_count += replace_text_in_paragraph_preserving_runs(
+                    p, search_text, replace_text, match_case=match_case
+                )
 
-        for p in doc.paragraphs:
-            do_replace(p)
+            for p in doc.paragraphs:
+                do_replace(p)
 
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    for p in cell.paragraphs:
-                        do_replace(p)
+            for table in iter_all_tables_recursive(doc):
+                seen_cells = set()
+                for row in table.rows:
+                    for cell in row.cells:
+                        cid = id(cell._tc)
+                        if cid in seen_cells:
+                            continue
+                        seen_cells.add(cid)
+                        for p in cell.paragraphs:
+                            do_replace(p)
 
-        dest = os.path.abspath((output_path or file_path).strip("\"'"))
-        doc.save(dest)
+            for sec in doc.sections:
+                for hf in (
+                    sec.header,
+                    sec.first_page_header,
+                    getattr(sec, "even_page_header", None),
+                    sec.footer,
+                    sec.first_page_footer,
+                    getattr(sec, "even_page_footer", None),
+                ):
+                    if hf:
+                        for p in hf.paragraphs:
+                            do_replace(p)
+
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "file_path": dest,
+            "file_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
             "search_text": search_text,
             "occurrences_replaced": replacements_count,
         }
@@ -1702,20 +1789,25 @@ def insert_image(
         if not os.path.exists(clean_img):
             return {"error": f"Image file not found: {clean_img}"}
 
-        doc = load_document(file_path)
-        w = Inches(width_inches) if width_inches else None
-        h = Inches(height_inches) if height_inches else None
+        with document_transaction(
+            file_path,
+            loader=load_document,
+            overwrite=True,
+        ) as tx:
+            doc = tx["doc"]
+            w = Inches(width_inches) if width_inches else None
+            h = Inches(height_inches) if height_inches else None
 
-        doc.add_picture(clean_img, width=w, height=h)
-        if caption:
-            p = doc.add_paragraph(caption, style="Caption")
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            doc.add_picture(clean_img, width=w, height=h)
+            if caption:
+                p = doc.add_paragraph(caption, style="Caption")
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-        dest = os.path.abspath(file_path.strip("\"'"))
-        doc.save(dest)
+        commit = tx["commit_result"] or {}
         return {
             "status": "success",
-            "file_path": dest,
+            "file_path": tx["destination_path"],
+            "revision_hash": commit.get("revision_hash"),
             "image_path": clean_img,
             "width_inches": width_inches,
             "height_inches": height_inches,
@@ -1747,21 +1839,12 @@ def export_to_pdf(file_path: str, output_pdf_path: Optional[str] = None) -> Dict
         os.makedirs(os.path.dirname(abs_pdf), exist_ok=True)
 
         try:
-            import win32com.client
-
-            word = win32com.client.DispatchEx("Word.Application")
-            word.Visible = False
-            word.DisplayAlerts = False
-            try:
-                wdoc = word.Documents.Open(abs_docx)
-                wdoc.SaveAs2(abs_pdf, FileFormat=17)  # 17 = wdFormatPDF
-                wdoc.Close(False)
-            finally:
-                word.Quit()
+            export_docx_to_pdf_com(abs_docx, abs_pdf)
         except Exception as com_err:
             try:
-                docx2pdf = __import__("docx2pdf")
-                docx2pdf.convert(abs_docx, abs_pdf)
+                with com_initialized():
+                    docx2pdf = __import__("docx2pdf")
+                    docx2pdf.convert(abs_docx, abs_pdf)
             except Exception:
                 return {
                     "status": "error",
@@ -1776,6 +1859,468 @@ def export_to_pdf(file_path: str, output_pdf_path: Optional[str] = None) -> Dict
         }
     except Exception as e:
         return {"status": "error", "error": str(e)}
+
+
+@mcp.tool()
+def inspect_document(
+    file_path: str,
+    max_elements: int = 100,
+    include_tables: bool = True,
+    include_headers_footers: bool = False,
+) -> Dict[str, Any]:
+    """
+    Inspect structured Word document elements with part-aware identity metadata and SHA-256 revision_hash.
+    Paragraphs with ``w14:paraId`` return ``id_type="persistent"`` (``is_persistent=True``).
+    Paragraphs lacking ``w14:paraId`` receive non-mutating temporary inspection selectors (``SYN-<hex>``,
+    ``id_type="temporary_selector"``, ``is_persistent=False``) that change when text or structure changes.
+
+    Args:
+        file_path: Path to the .docx or .doc file.
+        max_elements: Maximum elements to return (default: 100, max: 500).
+        include_tables: Whether to include body tables and nested tables (default: True).
+        include_headers_footers: Whether to include section header/footer paragraphs (default: False).
+    """
+    try:
+        return inspect_document_op(
+            file_path,
+            load_document,
+            max_elements=max_elements,
+            include_tables=include_tables,
+            include_headers_footers=include_headers_footers,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def find_text(
+    file_path: str,
+    search_text: str,
+    match_case: bool = False,
+    max_matches: int = 50,
+) -> Dict[str, Any]:
+    """
+    Search for text across run boundaries in body paragraphs, nested tables, headers, and footers,
+    returning exact character ranges [start, end), stable paragraph_id anchors, and surrounding context.
+
+    Args:
+        file_path: Path to the .docx or .doc file.
+        search_text: Text substring to find (matches seamlessly across split runs).
+        match_case: Case-sensitive search flag (default: False).
+        max_matches: Maximum matches to return (default: 50, max: 200).
+    """
+    try:
+        return find_text_op(file_path, load_document, search_text, match_case=match_case, max_matches=max_matches)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def format_paragraph(
+    file_path: str,
+    properties: Dict[str, Any],
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Apply partial paragraph formatting updates (alignment, line_spacing, space_before_pt, space_after_pt,
+    indents, keep_with_next, keep_together, page_break_before, widow_control, outline_level, style).
+    Omitted keys preserve existing values; null clears direct formatting to inherit from style; false explicitly disables booleans.
+
+    Args:
+        file_path: Path to the .docx file.
+        properties: Dictionary of paragraph formatting properties to update.
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based paragraph index (compatibility fallback).
+        output_path: Optional destination path for saving changes.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash from inspect_document for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {"operation": "format_paragraph", "properties": properties}
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def format_text_range(
+    file_path: str,
+    start: int,
+    end: int,
+    properties: Dict[str, Any],
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Format a character range [start, end) inside a paragraph across run boundaries without affecting text outside the range.
+    Supports bold, italic, underline, font_name, font_size_pt, color_hex, highlight, superscript, subscript,
+    strikethrough, all_caps, small_caps, and character_spacing_pt.
+
+    Args:
+        file_path: Path to the .docx file.
+        start: 0-based inclusive start character offset within the paragraph.
+        end: 0-based exclusive end character offset within the paragraph.
+        properties: Dictionary of run formatting properties to apply.
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based paragraph index (compatibility fallback).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {
+            "operation": "format_text_range",
+            "start": start,
+            "end": end,
+            "properties": properties,
+        }
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def replace_text_range(
+    file_path: str,
+    start: int,
+    end: int,
+    new_text: str,
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Replace a character range [start, end) inside a paragraph while preserving surrounding runs, hyperlinks, drawings, and bookmarks.
+
+    Args:
+        file_path: Path to the .docx file.
+        start: 0-based inclusive start character offset.
+        end: 0-based exclusive end character offset.
+        new_text: Replacement text for the range.
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based paragraph index (compatibility fallback).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {
+            "operation": "replace_text_range",
+            "start": start,
+            "end": end,
+            "text": new_text,
+        }
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def insert_paragraph_at(
+    file_path: str,
+    text: str,
+    position: str = "after",
+    style: Optional[str] = None,
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Insert a new paragraph immediately before or after a target paragraph anchor.
+
+    Args:
+        file_path: Path to the .docx file.
+        text: Text content of the new paragraph.
+        position: 'before' or 'after' the anchor paragraph (default: 'after').
+        style: Optional existing Word style name for the new paragraph.
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based anchor paragraph index (compatibility fallback).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {
+            "operation": "insert_paragraph_at",
+            "text": text,
+            "position": position,
+            "style": style,
+        }
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def delete_paragraph(
+    file_path: str,
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Safely delete a paragraph identified by stable paragraph_id or 1-based paragraph_index.
+
+    Args:
+        file_path: Path to the .docx file.
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based paragraph index (compatibility fallback).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {"operation": "delete_paragraph"}
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def move_paragraphs(
+    file_path: str,
+    position: str = "after",
+    source_paragraph_ids: Optional[List[str]] = None,
+    source_paragraph_indices: Optional[List[int]] = None,
+    target_paragraph_id: Optional[str] = None,
+    target_paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Move one or more existing paragraphs before or after a target paragraph anchor without reconstructing their XML.
+
+    Args:
+        file_path: Path to the .docx file.
+        position: 'before' or 'after' the target anchor (default: 'after').
+        source_paragraph_ids: Stable w14:paraId anchors of paragraphs to move.
+        source_paragraph_indices: 1-based indices of paragraphs to move.
+        target_paragraph_id: Stable w14:paraId anchor of destination paragraph.
+        target_paragraph_index: 1-based index of destination paragraph.
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {
+            "operation": "move_paragraphs",
+            "position": position,
+            "source_paragraph_ids": source_paragraph_ids,
+            "source_paragraph_indices": source_paragraph_indices,
+            "target_paragraph_id": target_paragraph_id,
+            "target_paragraph_index": target_paragraph_index,
+        }
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def edit_hyperlink(
+    file_path: str,
+    hyperlink_index: int = 1,
+    new_text: Optional[str] = None,
+    new_url: Optional[str] = None,
+    paragraph_id: Optional[str] = None,
+    paragraph_index: Optional[int] = None,
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Modify a hyperlink's display text and/or destination URL in place without destroying surrounding paragraph content.
+
+    Args:
+        file_path: Path to the .docx file.
+        hyperlink_index: 1-based index of the hyperlink within the target paragraph (default: 1).
+        new_text: Optional new visible text for the hyperlink.
+        new_url: Optional new target URL (creates a valid external relationship).
+        paragraph_id: Stable w14:paraId anchor from inspect_document (preferred).
+        paragraph_index: 1-based paragraph index (compatibility fallback).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash for optimistic concurrency control.
+        dry_run: Validate without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        op: Dict[str, Any] = {
+            "operation": "edit_hyperlink",
+            "hyperlink_index": hyperlink_index,
+            "new_text": new_text,
+            "new_url": new_url,
+        }
+        if paragraph_id is not None:
+            op["paragraph_id"] = paragraph_id
+        if paragraph_index is not None:
+            op["paragraph_index"] = paragraph_index
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            [op],
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def apply_document_edits(
+    file_path: str,
+    operations: List[Dict[str, Any]],
+    output_path: Optional[str] = None,
+    overwrite: bool = False,
+    expected_hash: Optional[str] = None,
+    dry_run: bool = False,
+    backup: bool = False,
+) -> Dict[str, Any]:
+    """
+    Apply multiple Word editing operations in a single atomic, OOXML-validated transaction.
+    If any operation fails, zero changes are written to disk. Supports dry_run, backup, and expected_hash conflict checks.
+
+    Supported operation types: format_paragraph, format_text_range, replace_text_range,
+    insert_paragraph_at, delete_paragraph, move_paragraphs, edit_hyperlink.
+
+    Args:
+        file_path: Path to the .docx file.
+        operations: Ordered list of operation dicts (each requires an 'operation' key).
+        output_path: Optional destination path.
+        overwrite: Required true to overwrite file_path in place.
+        expected_hash: Optional SHA-256 revision_hash from inspect_document for optimistic concurrency control.
+        dry_run: Validate and execute in memory without writing to disk (default: False).
+        backup: Create a .bak copy before in-place overwrite (default: False).
+    """
+    try:
+        return apply_document_edits_op(
+            file_path,
+            load_document,
+            operations,
+            output_path=output_path,
+            overwrite=overwrite,
+            expected_hash=expected_hash,
+            dry_run=dry_run,
+            backup=backup,
+        )
+    except Exception as e:
+        return {"error": str(e)}
 
 
 if __name__ == "__main__":

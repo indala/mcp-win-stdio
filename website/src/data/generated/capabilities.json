@@ -8710,6 +8710,62 @@
         ]
       },
       {
+        "name": "apply_document_edits",
+        "summary": "Apply multiple Word editing operations in a single atomic, OOXML-validated transaction. If any operation fails, zero changes are written to disk. Supports dry_run, backup, and expected_hash conflict checks.",
+        "description": "Apply multiple Word editing operations in a single atomic, OOXML-validated transaction. If any operation fails, zero changes are written to disk. Supports dry_run, backup, and expected_hash conflict checks. Supported operation types: format_paragraph, format_text_range, replace_text_range, insert_paragraph_at, delete_paragraph, move_paragraphs, edit_hyperlink.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "operations",
+            "type": "List[Dict[str, Any]]",
+            "required": true,
+            "default": null,
+            "description": "Ordered list of operation dicts (each requires an 'operation' key)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash from inspect_document for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate and execute in memory without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
+          }
+        ]
+      },
+      {
         "name": "create_document",
         "summary": "Create a new empty Microsoft Word (.docx) document with custom page setup, margins, and metadata.",
         "description": "Create a new empty Microsoft Word (.docx) document with custom page setup, margins, and metadata.",
@@ -8766,9 +8822,156 @@
         ]
       },
       {
+        "name": "delete_paragraph",
+        "summary": "Safely delete a paragraph identified by stable paragraph_id or 1-based paragraph_index.",
+        "description": "Safely delete a paragraph identified by stable paragraph_id or 1-based paragraph_index.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
+          }
+        ]
+      },
+      {
+        "name": "edit_hyperlink",
+        "summary": "Modify a hyperlink's display text and/or destination URL in place without destroying surrounding paragraph content.",
+        "description": "Modify a hyperlink's display text and/or destination URL in place without destroying surrounding paragraph content.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "hyperlink_index",
+            "type": "int",
+            "required": false,
+            "default": "1",
+            "description": "1-based index of the hyperlink within the target paragraph (default: 1)."
+          },
+          {
+            "name": "new_text",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional new visible text for the hyperlink."
+          },
+          {
+            "name": "new_url",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional new target URL (creates a valid external relationship)."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
+          }
+        ]
+      },
+      {
         "name": "edit_paragraph",
-        "summary": "Safely edit the text of a specific paragraph (1-indexed) in a Word document, preserving its style and formatting.",
-        "description": "Safely edit the text of a specific paragraph (1-indexed) in a Word document, preserving its style and formatting.",
+        "summary": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks.",
+        "description": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks.",
         "parameters": [
           {
             "name": "file_path",
@@ -8779,16 +8982,16 @@
           },
           {
             "name": "paragraph_index",
-            "type": "int",
-            "required": true,
-            "default": null,
-            "description": "1-based index of the paragraph to edit."
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based index of the paragraph to edit (kept for backward compatibility)."
           },
           {
             "name": "new_text",
             "type": "str",
-            "required": true,
-            "default": null,
+            "required": false,
+            "default": "''",
             "description": "Replacement text for the paragraph."
           },
           {
@@ -8804,6 +9007,13 @@
             "required": false,
             "default": "False",
             "description": "Safety confirmation flag required if modifying the file directly without output_path."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional stable w14:paraId anchor from inspect_document (preferred over paragraph_index)."
           }
         ]
       },
@@ -8853,6 +9063,195 @@
             "required": true,
             "default": null,
             "description": "Key-value dictionary of placeholders to replacement strings (e.g. {\"{{client_name}}\": \"Acme Inc\"})."
+          }
+        ]
+      },
+      {
+        "name": "find_text",
+        "summary": "Search for text across run boundaries in body paragraphs, nested tables, headers, and footers, returning exact character ranges [start, end), stable paragraph_id anchors, and surrounding context.",
+        "description": "Search for text across run boundaries in body paragraphs, nested tables, headers, and footers, returning exact character ranges [start, end), stable paragraph_id anchors, and surrounding context.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx or .doc file."
+          },
+          {
+            "name": "search_text",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Text substring to find (matches seamlessly across split runs)."
+          },
+          {
+            "name": "match_case",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Case-sensitive search flag (default: False)."
+          },
+          {
+            "name": "max_matches",
+            "type": "int",
+            "required": false,
+            "default": "50",
+            "description": "Maximum matches to return (default: 50, max: 200)."
+          }
+        ]
+      },
+      {
+        "name": "format_paragraph",
+        "summary": "Apply partial paragraph formatting updates (alignment, line_spacing, space_before_pt, space_after_pt, indents, keep_with_next, keep_together, page_break_before, widow_control, outline_level, style). Omitted keys preserve existing values; null clears direct formatting to inherit from style; false explicitly disables booleans.",
+        "description": "Apply partial paragraph formatting updates (alignment, line_spacing, space_before_pt, space_after_pt, indents, keep_with_next, keep_together, page_break_before, widow_control, outline_level, style). Omitted keys preserve existing values; null clears direct formatting to inherit from style; false explicitly disables booleans.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "properties",
+            "type": "Dict[str, Any]",
+            "required": true,
+            "default": null,
+            "description": "Dictionary of paragraph formatting properties to update."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path for saving changes."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash from inspect_document for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
+          }
+        ]
+      },
+      {
+        "name": "format_text_range",
+        "summary": "Format a character range [start, end) inside a paragraph across run boundaries without affecting text outside the range. Supports bold, italic, underline, font_name, font_size_pt, color_hex, highlight, superscript, subscript, strikethrough, all_caps, small_caps, and character_spacing_pt.",
+        "description": "Format a character range [start, end) inside a paragraph across run boundaries without affecting text outside the range. Supports bold, italic, underline, font_name, font_size_pt, color_hex, highlight, superscript, subscript, strikethrough, all_caps, small_caps, and character_spacing_pt.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "start",
+            "type": "int",
+            "required": true,
+            "default": null,
+            "description": "0-based inclusive start character offset within the paragraph."
+          },
+          {
+            "name": "end",
+            "type": "int",
+            "required": true,
+            "default": null,
+            "description": "0-based exclusive end character offset within the paragraph."
+          },
+          {
+            "name": "properties",
+            "type": "Dict[str, Any]",
+            "required": true,
+            "default": null,
+            "description": "Dictionary of run formatting properties to apply."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
           }
         ]
       },
@@ -9060,6 +9459,90 @@
         ]
       },
       {
+        "name": "insert_paragraph_at",
+        "summary": "Insert a new paragraph immediately before or after a target paragraph anchor.",
+        "description": "Insert a new paragraph immediately before or after a target paragraph anchor.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "text",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Text content of the new paragraph."
+          },
+          {
+            "name": "position",
+            "type": "str",
+            "required": false,
+            "default": "'after'",
+            "description": "'before' or 'after' the anchor paragraph (default: 'after')."
+          },
+          {
+            "name": "style",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional existing Word style name for the new paragraph."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based anchor paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
+          }
+        ]
+      },
+      {
         "name": "insert_table",
         "summary": "Insert a structured table into a Word document.",
         "description": "Insert a structured table into a Word document.",
@@ -9109,6 +9592,41 @@
         ]
       },
       {
+        "name": "inspect_document",
+        "summary": "Inspect structured Word document elements with part-aware stable IDs (w14:paraId, or non-mutating synthetic SYN-<hex> IDs when absent), duplicate ID detection, OOXML structure flags, and SHA-256 revision_hash.",
+        "description": "Inspect structured Word document elements with part-aware stable IDs (w14:paraId, or non-mutating synthetic SYN-<hex> IDs when absent), duplicate ID detection, OOXML structure flags, and SHA-256 revision_hash.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx or .doc file."
+          },
+          {
+            "name": "max_elements",
+            "type": "int",
+            "required": false,
+            "default": "100",
+            "description": "Maximum elements to return (default: 100, max: 500)."
+          },
+          {
+            "name": "include_tables",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Whether to include body tables and nested tables (default: True)."
+          },
+          {
+            "name": "include_headers_footers",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Whether to include section header/footer paragraphs (default: False)."
+          }
+        ]
+      },
+      {
         "name": "inspect_revisions_and_comments",
         "summary": "Extract author comments, tracked insertions, and tracked deletions from a Word document (.docx).",
         "description": "Extract author comments, tracked insertions, and tracked deletions from a Word document (.docx).",
@@ -9126,6 +9644,90 @@
             "required": false,
             "default": "50",
             "description": "Maximum items to extract per category (default: 50, max: 100)."
+          }
+        ]
+      },
+      {
+        "name": "move_paragraphs",
+        "summary": "Move one or more existing paragraphs before or after a target paragraph anchor without reconstructing their XML.",
+        "description": "Move one or more existing paragraphs before or after a target paragraph anchor without reconstructing their XML.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "position",
+            "type": "str",
+            "required": false,
+            "default": "'after'",
+            "description": "'before' or 'after' the target anchor (default: 'after')."
+          },
+          {
+            "name": "source_paragraph_ids",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchors of paragraphs to move."
+          },
+          {
+            "name": "source_paragraph_indices",
+            "type": "Optional[List[int]]",
+            "required": false,
+            "default": "None",
+            "description": "1-based indices of paragraphs to move."
+          },
+          {
+            "name": "target_paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor of destination paragraph."
+          },
+          {
+            "name": "target_paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based index of destination paragraph."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
           }
         ]
       },
@@ -9180,8 +9782,8 @@
       },
       {
         "name": "replace_text",
-        "summary": "Find and replace text across the entire Word document (paragraphs and tables).",
-        "description": "Find and replace text across the entire Word document (paragraphs and tables).",
+        "summary": "Find and replace text across the entire Word document (body paragraphs, nested tables, headers, and footers) using run-aware OOXML replacement that preserves unrelated formatting, hyperlinks, drawings, and bookmarks.",
+        "description": "Find and replace text across the entire Word document (body paragraphs, nested tables, headers, and footers) using run-aware OOXML replacement that preserves unrelated formatting, hyperlinks, drawings, and bookmarks.",
         "parameters": [
           {
             "name": "file_path",
@@ -9195,7 +9797,7 @@
             "type": "str",
             "required": true,
             "default": null,
-            "description": "Substring to find."
+            "description": "Substring to find (works across run boundaries)."
           },
           {
             "name": "replace_text",
@@ -9216,7 +9818,98 @@
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Optional output path (overwrites file_path if omitted)."
+            "description": "Optional output path (overwrites file_path if omitted and overwrite=True)."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Whether to allow modifying file_path in place when output_path is omitted (default: True)."
+          }
+        ]
+      },
+      {
+        "name": "replace_text_range",
+        "summary": "Replace a character range [start, end) inside a paragraph while preserving surrounding runs, hyperlinks, drawings, and bookmarks.",
+        "description": "Replace a character range [start, end) inside a paragraph while preserving surrounding runs, hyperlinks, drawings, and bookmarks.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Path to the .docx file."
+          },
+          {
+            "name": "start",
+            "type": "int",
+            "required": true,
+            "default": null,
+            "description": "0-based inclusive start character offset."
+          },
+          {
+            "name": "end",
+            "type": "int",
+            "required": true,
+            "default": null,
+            "description": "0-based exclusive end character offset."
+          },
+          {
+            "name": "new_text",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Replacement text for the range."
+          },
+          {
+            "name": "paragraph_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Stable w14:paraId anchor from inspect_document (preferred)."
+          },
+          {
+            "name": "paragraph_index",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "1-based paragraph index (compatibility fallback)."
+          },
+          {
+            "name": "output_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional destination path."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required true to overwrite file_path in place."
+          },
+          {
+            "name": "expected_hash",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional SHA-256 revision_hash for optimistic concurrency control."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Validate without writing to disk (default: False)."
+          },
+          {
+            "name": "backup",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Create a .bak copy before in-place overwrite (default: False)."
           }
         ]
       },
