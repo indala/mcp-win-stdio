@@ -12,7 +12,7 @@ New to MWS? Start with the [main README](../README.md) for the install and local
 | Understand permissions and security boundaries | [Security architecture](./security-architecture.md) |
 | Move data between Excel and databases | [Excel-DB guide](./excel_db_mcp.md) |
 
-The 11 built-in child servers provide **243 tools**. The gateway exposes **18 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.
+The 11 built-in child servers provide **253 tools**. The gateway exposes **18 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.
 
 ## Package and Dependency Reference
 
