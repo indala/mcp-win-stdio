@@ -2,6 +2,27 @@
 
 All notable changes to MWS are documented here.
 
+## [0.6.1] - 2026-12-22
+
+### Added
+- **Word Engine v2 (Phase 0 + Phase 1)** — upgraded `mcp-win-stdio-word` from **20 → 30 tools** (**13 read-only**, **17 read-write**; **253** built-in child tools and **271** total tools across the gateway and 11 server packages):
+  - Shared OOXML-preserving engine (`word/engine/`: `ooxml.py`, `anchors.py`, `locking.py`, `validation.py`, `text_mapping.py`, `transaction.py`), editing operations (`word/operations/editing.py`), and COM lifecycle module (`word/rendering/word_com.py`).
+  - Part-aware paragraph anchors (`w14:paraId` persistent IDs, explicit `ambiguous_temporary_selector` for duplicate IDs, and `temporary_selector` for missing IDs) with recursive header/footer table traversal.
+  - Destination-aware atomic transactions with `overwrite=False` guards for both in-place and separate output paths, pre-commit destination conflict checks, and cross-process locking.
+  - Explicitly declared `lxml>=5.0.0` in `packages/mcp-win-stdio-word/pyproject.toml` and added regression + audit suites under `tests/word/`.
+- **Windows MCP command resolver** (`src/mcp_win_stdio/core/command_resolver.py`) for `.cmd`/`.bat` script wrappers (e.g. `npx`, `npm`, `pnpm`, `yarn`, `uvx`) without enabling `shell=True`, applied consistently to `MCPProcess` (`server/process_pool.py`) and `ProcessSupervisor` (`core/hub/supervisor.py`), with regression tests in `tests/test_command_resolver.py`.
+
+### Changed
+- Upgraded all 18 gateway tool contracts, parameter schemas, error documentation, and interactive guide for TDQS 5/5 compliance; synchronized `search_tools` default (`25`), `parallel_execute` concurrency notes, and `delete_workflow` scope authorization docs.
+- Updated `mws list` to display configured foreign MCP servers alongside built-in servers.
+- Aligned all documentation, `docs/tools-reference.md`, `server.json`, `uv.lock`, and generated website catalogs (`capabilities.json`, `tools-catalog.json`, `release.json`) to `0.6.1` (**253** built-in child tools / **271** total).
+- Added `[tool.hatch.build.targets.sdist]` excludes in root `pyproject.toml` to keep `website/node_modules`, build artifacts, and local scratch/articles directories out of the root sdist (resolves #20).
+
+### Fixed
+- Wrapped raw `httpcore.TimeoutException`, `httpcore.NetworkError`, `httpcore.ProtocolError`, and `httpcore.ProxyError` exceptions in `CIMDFetchError` inside `fetch_ssrf_safe_json()` (`core/tunnel_auth/cimd.py`), and stabilized `tests/test_tunnel_cimd.py` with `ThreadingHTTPServer` and explicit test timeouts for Windows CI.
+- Updated `tests/test_audit_security_phase1.py` (`271` total, `131` safe, `140` mutating) and `tests/test_cli.py` (`word` = `30`).
+- Added Windows registry availability guard (`Word.Application\CLSID`) to `tests/word/test_word_com_integration.py` so CI runners without Microsoft Word skip cleanly.
+
 ## [0.6.0] - 2026-12-19
 
 ### Security
