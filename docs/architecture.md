@@ -502,7 +502,7 @@ evolve; the live catalog is authoritative for a running installation.
 | `mcp-win-stdio-git` | 46 | Local Git lifecycle, repository aliases/bookmarks, history/diff/branch/stash operations, and GitHub CLI workflows for PRs, issues, releases, and Actions. |
 | `mcp-win-stdio-explorer` | 16 | Filesystem/code discovery, token-safe directory trees, AST outlines, search, and targeted edits. |
 | `mcp-win-stdio-excel` | 45 | Workbook inspection and querying, transformations, formatting, formulas, reconciliation, and optional Excel COM automation. |
-| `mcp-win-stdio-word` | 20 | Word document creation/formatting, typography and geometry, tables/templates, and optional Office/PDF automation. |
+| `mcp-win-stdio-word` | 30 | Word document creation/formatting, typography and geometry, tables/templates, and optional Office/PDF automation. |
 | `mcp-win-stdio-db` | 37 | PostgreSQL/MySQL connections, schema inspection/diffs, guarded query execution, diagnostics, administration, import/export, and backups. |
 | `mcp-win-stdio-ssh` | 34 | Multi-host connection management, remote commands/jobs/PTYs, service and package operations, SFTP, and port-forwarding capabilities. |
 | `mcp-win-stdio-tsc` | 12 | TypeScript project diagnostics, multi-project/background watchers, caching, and actionable fixes. |

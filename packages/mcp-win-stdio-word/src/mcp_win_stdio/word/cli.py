@@ -32,12 +32,9 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     print("\n--- Word COM Automation Check ---")
     try:
-        import win32com.client
+        from mcp_win_stdio.word.rendering.word_com import get_word_com_version
 
-        app = win32com.client.Dispatch("Word.Application")
-        app.Visible = False
-        ver = app.Version
-        app.Quit()
+        ver = get_word_com_version()
         print(f"[OK] Microsoft Word COM: Available (Version {ver})")
     except Exception as e:
         print(f"[INFO] Microsoft Word COM: Not detected ({e})")

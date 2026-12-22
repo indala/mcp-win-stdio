@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from mcp_win_stdio import __version__
+from mcp_win_stdio.core.command_resolver import format_command_not_found_error, resolve_command
 from mcp_win_stdio.core.config import BREAKER_STATE_FILE
 from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 
@@ -117,10 +118,20 @@ class MCPProcess:
         if sys.platform != "win32":
             popen_kwargs["start_new_session"] = True
 
-        self.proc = subprocess.Popen(
-            [self.command, *self.args],
-            **popen_kwargs,
+        resolved_cmd = resolve_command(
+            self.command,
+            self.args,
+            env=env,
+            cwd=self.cwd or None,
         )
+        self.resolved_command = resolved_cmd[0]
+        try:
+            self.proc = subprocess.Popen(
+                resolved_cmd,
+                **popen_kwargs,
+            )
+        except FileNotFoundError as exc:
+            raise format_command_not_found_error(self.command, exc) from exc
         self.pid = self.proc.pid
         self._initialized = False
         self._job = None

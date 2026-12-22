@@ -15,7 +15,7 @@ Description:
   spacing & indentation, typography (fonts, sizes, hex colors), tables, outline,
   floating/inline images, and metadata from .docx and legacy .doc files.
 
-Available Tools (20 Tools):
+Available Tools (30 Tools):
 --------------------------------------------------------------------------------
 1.  get_document_layout
     - Extracts paper sizes (Letter, A4), margins across 4 units (inches, cm, mm, pt),
@@ -102,6 +102,47 @@ DOCUMENT AUTHORING & EXPORT
 20. export_to_pdf
     - Exports .docx to high-fidelity PDF using native Windows Word COM automation.
     - Args: file_path (str), output_pdf_path (optional str)
+
+PRECISION EDITING & TRANSACTIONS (Word Engine v2)
+21. inspect_document
+    - Returns structured elements with stable w14:paraId anchors, inline flags, and SHA-256 revision_hash.
+    - Args: file_path (str), max_elements (int, default=100), include_tables (bool, default=True)
+
+22. find_text
+    - Searches across run boundaries in body, nested tables, headers, and footers with exact [start, end) ranges.
+    - Args: file_path (str), search_text (str), match_case (bool, default=False), max_matches (int, default=50)
+
+23. format_paragraph
+    - Partial paragraph formatting update (omitted=preserve, null=inherit from style, false=disable boolean).
+    - Args: file_path (str), properties (dict), paragraph_id/paragraph_index, overwrite/output_path, expected_hash, dry_run, backup
+
+24. format_text_range
+    - Formats a character range [start, end) across run boundaries without modifying text outside the range.
+    - Args: file_path (str), start (int), end (int), properties (dict), paragraph_id/paragraph_index, overwrite/output_path
+
+25. replace_text_range
+    - Replaces a character range [start, end) while preserving surrounding runs, hyperlinks, drawings, and bookmarks.
+    - Args: file_path (str), start (int), end (int), new_text (str), paragraph_id/paragraph_index, overwrite/output_path
+
+26. insert_paragraph_at
+    - Inserts a new paragraph before or after a target paragraph anchor.
+    - Args: file_path (str), text (str), position ('before'|'after'), style (optional str), paragraph_id/paragraph_index
+
+27. delete_paragraph
+    - Safely removes a paragraph by stable paragraph_id or 1-based paragraph_index.
+    - Args: file_path (str), paragraph_id/paragraph_index, overwrite/output_path, expected_hash, dry_run, backup
+
+28. move_paragraphs
+    - Moves one or more paragraphs before or after a target anchor without reconstructing their XML.
+    - Args: file_path (str), source_paragraph_ids/indices, target_paragraph_id/index, position ('before'|'after')
+
+29. edit_hyperlink
+    - Updates a hyperlink's display text and/or URL destination relationship in place.
+    - Args: file_path (str), hyperlink_index (int, default=1), new_text (optional str), new_url (optional str), paragraph_id/paragraph_index
+
+30. apply_document_edits
+    - Executes multiple edits in a single atomic, OOXML-validated transaction with rollback on any failure.
+    - Args: file_path (str), operations (list[dict]), output_path, overwrite, expected_hash, dry_run, backup
 
 --------------------------------------------------------------------------------
 Example Prompts for Claude:

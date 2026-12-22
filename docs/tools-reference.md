@@ -23,7 +23,7 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 | **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
 | **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |
 | **SSH** | `mcp-win-stdio-ssh` | 34 | Multi-host connection pool, PTY terminal sessions, background jobs, SFTP |
-| **Word** | `mcp-win-stdio-word` | 20 | Multi-unit geometry, typography, tables, template filling, COM PDF export |
+| **Word** | `mcp-win-stdio-word` | 30 | Multi-unit geometry, typography, tables, stable anchors, run-preserving edits, atomic transactions, template filling, COM PDF export |
 | **Explorer** | `mcp-win-stdio-explorer` | 16 | Token-safe collapsible tree, AST code outlines, regex grep, fuzzy search, targeted edits |
 | **TypeScript** | `mcp-win-stdio-tsc` | 12 | 0ms in-memory cache, multi-project watchers, actionable diagnostic fixes |
 | **RAG** | `mcp-win-stdio-rag` | 11 | Web crawling, local & remote repository indexing, hybrid BM25 + TF-IDF search |
@@ -61,11 +61,12 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 * **Remote Service & Package Management**: `ssh_list_packages`, `ssh_list_services`, `ssh_service_action` (start, stop, restart systemd units), `ssh_tail_logs`, `ssh_list_processes`.
 * **SFTP & Port Forwarding**: `sftp_list_dir`, `sftp_read_file`, `sftp_write_file`, `sftp_stat`, `sftp_upload`, `sftp_download`, `sftp_remove`, `ssh_tunnel_open`, `ssh_tunnel_list`, `ssh_tunnel_close`.
 
-### 5. Word MCP (`mcp-win-stdio-word`) — 20 Tools
+### 5. Word MCP (`mcp-win-stdio-word`) — 30 Tools
 * **Geometry & Layout**: `get_document_layout` (margins in inches, cm, mm, pt, orientation, section breaks), `get_paragraph_spacing_and_indentation`.
 * **Typography & Styles**: `get_document_typography` (font names, point sizes, hex colors).
 * **Images & Tables**: `get_document_images` (inline vs anchored floating graphics, dimensions, placement), `get_document_tables`, `insert_table`, `insert_image`.
 * **Document Authoring**: `create_document`, `add_paragraph`, `add_heading`, `fill_template` (placeholder substitution), `replace_text`, `edit_paragraph`.
+* **Precision Editing & Transactions (v2)**: `inspect_document`, `find_text`, `format_paragraph`, `format_text_range`, `replace_text_range`, `insert_paragraph_at`, `delete_paragraph`, `move_paragraphs`, `edit_hyperlink`, `apply_document_edits`.
 * **Inspection & Conversion**: `read_word_document`, `search_word_document`, `get_document_outline`, `get_document_metadata`, `get_headers_and_footers`, `inspect_revisions_and_comments`, `export_to_pdf` (Word COM automation).
 
 ### 6. Workspace Explorer MCP (`mcp-win-stdio-explorer`) — 16 Tools

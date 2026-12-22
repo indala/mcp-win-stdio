@@ -1,6 +1,6 @@
 # mcp-win-stdio-word
 
-Windows-optimized **Model Context Protocol (MCP)** server for Microsoft Word documents (`.docx` and `.doc`): 20 high-precision inspection, layout geometry, typography, document authoring, templating, and native COM PDF export tools for Claude.
+Windows-optimized **Model Context Protocol (MCP)** server for Microsoft Word documents (`.docx` and `.doc`): 30 high-precision inspection, layout geometry, typography, document authoring, run-preserving editing, atomic transaction, templating, and native COM PDF export tools for Claude.
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
@@ -15,7 +15,7 @@ Add the generated configuration to your MCP client. `mws guide` prints setup sni
 
 ---
 
-## 🚀 Features (20 Tools)
+## 🚀 Features (30 Tools)
 
 - **Complete Document Authoring**: Create new `.docx` documents (`create_document`) with paper sizes (A4, Letter, Legal, A3), orientations, margins, and core metadata.
 - **Rich Paragraphs & Headings**: Append formatted headings (`add_heading`) and paragraphs (`add_paragraph`) with custom font families, sizes, hex colors, alignments, and line spacing.
@@ -29,7 +29,7 @@ Add the generated configuration to your MCP client. `mws guide` prints setup sni
 
 ---
 
-## 🛠️ Included Tools (20 Tools)
+## 🛠️ Included Tools (30 Tools)
 
 1. `get_document_layout`: Paper sizes, margins in 4 units (in, cm, mm, pt), multi-column layout, printable area.
 2. `get_paragraph_spacing_and_indentation`: Line spacing, space before/after (pt), first-line & hanging indents.
@@ -51,6 +51,16 @@ Add the generated configuration to your MCP client. `mws guide` prints setup sni
 18. `replace_text`: Global find-and-replace across the entire document.
 19. `insert_image`: Inserts an image with dimensions and optional caption.
 20. `export_to_pdf`: Exports .docx to high-fidelity PDF using native Windows Word COM automation.
+21. `inspect_document`: Returns part-aware paragraph selectors: persistent `w14:paraId` anchors when unique, and temporary `SYN-<hex>` selectors when no persistent ID exists. Duplicate `w14:paraId` values are reported and exposed only through temporary disambiguated selectors, alongside OOXML structure flags and SHA-256 `revision_hash`.
+22. `find_text`: Searches across run boundaries in body, nested tables, headers, and footers with exact `[start, end)` ranges.
+23. `format_paragraph`: Partial paragraph formatting update (`omitted`=preserve, `null`=inherit from style, `false`=explicitly disable boolean).
+24. `format_text_range`: Formats a character range `[start, end)` across run boundaries without affecting text outside the range.
+25. `replace_text_range`: Replaces a character range `[start, end)` while preserving surrounding runs, hyperlinks, drawings, and bookmarks.
+26. `insert_paragraph_at`: Inserts a new paragraph before or after a target anchor.
+27. `delete_paragraph`: Safely deletes a paragraph by stable `paragraph_id` or 1-based `paragraph_index`.
+28. `move_paragraphs`: Moves one or more existing paragraphs before or after a target anchor without reconstructing XML.
+29. `edit_hyperlink`: Modifies a hyperlink's display text and/or target URL relationship in place.
+30. `apply_document_edits`: Applies multiple edits in one atomic, OOXML-validated transaction with rollback, `dry_run`, `backup`, and `expected_hash` checks.
 
 ---
 

@@ -2370,7 +2370,10 @@ def test_mcp_process_passes_env_and_cwd(tmp_path, monkeypatch):
         env_overrides={"API_KEY": "secret123"},
         cwd=str(tmp_path),
     )
-    assert captured["cmd"] == ["node", "index.js"]
+    import os
+
+    assert captured["cmd"][1:] == ["index.js"]
+    assert os.path.basename(captured["cmd"][0]).lower() in ("node", "node.exe")
     assert captured["env"]["API_KEY"] == "secret123"
     assert captured["cwd"] == str(tmp_path)
 
