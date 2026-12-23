@@ -13,13 +13,13 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 from mcp_win_stdio.rag.crawler import AsyncPlaywrightCrawler, get_domain_hash
@@ -842,7 +842,7 @@ def prune_rag_cache(max_total_mb: float = 500.0, purge_temp_only: bool = False) 
         return json.dumps({"message": "No collections found to prune.", "freed_mb": 0.0}, indent=2)
 
     freed_bytes = 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stores_info = []
 
     for col_name, store in stores:
@@ -854,7 +854,7 @@ def prune_rag_cache(max_total_mb: float = 500.0, purge_temp_only: bool = False) 
         if metadata.get("is_temp") and expires_at:
             expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
             if expiry.tzinfo is None:
-                expiry = expiry.replace(tzinfo=timezone.utc)
+                expiry = expiry.replace(tzinfo=UTC)
             expired = expiry <= now
         stores_info.append(
             {

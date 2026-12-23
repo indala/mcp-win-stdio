@@ -119,7 +119,9 @@ def test_remediate_permissive_directory(temp_sec_dir):
     secure_directory(test_dir)
 
     post_sddl = get_sddl_string(test_dir)
-    assert "P" in re.search(r"D:([A-Z]*)", post_sddl).group(1)
+    m_sddl = re.search(r"D:([A-Z]*)", post_sddl)
+    assert m_sddl is not None
+    assert "P" in m_sddl.group(1)
     assert verify_security_descriptor(test_dir, is_directory=True) is True
 
 
@@ -253,7 +255,9 @@ def test_concurrent_acquire_with_acls(temp_sec_dir):
 
     # File and directory DACLs must remain strictly verified
     assert verify_security_descriptor(meta_path, is_directory=False) is True
-    assert mgr1.get_metadata().pid == os.getpid()
+    meta1 = mgr1.get_metadata()
+    assert meta1 is not None
+    assert meta1.pid == os.getpid()
 
     mgr1.release()
 
@@ -515,6 +519,7 @@ time.sleep(60)
     )
 
     try:
+        assert parent.stdout is not None
         line = parent.stdout.readline().strip()
         data = json.loads(line)
 
@@ -614,6 +619,7 @@ time.sleep(60)
         assert resumed is True, "Failed to resume child process"
 
         # Read grandchild info
+        assert proc.stdout is not None
         line = proc.stdout.readline().strip()
         data = json.loads(line)
         gc_pid = data["gc_pid"]
@@ -701,9 +707,11 @@ for line in iter(sys.stdin.readline, ""):
 
         # Server B must remain completely HEALTHY and active
         status_b = sup.get_status("server_b")
+        assert status_b is not None
         assert status_b.state == ServerState.HEALTHY
         from mcp_win_stdio.core.hub.control import is_pid_alive
 
+        assert status_b.pid is not None
         assert is_pid_alive(status_b.pid) is True
         assert sup.list_server_tools("server_b") == []
 
@@ -754,6 +762,7 @@ for line in iter(sys.stdin.readline, ""):
 
         assert new_pid != old_pid
         # Verify old PID is dead
+        assert old_pid is not None
         assert is_pid_alive(old_pid) is False
 
     finally:
@@ -903,6 +912,7 @@ def test_supervisor_shutdown_cancels_delayed_restart_deterministically():
 
         # Monitor thread must join within 3.0s
         assert shutdown_elapsed < 3.0
+        assert sup._monitor_thread is not None
         assert sup._monitor_thread.is_alive() is False
 
         # Verify instance is STOPPED and no replacement was spawned

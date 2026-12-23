@@ -16,7 +16,6 @@ from unittest.mock import patch
 import pytest
 from starlette.testclient import TestClient
 
-from mcp_win_stdio.core.config import CURRENT_PERMISSION_MODE
 from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
 from mcp_win_stdio.core.tunnel_auth import OAuthProvider, create_auth_provider
 from mcp_win_stdio.core.tunnel_auth.oauth import (
@@ -1977,6 +1976,7 @@ def test_phase4_discovery_and_scope_separation(tmp_path):
         # Access token payload contains only resource scope (not offline_access)
         ok, access_claims, _ = provider._verify_token(body["access_token"], expected_resource=f"{public_url}/mcp")
         assert ok is True
+        assert access_claims is not None
         assert access_claims["typ"] == "access"
         assert access_claims["scope"] == SCOPE_WRITE
         assert access_claims["mode"] == "read_write"
@@ -2183,7 +2183,9 @@ def test_phase4_sliding_policy_for_persistent_linking(tmp_path):
             resource=f"{public_url}/mcp",
         ).json()
         rt = tok["refresh_token"]
-        r_jti = provider._verify_refresh_token_crypto(rt)[1]["jti"]
+        _r_info = provider._verify_refresh_token_crypto(rt)[1]
+        assert _r_info is not None
+        r_jti = _r_info["jti"]
         initial_exp = provider._refresh_tokens[r_jti]["expires_at"]
         max_exp = provider._refresh_tokens[r_jti]["max_expires_at"]
 
@@ -2297,6 +2299,7 @@ def test_phase4_refresh_rejection_paths_and_revocation(tmp_path):
         assert still_read.json()["scope"] == SCOPE_READ
         ok_acc, claims_acc, _ = provider._verify_token(still_read.json()["access_token"], expected_resource=f"{public_url}/mcp")
         assert ok_acc is True
+        assert claims_acc is not None
         assert claims_acc["scope"] == SCOPE_READ
         assert claims_acc["mode"] == "read_only"
         rt_next = still_read.json()["refresh_token"]
@@ -2313,7 +2316,9 @@ def test_phase4_refresh_rejection_paths_and_revocation(tmp_path):
         # Expired refresh token rejected
         from mcp_win_stdio.core.hub.security import write_secure_json_file
 
-        r_jti = provider._verify_refresh_token_crypto(rt_read)[1]["jti"]
+        _r_info = provider._verify_refresh_token_crypto(rt_read)[1]
+        assert _r_info is not None
+        r_jti = _r_info["jti"]
         with provider._locked_state():
             k, c, rev, rf = provider._read_and_validate_state_unlocked()
             rf[r_jti]["expires_at"] = time.time() - 5.0
@@ -2521,13 +2526,17 @@ def test_phase4_per_client_policy_isolation_and_persistence_failures(tmp_path, m
         assert len(prov2._refresh_tokens) == pre_count
 
         # 2) Rotating exchange failure
-        pub2_jti = prov2._verify_refresh_token_crypto(rt_pub_2)[1]["jti"]
+        _pub2_info = prov2._verify_refresh_token_crypto(rt_pub_2)[1]
+        assert _pub2_info is not None
+        pub2_jti = _pub2_info["jti"]
         with pytest.raises(OAuthStateError):
             client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_pub_2, "client_id": c_pub})
         assert prov2._refresh_tokens[pub2_jti]["status"] == "active"
 
         # 3) Sliding update failure
-        gem_jti = prov2._verify_refresh_token_crypto(rt_gem)[1]["jti"]
+        _gem_info = prov2._verify_refresh_token_crypto(rt_gem)[1]
+        assert _gem_info is not None
+        gem_jti = _gem_info["jti"]
         prev_gem_exp = prov2._refresh_tokens[gem_jti]["expires_at"]
         with pytest.raises(OAuthStateError):
             client2.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_gem, "client_id": c_gem})
@@ -2563,7 +2572,9 @@ def test_phase4_per_client_policy_isolation_and_persistence_failures(tmp_path, m
         ).json()["refresh_token"]
         # Rotate once -> revokes rt_c1 (1/1 revocation slot used)
         rt_c2 = c_cap.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_c1, "client_id": cid_cap}).json()["refresh_token"]
-        c2_jti = prov_cap._verify_refresh_token_crypto(rt_c2)[1]["jti"]
+        _c2_info = prov_cap._verify_refresh_token_crypto(rt_c2)[1]
+        assert _c2_info is not None
+        c2_jti = _c2_info["jti"]
         # Replay rt_c1 -> revoking active rt_c2 would exceed max_revoked_tokens=1 -> fails closed 503
         replay_cap = c_cap.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt_c1, "client_id": cid_cap})
         assert replay_cap.status_code == 503
@@ -2920,10 +2931,13 @@ def test_phase6_custom_issuer_full_flow_refresh_and_cross_issuer_isolation(tmp_p
             expected_issuer=issuer_a,
         )
         assert ok_a is True
+        assert acc_claims is not None
         assert acc_claims["iss"] == issuer_a
         assert acc_claims["aud"] == f"{resource_url}/mcp"
 
-        r_jti_1 = prov_a._verify_refresh_token_crypto(rt1, expected_issuer=issuer_a)[1]["jti"]
+        _r1_info = prov_a._verify_refresh_token_crypto(rt1, expected_issuer=issuer_a)[1]
+        assert _r1_info is not None
+        r_jti_1 = _r1_info["jti"]
         assert prov_a._refresh_tokens[r_jti_1]["iss"] == issuer_a
 
         # Second provider sharing the same signing key/state file but configured with issuer_b
@@ -2991,7 +3005,9 @@ def test_phase6_custom_issuer_full_flow_refresh_and_cross_issuer_isolation(tmp_p
         # Persisted refresh_tokens[jti].iss mismatch prevents both refresh and revoke
         from mcp_win_stdio.core.hub.security import write_secure_json_file
 
-        r_jti_3 = prov_a._verify_refresh_token_crypto(rt3, expected_issuer=issuer_a)[1]["jti"]
+        _r3_info = prov_a._verify_refresh_token_crypto(rt3, expected_issuer=issuer_a)[1]
+        assert _r3_info is not None
+        r_jti_3 = _r3_info["jti"]
         with prov_a._locked_state():
             k, c, rev, rf = prov_a._read_and_validate_state_unlocked()
             rf[r_jti_3]["iss"] = issuer_b

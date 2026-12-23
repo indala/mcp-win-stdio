@@ -10,7 +10,6 @@ from typing import Tuple
 import docx
 from docx.shared import Pt, RGBColor
 from lxml import etree
-
 from mcp_win_stdio.word.engine.ooxml import (
     R_ID,
     W14_PARA_ID,

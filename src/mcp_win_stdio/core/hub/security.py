@@ -14,7 +14,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Union
+from typing import Any, Dict, Set, Union
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +508,7 @@ def _is_windows_junction(path_obj: Path) -> bool:
 
 def _is_symlink_or_junction(path_obj: Path) -> bool:
     """Return True if path_obj is a symlink or (on Windows) an NTFS junction."""
-    return bool(path_obj.is_symlink() or _is_windows_junction(path_obj))
+    return path_obj.is_symlink() or _is_windows_junction(path_obj)
 
 
 def _reject_symlink_or_junction(path_obj: Path, label: str) -> None:
@@ -603,9 +603,10 @@ def _open_lock_file_nofollow(path_obj: Path):
             raise
         return os.fdopen(fd, "a+b")
 
-    if not hasattr(os, "O_NOFOLLOW"):
+    o_nofollow: Any = os.__dict__.get("O_NOFOLLOW")
+    if o_nofollow is None:
         raise WindowsSecurityError("Platform lacks os.O_NOFOLLOW required for safe no-follow lock file open.")
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+    flags = os.O_CREAT | os.O_RDWR | o_nofollow
     fd = os.open(str(path_obj), flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -763,7 +764,7 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     locked = True
                     break
-                except (OSError, IOError):
+                except OSError:
                     time.sleep(0.05)
             else:
                 import fcntl
@@ -772,7 +773,7 @@ def interprocess_file_lock(lock_path: Union[str, Path], timeout: float = 10.0):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     locked = True
                     break
-                except (OSError, IOError):
+                except OSError:
                     time.sleep(0.05)
 
         if not locked:

@@ -17,12 +17,11 @@ import pytest
 from mcp_win_stdio.terminal.server import terminal_configure, terminal_run
 
 from mcp_win_stdio.core.audit import redact_secrets
-from mcp_win_stdio.core.context import GLOBAL_CONTEXT, SessionContext
+from mcp_win_stdio.core.context import GLOBAL_CONTEXT
 from mcp_win_stdio.core.discovery import BUILTIN_SERVERS, get_server_info
 from mcp_win_stdio.core.permissions import (
     CURRENT_ALLOW_SENSITIVE_READS,
     CURRENT_AUTH_MODE,
-    CURRENT_SCOPE_FILTER,
     ToolScopeFilter,
     check_tool_permission,
 )
@@ -66,7 +65,7 @@ class TestTerminalConfiguration:
         assert "super-secret-value-123" not in str(res)
 
     def test_configure_invalid_shell_rejected(self, tmp_path: Path):
-        res = terminal_configure(type="nonexistent_shell_xyz", workspace=str(tmp_path))
+        res = terminal_configure(type="nonexistent_shell_xyz", workspace=str(tmp_path))  # type: ignore[arg-type]
         assert res["isError"] is True
         assert res["status"] == "error"
         assert "Unsupported shell type" in res["error"]
@@ -258,7 +257,7 @@ class TestTerminalExecution:
             {"command": sys.executable, "args": ["-c", "print('step2')"]},
         ]
 
-        res_ff = terminal_run(steps=steps, workspace=str(tmp_path), continue_on_error=False)
+        res_ff = terminal_run(steps=steps, workspace=str(tmp_path), continue_on_error=False)  # type: ignore[arg-type]
         assert res_ff["status"] == "error"
         assert res_ff["executed_steps"] == 2
         assert res_ff["failed_steps"] == 1
@@ -268,7 +267,7 @@ class TestTerminalExecution:
         assert res_ff["steps"][2]["skipped"] is True
         assert "step 1 failed" in res_ff["steps"][2]["skip_reason"]
 
-        res_coe = terminal_run(steps=steps, workspace=str(tmp_path), continue_on_error=True)
+        res_coe = terminal_run(steps=steps, workspace=str(tmp_path), continue_on_error=True)  # type: ignore[arg-type]
         assert res_coe["status"] == "error"
         assert res_coe["executed_steps"] == 3
         assert res_coe["failed_steps"] == 1

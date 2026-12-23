@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=1.24.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-rag/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-rag/pyproject.toml` |
 | **Repo Imports (2)** | `numpy (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/stream.py)`; `numpy (packages/mcp-win-stdio-rag/src/mcp_win_stdio/rag/store.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

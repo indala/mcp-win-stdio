@@ -7,7 +7,7 @@ supervised process routing, child crash resilience, and shutdown cleanup.
 
 import json
 import sys
-import time
+from datetime import UTC
 
 import pytest
 from starlette.testclient import TestClient
@@ -446,7 +446,7 @@ def test_bridge_preserves_json_content_blocks(bridge_setup):
 def test_bridge_json_edge_cases_and_http_integration(bridge_setup):
     """Verify empty JSON ({}, [], null), nested/non-serializable values, and Streamable HTTP delivery."""
     import asyncio
-    from datetime import datetime, timezone
+    from datetime import datetime
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -470,7 +470,7 @@ def test_bridge_json_edge_cases_and_http_integration(bridge_setup):
         assert res.content[0].text == expected
 
     # 2. Nested JSON with non-serializable values (datetime / custom object)
-    ts = datetime(2026, 12, 19, 10, 30, 0, tzinfo=timezone.utc)
+    ts = datetime(2026, 12, 19, 10, 30, 0, tzinfo=UTC)
     nested_payload = {"meta": {"timestamp": ts, "tags": ["a", "b"]}, "obj": object()}
     with patch.object(
         bridge_setup.supervisor,

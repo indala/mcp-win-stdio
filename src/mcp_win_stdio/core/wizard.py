@@ -5,24 +5,21 @@ native Windows file/folder dialog integration, and ~/.mcp-win-stdio/ persistence
 """
 
 import getpass
-import json
 import os
 import shutil
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from mcp_win_stdio.core.config import (
     DB_CONNECTIONS_FILE,
-    GIT_REPOS_FILE,
     KEYS_DIR,
     RAG_DATA_DIR,
     SERVER_CACHE_FILE,
     SERVER_CUSTOM_FILE,
     SSH_HOSTS_FILE,
     TSC_PROJECTS_FILE,
-    USER_DIR,
     ensure_workspace_dirs,
 )
 from mcp_win_stdio.core.dialogs import prompt_path_or_dialog
@@ -32,20 +29,16 @@ from mcp_win_stdio.core.dialogs import prompt_path_or_dialog
 # ============================================================================
 
 def _read_json_safe(path: Path) -> Dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    from mcp_win_stdio.core.json_store import read_json
+
+    return read_json(path, default={}, expect_dict=True, strict=False)
 
 
 def _write_json_safe(path: Path, data: Dict[str, Any]) -> None:
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     ensure_workspace_dirs()
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    write_json_atomic(path, data)
 
 
 def _mask_url_password(url: str) -> str:
@@ -333,7 +326,8 @@ def _run_db_test(url: str) -> None:
                 conn = psycopg2.connect(url, connect_timeout=5)
                 cur = conn.cursor()
                 cur.execute("SELECT version();")
-                v = cur.fetchone()[0]
+                row = cur.fetchone()
+                v = row[0] if row else "unknown"
                 cur.close()
                 conn.close()
                 dt = (time.perf_counter() - t0) * 1000
@@ -357,7 +351,8 @@ def _run_db_test(url: str) -> None:
                 )
                 cur = conn.cursor()
                 cur.execute("SELECT VERSION();")
-                v = cur.fetchone()[0]
+                row = cur.fetchone()
+                v = row[0] if row else "unknown"
                 cur.close()
                 conn.close()
                 dt = (time.perf_counter() - t0) * 1000

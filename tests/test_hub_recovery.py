@@ -16,13 +16,11 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from mcp_win_stdio.core.hub.control import (
-    HubControlClient,
     HubInstanceManager,
     HubInstanceMetadata,
     get_process_creation_time,

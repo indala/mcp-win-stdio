@@ -4,12 +4,10 @@ Records thread-safe, structured JSON lines to ~/.mcp-win-stdio/logs/audit.jsonl 
 """
 
 import json
-import os
 import re
 import threading
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Optional
 
 from mcp_win_stdio.core.config import LOGS_DIR, ensure_workspace_dirs
 
@@ -121,8 +119,8 @@ def log_audit_event(
         "timestamp": round(time.time(), 3),
         "datetime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
         "event_type": event_type,
-        "server": str(server or "").lower().strip(),
-        "tool": str(tool or "").strip(),
+        "server": (server or "").lower().strip(),
+        "tool": (tool or "").strip(),
         "duration_ms": round(duration_ms, 2),
         "status": status,
         "session_id": session_id or "default",
@@ -132,7 +130,7 @@ def log_audit_event(
     }
 
     if error:
-        record["error"] = redact_secrets(str(error)[:300])
+        record["error"] = redact_secrets(error[:300])
     if extra:
         record["extra"] = redact_secrets(extra)
 

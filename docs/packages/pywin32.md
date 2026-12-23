@@ -1,6 +1,6 @@
 # `pywin32` (>=306 (Windows only))
 
-> Windows COM automation (`Excel.Application`, `Word.Application`), apartment initialization (`pythoncom`), and Windows Credential Manager (`win32cred`).
+> Windows COM automation (`Excel.Application`, `Word.Application`), apartment initialization (`pythoncom`), Credential Manager (`win32cred`), DPAPI encryption (`win32crypt`), and COM error handling (`pywintypes`).
 
 ## Package Metadata
 
@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=306 (Windows only)` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-word/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-word/pyproject.toml` |
 | **Repo Imports (8)** | `win32com.client (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/cli.py)`; `win32com.client (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)`; `win32com.client (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/cli.py)`; `win32com.client (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)`; `win32com.client (src/mcp_win_stdio/cli.py)` *(+3 more)* |
 
 ## Symbols Used Directly in `mcp-win-stdio`
@@ -16,7 +16,10 @@
 | Function Name / Variable | Attributes & Description |
 | :--- | :--- |
 | `pythoncom.CoInitialize` | `function` · Params: `(...)`<br>Function used by `mcp-win-stdio`.<br>**Used in:** `packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py`, `packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py` |
-| `pythoncom.CoUninitialize` | `function` · Params: `(...)`<br>Function used by `mcp-win-stdio`.<br>**Used in:** `packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py`, `packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py` |
+| `pythoncom.CoUninitialize` | `function` · Params: `(...)`<br>Function used by `mcp-win-stdio`.<br>**Used in:** `packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py`, `packages/mcp-win-stdio-word/src/mcp_win_stdio/word/rendering/word_com.py` |
+| `win32crypt.CryptProtectData` | `function` · Windows DPAPI data protection for tunnel MFA secrets.<br>**Used in:** `src/mcp_win_stdio/core/tunnel_auth/mfa.py` |
+| `win32crypt.CryptUnprotectData` | `function` · Windows DPAPI data decryption for tunnel MFA secrets.<br>**Used in:** `src/mcp_win_stdio/core/tunnel_auth/mfa.py` |
+| `pywintypes.com_error` | `class` · COM exception caught during Word COM rendering.<br>**Used in:** `packages/mcp-win-stdio-word/src/mcp_win_stdio/word/rendering/word_com.py` |
 
 ## Public Functions, Classes & Variables
 

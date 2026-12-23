@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=3.1.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-excel-db/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-excel-db/pyproject.toml` |
 | **Repo Imports (16)** | `from openpyxl import Workbook (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/auditor.py)`; `from openpyxl import Workbook, load_workbook (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/stream.py)`; `from openpyxl.chart import AreaChart, BarChart, LineChart, PieChart, Reference (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)`; `from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule, Rule (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)`; `from openpyxl.styles import Alignment, Border, Font, PatternFill, Side (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)` *(+11 more)* |
 
 ## Symbols Used Directly in `mcp-win-stdio`

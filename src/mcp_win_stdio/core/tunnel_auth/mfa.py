@@ -100,7 +100,7 @@ class MFACooldownError(MFAError):
         self.retry_after_seconds = max(0.0, float(retry_after_seconds))
         super().__init__(
             message
-            or f"Too many failed TOTP attempts. Retry in {int(round(self.retry_after_seconds))}s or use a recovery code."
+            or f"Too many failed TOTP attempts. Retry in {round(self.retry_after_seconds)}s or use a recovery code."
         )
 
 
@@ -150,7 +150,7 @@ class DPAPISecretProtector:
             raise ValueError("Plaintext secret must be non-empty bytes.")
         try:
             blob = self._win32crypt.CryptProtectData(
-                bytes(plaintext),
+                plaintext,
                 "MWS Tunnel TOTP Secret",
                 self._ENTROPY,
                 None,
@@ -180,7 +180,7 @@ class DPAPISecretProtector:
             raise MFAStateError(f"Failed to unseal TOTP secret with Windows DPAPI: {exc}") from exc
         if not plaintext:
             raise MFAStateError("Unsealed TOTP secret is empty.")
-        return bytes(plaintext)
+        return plaintext
 
 
 def get_default_secret_protector() -> SecretProtector:
@@ -208,9 +208,9 @@ def _has_symlink_or_junction_ancestor(path_obj: Path) -> bool:
 
 def normalize_mfa_policy(policy: Optional[str]) -> str:
     """Validate and normalize an MFA policy string (defaults to pin_only when None/empty)."""
-    if policy is None or not str(policy).strip():
+    if policy is None or not policy.strip():
         return MFA_POLICY_PIN_ONLY
-    normalized = str(policy).strip().lower()
+    normalized = policy.strip().lower()
     if normalized not in SUPPORTED_MFA_POLICIES:
         raise ValueError(
             f"Unsupported MFA policy '{policy}'. Expected one of: {', '.join(sorted(SUPPORTED_MFA_POLICIES))}."
@@ -230,7 +230,7 @@ def encode_base32_secret(secret: bytes) -> str:
 
 def decode_base32_secret(secret_b32: str) -> bytes:
     """Decode an unpadded or padded Base32 secret string."""
-    cleaned = "".join(str(secret_b32 or "").split()).upper()
+    cleaned = "".join((secret_b32 or "").split()).upper()
     pad_len = (-len(cleaned)) % 8
     return base64.b32decode(cleaned + ("=" * pad_len), casefold=False)
 
@@ -341,7 +341,7 @@ class TOTPManager:
         self._protector = protector if protector is not None else get_default_secret_protector()
         if skew_steps < 0 or skew_steps > 5:
             raise ValueError("skew_steps must be between 0 and 5.")
-        self._skew_steps = int(skew_steps)
+        self._skew_steps = skew_steps
         self._now_fn = now_fn or time.time
         self._thread_lock = threading.RLock()
 
@@ -599,7 +599,7 @@ class TOTPManager:
         Verify a live TOTP code against the pending secret to activate MFA and mint recovery codes.
         Records the matched step atomically to prevent immediate replay.
         """
-        cleaned = "".join(str(code or "").split())
+        cleaned = "".join((code or "").split())
         if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
             raise MFAInvalidEnrollmentCodeError(f"TOTP code must be {TOTP_DIGITS} digits.")
 
@@ -658,7 +658,7 @@ class TOTPManager:
         Verify a 6-digit TOTP code against the active enrolled secret with atomic replay protection
         and bounded progressive cooldown.
         """
-        cleaned = "".join(str(code or "").split())
+        cleaned = "".join((code or "").split())
         with self._thread_lock, self._lock_context():
             state = self._read_and_validate_state_unlocked()
             if state is None or not state.get("active_secret_enc"):
@@ -751,7 +751,7 @@ class TOTPManager:
                 self._audit("mfa_recovery_blocked_cooldown", status="error")
                 raise MFACooldownError(
                     retry_after,
-                    message=f"Too many failed recovery code attempts. Retry in {int(round(retry_after))}s.",
+                    message=f"Too many failed recovery code attempts. Retry in {round(retry_after)}s.",
                 )
 
             if not isinstance(code, str) or len(code) > MAX_RECOVERY_CODE_INPUT_LENGTH:
@@ -797,7 +797,7 @@ class TOTPManager:
         Verify an active TOTP code (with atomic replay protection) and atomically replace
         all prior recovery codes with a fresh set.
         """
-        cleaned = "".join(str(totp_code or "").split())
+        cleaned = "".join((totp_code or "").split())
         with self._thread_lock, self._lock_context():
             state = self._read_and_validate_state_unlocked()
             if state is None or not state.get("active_secret_enc"):
@@ -843,7 +843,7 @@ class TOTPManager:
         Returns True if a state file existed and was removed, False if none existed.
         Does NOT modify tunnel.mfa_policy in config.json.
         """
-        normalized_reason = str(reason or "").strip().lower()
+        normalized_reason = (reason or "").strip().lower()
         if normalized_reason not in ALLOWED_RESET_REASONS:
             raise ValueError(
                 f"Unsupported MFA reset reason '{reason}'. "

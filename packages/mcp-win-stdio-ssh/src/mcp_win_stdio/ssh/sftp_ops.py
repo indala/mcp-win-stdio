@@ -26,7 +26,8 @@ def get_sftp_client(target_name: Optional[str] = None) -> Tuple[paramiko.SFTPCli
         if name in _SFTP_CLIENTS:
             sftp = _SFTP_CLIENTS[name]
             # Check if channel active
-            if sftp.get_channel() and not sftp.get_channel().closed:
+            chan = sftp.get_channel()
+            if chan and not chan.closed:
                 return sftp, host_info
             try:
                 sftp.close()
@@ -75,23 +76,25 @@ def list_remote_directory(
 
         clean_filter = filter.strip().lower() if filter else None
 
-        for attr in sorted(attr_list, key=lambda a: (not stat.S_ISDIR(a.st_mode), a.filename.lower())):
+        for attr in sorted(attr_list, key=lambda a: (not stat.S_ISDIR(a.st_mode or 0), a.filename.lower())):
             if clean_filter and clean_filter not in attr.filename.lower():
                 continue
 
-            is_dir = stat.S_ISDIR(attr.st_mode)
-            is_symlink = stat.S_ISLNK(attr.st_mode)
+            mode = attr.st_mode or 0
+            size = attr.st_size or 0
+            is_dir = stat.S_ISDIR(mode)
+            is_symlink = stat.S_ISLNK(mode)
             mtime_dt = datetime.fromtimestamp(attr.st_mtime) if attr.st_mtime else None
 
             items.append(
                 {
                     "name": attr.filename,
                     "type": "directory" if is_dir else ("symlink" if is_symlink else "file"),
-                    "sizeBytes": attr.st_size,
-                    "sizeFormatted": f"{attr.st_size / 1024:.1f} KB"
-                    if attr.st_size < 1024 * 1024
-                    else f"{attr.st_size / (1024 * 1024):.2f} MB",
-                    "permissions": format_file_mode(attr.st_mode),
+                    "sizeBytes": size,
+                    "sizeFormatted": f"{size / 1024:.1f} KB"
+                    if size < 1024 * 1024
+                    else f"{size / (1024 * 1024):.2f} MB",
+                    "permissions": format_file_mode(mode),
                     "modified": mtime_dt.isoformat() if mtime_dt else None,
                     "uid": attr.st_uid,
                     "gid": attr.st_gid,
@@ -233,9 +236,9 @@ def stat_remote_path(
 
     try:
         st = sftp.stat(remote_path)
-        is_dir = stat.S_ISDIR(st.st_mode)
-        is_file = stat.S_ISREG(st.st_mode)
-        is_sym = stat.S_ISLNK(st.st_mode)
+        is_dir = stat.S_ISDIR(st.st_mode or 0)
+        is_file = stat.S_ISREG(st.st_mode or 0)
+        is_sym = stat.S_ISLNK(st.st_mode or 0)
         mtime_dt = datetime.fromtimestamp(st.st_mtime) if st.st_mtime else None
         atime_dt = datetime.fromtimestamp(st.st_atime) if st.st_atime else None
 
@@ -247,8 +250,8 @@ def stat_remote_path(
             "isFile": is_file,
             "isSymlink": is_sym,
             "sizeBytes": st.st_size,
-            "permissions": format_file_mode(st.st_mode),
-            "octalPermissions": oct(stat.S_IMODE(st.st_mode)),
+            "permissions": format_file_mode(st.st_mode or 0),
+            "octalPermissions": oct(stat.S_IMODE(st.st_mode or 0)),
             "uid": st.st_uid,
             "gid": st.st_gid,
             "modified": mtime_dt.isoformat() if mtime_dt else None,
@@ -340,7 +343,7 @@ def download_path(
 
     try:
         st = sftp.stat(remote_path)
-        is_dir = stat.S_ISDIR(st.st_mode)
+        is_dir = stat.S_ISDIR(st.st_mode or 0)
 
         if not is_dir:
             local_p.parent.mkdir(parents=True, exist_ok=True)
@@ -363,7 +366,7 @@ def download_path(
             for attr in sftp.listdir_attr(rem_dir):
                 r_item = f"{rem_dir.rstrip('/')}/{attr.filename}"
                 l_item = loc_dir / attr.filename
-                if stat.S_ISDIR(attr.st_mode):
+                if stat.S_ISDIR(attr.st_mode or 0):
                     _download_dir_recursive(r_item, l_item)
                 else:
                     sftp.get(r_item, str(l_item))
@@ -399,13 +402,13 @@ def remove_remote_path(
 
     try:
         st = sftp.stat(remote_path)
-        if stat.S_ISDIR(st.st_mode):
+        if stat.S_ISDIR(st.st_mode or 0):
             if recursive:
 
                 def _rm_recursive(rem_dir: str):
                     for attr in sftp.listdir_attr(rem_dir):
                         item = f"{rem_dir.rstrip('/')}/{attr.filename}"
-                        if stat.S_ISDIR(attr.st_mode):
+                        if stat.S_ISDIR(attr.st_mode or 0):
                             _rm_recursive(item)
                         else:
                             sftp.remove(item)

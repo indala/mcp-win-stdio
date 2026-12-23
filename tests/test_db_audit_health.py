@@ -4,8 +4,6 @@ Unit tests for PostgreSQL audit_database_health improvements.
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 
 def test_audit_database_health_defaults_to_all_schemas():
     """Verify that audit_database_health defaults to None (audits all schemas)."""

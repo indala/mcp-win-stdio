@@ -1,13 +1,10 @@
-from pathlib import Path
 
 import openpyxl
-import pytest
 from mcp_win_stdio.excel.server import (
     _auto_detect_header_row,
     _clean_and_deduplicate_columns,
     preview_sheet,
     profile_sheet,
-    query_rows,
 )
 
 
@@ -15,6 +12,7 @@ def test_auto_detect_header_row(tmp_path):
     # Create workbook with row 0 = title banner, row 1 = blank, row 2 = headers
     wb = openpyxl.Workbook()
     ws = wb.active
+    assert ws is not None
     ws.append(["EXPORT REPORT 2026"])
     ws.append([])
     ws.append(["ID", "Activity Type", "Description", "Cost", "Price"])
@@ -36,6 +34,7 @@ def test_clean_and_deduplicate_columns():
 def test_preview_sheet_no_duplicate_data_and_auto_header(tmp_path):
     wb = openpyxl.Workbook()
     ws = wb.active
+    assert ws is not None
     ws.append(["BANNER TITLE"])
     ws.append(["Code", "Activity Type", None, "Price"])  # Col 3 missing header
     ws.append(["A01", "Rigging", "Set Erection", 500])
@@ -57,6 +56,7 @@ def test_preview_sheet_no_duplicate_data_and_auto_header(tmp_path):
 def test_profile_sheet_safe_on_duplicate_and_missing_headers(tmp_path):
     wb = openpyxl.Workbook()
     ws = wb.active
+    assert ws is not None
     ws.append(["BANNER TITLE"])
     ws.append(["Code", "Type", None, "Type", "Cost"])  # Duplicate "Type", missing col 3
     for i in range(25):

@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=3.0.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-ssh/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-ssh/pyproject.toml` |
 | **Repo Imports (6)** | `from paramiko.config import SSHConfig (packages/mcp-win-stdio-ssh/src/mcp_win_stdio/ssh/connection.py)`; `paramiko (packages/mcp-win-stdio-ssh/src/mcp_win_stdio/ssh/connection.py)`; `paramiko (packages/mcp-win-stdio-ssh/src/mcp_win_stdio/ssh/pty_session.py)`; `paramiko (packages/mcp-win-stdio-ssh/src/mcp_win_stdio/ssh/server.py)`; `paramiko (packages/mcp-win-stdio-ssh/src/mcp_win_stdio/ssh/sftp_ops.py)` *(+1 more)* |
 
 ## Symbols Used Directly in `mcp-win-stdio`

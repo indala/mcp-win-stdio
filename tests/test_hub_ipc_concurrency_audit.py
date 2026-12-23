@@ -11,7 +11,6 @@ Covers:
 7. Snapshot deep immutability against mutating returned nested objects.
 """
 
-import copy
 import ctypes
 import os
 import queue
@@ -20,7 +19,6 @@ import sys
 import threading
 import time
 from multiprocessing.connection import Client, Listener
-from typing import Any, Dict
 
 import pytest
 
@@ -56,7 +54,7 @@ def test_named_pipe_kernel_security_descriptor_and_acls():
 
     try:
         # Extract native Windows pipe handle from internal handle queue
-        handle = listener._listener._handle_queue[0]
+        handle = listener._listener._handle_queue[0]  # type: ignore[attr-defined]
 
         advapi32 = ctypes.windll.advapi32
         advapi32.GetKernelObjectSecurity.argtypes = [
@@ -156,6 +154,7 @@ def test_named_pipe_kernel_security_descriptor_and_acls():
         for i in range(acl_size_info.AceCount):
             p_ace = ctypes.c_void_p()
             advapi32.GetAce(p_dacl, i, ctypes.byref(p_ace))
+            assert p_ace.value is not None
             ace = ACCESS_ALLOWED_ACE.from_address(p_ace.value)
             sid_ptr = ctypes.c_void_p(p_ace.value + 8)
             p_sid_str = wintypes.LPWSTR()
@@ -510,6 +509,7 @@ def test_shutdown_while_client_polling():
         t_elapsed = time.monotonic() - t0
 
         assert t_elapsed < 1.5, f"Shutdown while polling took too long: {t_elapsed:.2f}s"
+        assert server._thread is not None
         assert not server._thread.is_alive()
         with server._conn_lock:
             assert len(server._active_connections) == 0
@@ -569,10 +569,14 @@ def test_race_connection_acceptance_against_shutdown_repeatedly():
         server, orchestrator, pipe_name, authkey_hex = _setup_test_control_server()
         stop_called = threading.Event()
 
-        def spam_client():
-            while not stop_called.is_set():
+        def spam_client(
+            _stop_called=stop_called,
+            _pipe_name=pipe_name,
+            _authkey_hex=authkey_hex,
+        ):
+            while not _stop_called.is_set():
                 try:
-                    HubControlClient.ping(pipe_name, authkey_hex, timeout=0.5)
+                    HubControlClient.ping(_pipe_name, _authkey_hex, timeout=0.5)
                 except Exception:
                     pass
                 time.sleep(0.01)
@@ -593,6 +597,7 @@ def test_race_connection_acceptance_against_shutdown_repeatedly():
             t.join(timeout=1.0)
 
         assert t_elapsed < 2.0, f"Iteration {iteration}: stop() took too long ({t_elapsed:.2f}s)"
+        assert server._thread is not None
         assert not server._thread.is_alive()
         with server._conn_lock:
             assert len(server._active_connections) == 0

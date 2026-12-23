@@ -19,10 +19,9 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Generator, Optional
 
 import docx
-
 from mcp_win_stdio.word.engine.locking import file_locks
 from mcp_win_stdio.word.engine.validation import validate_docx_package
 
@@ -62,6 +61,7 @@ def save_document_atomic(
     fd, stage_path = tempfile.mkstemp(prefix=".mws_word_", suffix=".docx", dir=dest_dir)
     os.close(fd)
     backup_path: Optional[str] = None
+    moved = False
 
     try:
         doc.save(stage_path)
@@ -82,7 +82,7 @@ def save_document_atomic(
             shutil.copy2(abs_dest, backup_path)
 
         os.replace(stage_path, abs_dest)
-        stage_path = ""  # moved successfully
+        moved = True
         return {
             "file_path": abs_dest,
             "revision_hash": compute_file_hash(abs_dest),
@@ -90,7 +90,7 @@ def save_document_atomic(
             "validation": validation_result,
         }
     finally:
-        if stage_path and os.path.exists(stage_path):
+        if not moved and os.path.exists(stage_path):
             try:
                 os.remove(stage_path)
             except OSError:
@@ -108,7 +108,7 @@ def document_transaction(
     expected_destination_hash: Optional[str] = None,
     dry_run: bool = False,
     backup: bool = False,
-) -> Iterator[Dict[str, Any]]:
+) -> Generator[Dict[str, Any], None, None]:
     """Run a destination-aware, locked, validated, atomic edit transaction.
 
     Overwrite and concurrency guarantees:

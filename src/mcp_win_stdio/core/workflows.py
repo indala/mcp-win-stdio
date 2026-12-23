@@ -707,7 +707,7 @@ def _run_serial_workflow(
 
         # Store in context for subsequent steps (supporting both steps.<id>.<k> and steps.<id>.output.<k>)
         if isinstance(result, dict):
-            step_ctx = dict(result)
+            step_ctx: Dict[str, Any] = dict(result)
             if "output" not in step_ctx:
                 step_ctx["output"] = result
             context["steps"][step_id] = step_ctx
@@ -863,10 +863,10 @@ def _run_dag_workflow(
         # Thread-safe context update
         with context_lock:
             if isinstance(result, dict):
-                step_ctx = dict(result)
-                if "output" not in step_ctx:
-                    step_ctx["output"] = result
-                context["steps"][step_id] = step_ctx
+                step_ctx_dag: Dict[str, Any] = dict(result)
+                if "output" not in step_ctx_dag:
+                    step_ctx_dag["output"] = result
+                context["steps"][step_id] = step_ctx_dag
             else:
                 context["steps"][step_id] = {"output": result}
 

@@ -253,7 +253,7 @@ class ToolFilter:
         # Gather candidate representations to test (base name and namespaced name)
         candidates: List[str] = [clean_tool]
         if server_name:
-            clean_srv = str(server_name).lower().strip()
+            clean_srv = server_name.lower().strip()
             if clean_srv:
                 if clean_tool.startswith(f"{clean_srv}."):
                     base = clean_tool[len(clean_srv) + 1:].strip()
@@ -414,7 +414,7 @@ class HubConfig:
         raw_port = http.get("port", 8080)
         if not isinstance(raw_port, int) or isinstance(raw_port, bool):
             raise ValueError(f"Invalid http_port '{raw_port}'. Must be an integer.")
-        http_port = int(raw_port)
+        http_port = raw_port
         if not (1 <= http_port <= 65535):
             raise ValueError(f"Invalid http_port '{http_port}'. Must be between 1 and 65535")
 

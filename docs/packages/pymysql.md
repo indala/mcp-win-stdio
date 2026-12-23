@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=1.1.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-db/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-db/pyproject.toml` |
 | **Repo Imports (4)** | `from pymysql.cursors import DictCursor (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `pymysql (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `pymysql (src/mcp_win_stdio/core/wizard.py)`; `pymysql.cursors (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

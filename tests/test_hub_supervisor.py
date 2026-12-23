@@ -4,7 +4,6 @@ Covers process ownership, Win32 Job Object isolation, MCP handshake,
 exponential backoff, shutdown escalation, and secret redaction.
 """
 
-import subprocess
 import sys
 import threading
 import time
@@ -13,19 +12,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from mcp_win_stdio.core.hub.models import (
-    HubConfig,
-    LifecycleEvent,
     ProfileConfig,
     SecretReference,
-    ServerConfig,
     ServerProfileManifest,
     ServerState,
-    SupervisorConfig,
 )
 from mcp_win_stdio.core.hub.profiles import ProfileManager
 from mcp_win_stdio.core.hub.registry import HubRegistry
-from mcp_win_stdio.core.hub.secrets import EnvSecretProvider, SecretRegistry
-from mcp_win_stdio.core.hub.supervisor import ProcessSupervisor, ServerNotFoundError
+from mcp_win_stdio.core.hub.secrets import SecretRegistry
+from mcp_win_stdio.core.hub.supervisor import ProcessSupervisor
 from mcp_win_stdio.core.hub.win32_job import Win32JobObject
 
 # Mock MCP server that answers initialize and ping then holds open until stdin EOF
@@ -164,6 +159,7 @@ def test_2_job_assignment_failure_terminates_child_without_orphan(base_registry)
             supervisor.start("mock_srv")
 
         status = supervisor.get_status("mock_srv")
+        assert status is not None
         assert status.state == ServerState.FAILED
         assert "Job Object" in (status.last_error or "")
 
@@ -175,6 +171,7 @@ def test_3_handshake_timeout_and_failure(base_registry):
             supervisor.start("hang_srv")
 
         status = supervisor.get_status("hang_srv")
+        assert status is not None
         assert status.state == ServerState.FAILED
         assert status.pid is not None
 
@@ -229,11 +226,13 @@ def test_5_retry_exhaustion_halts_respawns(base_registry):
             supervisor.start("fast_crash")
 
         status = supervisor.get_status("fast_crash")
+        assert status is not None
         assert status.state == ServerState.FAILED
 
         # Wait for auto-restart thread to trigger and exhaust
         time.sleep(0.8)
         final_status = supervisor.get_status("fast_crash")
+        assert final_status is not None
         assert final_status.state == ServerState.FAILED
         assert final_status.consecutive_crashes >= 1
 
@@ -250,6 +249,7 @@ def test_6_manual_stop_racing_with_process_exit(base_registry):
         # Wait to ensure monitor didn't trigger restart
         time.sleep(0.5)
         status = supervisor.get_status("mock_srv")
+        assert status is not None
         assert status.state == ServerState.STOPPED
 
 
@@ -372,6 +372,7 @@ def test_10_secrets_never_appear_in_lifecycle_events_or_logs(monkeypatch):
             supervisor.start("secret_srv")
 
         status = supervisor.get_status("secret_srv")
+        assert status is not None
         assert status is not None
         assert status.state == ServerState.FAILED
 

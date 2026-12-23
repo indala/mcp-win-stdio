@@ -21,6 +21,10 @@ class ForwardServer(socketserver.ThreadingTCPServer):
 
 
 class ForwardHandler(socketserver.BaseRequestHandler):
+    ssh_transport: Any
+    chain_host: str
+    chain_port: int
+
     def handle(self):
         try:
             chan = self.ssh_transport.open_channel(
@@ -125,7 +129,7 @@ def close_tunnel(tunnel_id_or_name: str) -> Dict[str, Any]:
         # Check by name or local port
         target_key = None
         for k, v in _ACTIVE_TUNNELS.items():
-            if k == tunnel_id_or_name or str(v["info"]["localPort"]) == str(tunnel_id_or_name):
+            if k == tunnel_id_or_name or str(v["info"]["localPort"]) == tunnel_id_or_name:
                 target_key = k
                 break
 

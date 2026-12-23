@@ -14,10 +14,13 @@ New to MWS? Start with the [main README](../README.md) for the install and local
 
 The 11 built-in child servers provide **253 tools**. The gateway exposes **18 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.
 
-## Package and Dependency Reference
+## Package and Application References
 
-- [Package index](./packages/INDEX.md) — lookup by dependency or MWS package.
+- [Package index](./packages/INDEX.md) — lookup by Python dependency or MWS package.
 - [Package directory](./packages/README.md) — dependencies grouped by runtime, development/build, and external tools.
+- [Applications index](./applications/INDEX.md) — lookup by external application/CLI or MWS package.
+- [Applications directory](./applications/README.md) — external CLIs, desktop COM apps, and runtimes grouped by category.
+- [Dependency manifest](./architecture/dependency-manifest.json) — machine-readable inventory used to validate package and application coverage.
 
 ## Documentation Templates
 

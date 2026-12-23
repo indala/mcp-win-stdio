@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Mapping, Optional, Tuple
 
 ConcurrencyMode = str
 ResourceKeyResolver = Callable[[Mapping[str, Any], Mapping[str, Any]], str]
@@ -66,8 +66,8 @@ class ConcurrencyPolicyRegistry:
         arguments: Optional[Mapping[str, Any]] = None,
         context: Optional[Mapping[str, Any]] = None,
     ) -> ResolvedConcurrencyPolicy:
-        canonical_server = str(server).strip().lower()
-        canonical_tool = str(tool).strip()
+        canonical_server = server.strip().lower()
+        canonical_tool = tool.strip()
         policy = self._policies.get((canonical_server, canonical_tool))
         if policy is None:
             policy = ToolConcurrencyPolicy(server=canonical_server, tool=canonical_tool)
@@ -97,7 +97,7 @@ class _ServerGate:
         self._waiting_writers = 0
 
     @contextmanager
-    def shared(self) -> Iterator[None]:
+    def shared(self) -> Generator[None, None, None]:
         with self._condition:
             while self._writer or self._waiting_writers:
                 self._condition.wait()
@@ -111,7 +111,7 @@ class _ServerGate:
                     self._condition.notify_all()
 
     @contextmanager
-    def exclusive(self) -> Iterator[None]:
+    def exclusive(self) -> Generator[None, None, None]:
         with self._condition:
             self._waiting_writers += 1
             try:
@@ -151,7 +151,7 @@ class ConcurrencyLockManager:
             return gate
 
     @contextmanager
-    def _resource_lock(self, server: str, resource_key: str) -> Iterator[None]:
+    def _resource_lock(self, server: str, resource_key: str) -> Generator[None, None, None]:
         identity = (server, resource_key)
         with self._guard:
             entry = self._locks.get(identity)
@@ -178,8 +178,8 @@ class ConcurrencyLockManager:
         server: str,
         mode: ConcurrencyMode,
         resource_key: Optional[str] = None,
-    ) -> Iterator[None]:
-        canonical_server = str(server).strip().lower()
+    ) -> Generator[None, None, None]:
+        canonical_server = server.strip().lower()
         gate = self._server_gate(canonical_server)
 
         if mode == "serialized":

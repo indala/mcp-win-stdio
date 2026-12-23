@@ -23,7 +23,6 @@ from mcp_win_stdio.core.tunnel import (
     TunnelAuthMiddleware,
 )
 from mcp_win_stdio.core.tunnel_auth import (
-    AuthProvider,
     BearerAuthProvider,
     NoneAuthProvider,
     OAuthProvider,
@@ -44,6 +43,7 @@ def test_create_auth_provider_bearer():
     assert prov.requires_read_only is False
 
     custom_prov = create_auth_provider("bearer", token="my_secret_token_123")
+    assert isinstance(custom_prov, BearerAuthProvider)
     assert custom_prov.token == "my_secret_token_123"
 
 
@@ -92,9 +92,9 @@ def test_bearer_provider_authenticate_failures():
     res = asyncio.run(prov.authenticate(req_missing))
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
-    assert "Missing or malformed Authorization header" in res.body.decode()
+    assert "Missing or malformed Authorization header" in bytes(res.body).decode()
     assert res.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
-    assert "secret_key_456" not in res.body.decode()
+    assert "secret_key_456" not in bytes(res.body).decode()
 
     # Wrong scheme
     req_wrong_scheme = MagicMock(spec=Request)
@@ -102,7 +102,7 @@ def test_bearer_provider_authenticate_failures():
     res = asyncio.run(prov.authenticate(req_wrong_scheme))
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
-    assert "Missing or malformed Authorization header" in res.body.decode()
+    assert "Missing or malformed Authorization header" in bytes(res.body).decode()
     assert res.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
 
     # Wrong token
@@ -111,11 +111,11 @@ def test_bearer_provider_authenticate_failures():
     res = asyncio.run(prov.authenticate(req_wrong_tok))
     assert isinstance(res, JSONResponse)
     assert res.status_code == 401
-    assert "Invalid Bearer token" in res.body.decode()
+    assert "Invalid Bearer token" in bytes(res.body).decode()
     www_auth = res.headers.get("www-authenticate", "")
     assert www_auth.startswith('Bearer realm="mcp-win-stdio"')
     assert 'error="invalid_token"' in www_auth
-    assert "secret_key_456" not in res.body.decode()
+    assert "secret_key_456" not in bytes(res.body).decode()
     assert "secret_key_456" not in www_auth
 
 
@@ -298,6 +298,7 @@ def test_permissions_check_tool_permission():
     # In read_only mode, mutating tools are blocked
     ok, err = check_tool_permission("ssh", "ssh_exec", mode="read_only")
     assert ok is False
+    assert err is not None
     assert "Permission Denied" in err
     assert "ssh_exec" in err
 

@@ -9,7 +9,6 @@ commit atomically through ``document_transaction``.
 from __future__ import annotations
 
 import os
-from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
@@ -17,7 +16,6 @@ from docx.oxml import OxmlElement
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 from lxml import etree
-
 from mcp_win_stdio.word.engine.anchors import (
     build_paragraph_records,
     ensure_all_paragraph_ids,
@@ -28,10 +26,8 @@ from mcp_win_stdio.word.engine.anchors import (
 )
 from mcp_win_stdio.word.engine.ooxml import (
     R_ID,
-    REL_NS,
     W_ANCHOR,
     W_HYPERLINK,
-    W_P,
     W_PPR,
     W_R,
     W_T,

@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "project_version": "0.6.1",
+  "workspace_packages": [
+    {
+      "name": "mcp-win-stdio",
+      "module": "mcp_win_stdio",
+      "role": "core",
+      "core_imports": [],
+      "external_apps": [
+        "winget", "brew", "uv", "pip", "cloudflared", "ngrok", "git", "gh",
+        "openssl", "ssh-client", "taskkill", "cmd", "nodejs-tsc",
+        "microsoft-excel", "microsoft-word", "ai-ides-and-clis"
+      ]
+    },
+    {
+      "name": "mcp-win-stdio-arch",
+      "module": "mcp_win_stdio.arch",
+      "role": "child",
+      "core_imports": [],
+      "external_apps": []
+    },
+    {
+      "name": "mcp-win-stdio-db",
+      "module": "mcp_win_stdio.db",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config", "mcp_win_stdio.core.json_store"],
+      "external_apps": ["postgresql-cli", "mysql-cli"]
+    },
+    {
+      "name": "mcp-win-stdio-excel",
+      "module": "mcp_win_stdio.excel",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.installer"],
+      "external_apps": ["microsoft-excel"]
+    },
+    {
+      "name": "mcp-win-stdio-excel-db",
+      "module": "mcp_win_stdio.excel_db",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config"],
+      "external_apps": []
+    },
+    {
+      "name": "mcp-win-stdio-explorer",
+      "module": "mcp_win_stdio.explorer",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config", "mcp_win_stdio.core.installer"],
+      "external_apps": ["git"]
+    },
+    {
+      "name": "mcp-win-stdio-git",
+      "module": "mcp_win_stdio.git",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config", "mcp_win_stdio.core.json_store"],
+      "external_apps": ["git", "gh"]
+    },
+    {
+      "name": "mcp-win-stdio-rag",
+      "module": "mcp_win_stdio.rag",
+      "role": "child",
+      "core_imports": [],
+      "external_apps": []
+    },
+    {
+      "name": "mcp-win-stdio-ssh",
+      "module": "mcp_win_stdio.ssh",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config", "mcp_win_stdio.core.json_store"],
+      "external_apps": ["ssh-client", "ssh-remote-tools"]
+    },
+    {
+      "name": "mcp-win-stdio-terminal",
+      "module": "mcp_win_stdio.terminal",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.audit", "mcp_win_stdio.core.hub"],
+      "external_apps": ["shells", "cmd"]
+    },
+    {
+      "name": "mcp-win-stdio-tsc",
+      "module": "mcp_win_stdio.tsc",
+      "role": "child",
+      "core_imports": ["mcp_win_stdio.core.config", "mcp_win_stdio.core.json_store"],
+      "external_apps": ["nodejs-tsc"]
+    },
+    {
+      "name": "mcp-win-stdio-word",
+      "module": "mcp_win_stdio.word",
+      "role": "child",
+      "core_imports": [],
+      "external_apps": ["microsoft-word"]
+    }
+  ],
+  "documentation_ownership": {
+    "docs/packages": "Python PyPI dependency APIs, installed versions, and dependency relationships",
+    "docs/applications": "External CLI syntax, desktop COM ProgIDs, installation commands, and --help snapshots",
+    "docs/architecture": "Cross-package dependency manifest, normalization roadmap, and module ownership"
+  }
+}

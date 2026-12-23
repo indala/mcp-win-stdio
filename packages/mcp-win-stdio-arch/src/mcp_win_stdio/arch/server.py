@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 from .graph import ArchitectureGraph

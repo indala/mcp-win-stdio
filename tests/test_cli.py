@@ -338,7 +338,6 @@ def test_project_init_preserves_files_and_creates_env_setup(tmp_path):
 
 def test_project_config_env_and_server_specific_setup(tmp_path, monkeypatch):
     import argparse
-    import json
 
     from mcp_win_stdio.cli import _build_server_entry, cmd_run
 
@@ -564,7 +563,7 @@ def test_config_wizard_helpers(tmp_path, monkeypatch):
 
     from mcp_win_stdio.cli import cmd_config
     from mcp_win_stdio.core.dialogs import prompt_path_or_dialog
-    from mcp_win_stdio.core.wizard import _mask_url_password, view_all_configurations
+    from mcp_win_stdio.core.wizard import _mask_url_password
 
     # 1. Test URL password masking
     url = "postgresql://myuser:secret123@127.0.0.1:5432/mydb"
@@ -588,7 +587,7 @@ def test_config_wizard_helpers(tmp_path, monkeypatch):
 def test_streamlined_cli_commands(tmp_path, monkeypatch, capsys):
     import argparse
 
-    from mcp_win_stdio.cli import cmd_doctor, cmd_guide, cmd_init, cmd_init_project, cmd_remove, main
+    from mcp_win_stdio.cli import cmd_doctor, cmd_guide, cmd_init, cmd_init_project, main
 
     # 1. Test cmd_init matches cmd_init_project
     assert cmd_init is cmd_init_project
@@ -852,5 +851,5 @@ if __name__ == "__main__":
     test_updater()
     with tempfile.TemporaryDirectory() as tmp_dir:
         test_project_setup_and_migration(Path(tmp_dir))
-        test_init_clients(Path(tmp_dir))
+        test_init_clients(Path(tmp_dir), pytest.MonkeyPatch())
     print("ALL TESTS PASSED!")

@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=2.9.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-db/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-db/pyproject.toml` |
 | **Repo Imports (5)** | `from psycopg2.extras import RealDictCursor (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `from psycopg2.extras import execute_batch (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `psycopg2 (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `psycopg2 (src/mcp_win_stdio/core/wizard.py)`; `psycopg2.extensions (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

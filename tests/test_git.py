@@ -28,7 +28,6 @@ from mcp_win_stdio.git.server import (
     git_log,
     git_remote,
     git_restore,
-    git_stash,
     git_status,
     git_tag,
     is_gh_installed,

@@ -13,7 +13,6 @@ import zipfile
 from typing import Any, Dict, List
 
 from lxml import etree
-
 from mcp_win_stdio.word.engine.ooxml import REL_NS
 
 

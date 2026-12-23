@@ -1,4 +1,4 @@
-# `networkx` (>=3.2.1 (`>=3.0` in `rag` & `requirements.txt`))
+# `networkx` (>=3.2.1 in `arch`; >=3.0 in `rag`)
 
 > Link-graph trees in RAG and directed multigraph (`MultiDiGraph`) architecture modeling/tracing in Arch.
 
@@ -7,8 +7,8 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=3.2.1 (`>=3.0` in `rag` & `requirements.txt`)` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-rag/pyproject.toml`, `packages/mcp-win-stdio-arch/pyproject.toml` |
+| **Version Constraint** | `>=3.2.1` (`packages/mcp-win-stdio-arch/pyproject.toml`); `>=3.0` (`packages/mcp-win-stdio-rag/pyproject.toml`) |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-rag/pyproject.toml`, `packages/mcp-win-stdio-arch/pyproject.toml` |
 | **Repo Imports (2)** | `networkx (packages/mcp-win-stdio-arch/src/mcp_win_stdio/arch/graph.py)`; `networkx (packages/mcp-win-stdio-rag/src/mcp_win_stdio/rag/crawler.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

@@ -34,7 +34,7 @@ def pick_directory(title: str = "Select Folder", initialdir: Optional[str] = Non
         root.attributes("-topmost", True)
         folder = filedialog.askdirectory(
             title=title,
-            initialdir=str(initialdir) if initialdir else os.getcwd(),
+            initialdir=initialdir if initialdir else os.getcwd(),
         )
         root.destroy()
         if folder:
@@ -65,7 +65,7 @@ def pick_file(
         file_path = filedialog.askopenfilename(
             title=title,
             filetypes=filetypes,
-            initialdir=str(initialdir) if initialdir else os.getcwd(),
+            initialdir=initialdir if initialdir else os.getcwd(),
         )
         root.destroy()
         if file_path:

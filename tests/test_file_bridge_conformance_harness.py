@@ -84,7 +84,7 @@ def test_tools_call_capabilities_must_match_tools_list(tmp_path):
     state = FixtureState("http://127.0.0.1:8765", tmp_path / "trace.jsonl")
     state.last_list_settings = {"upload": {}}
     changed_meta = _meta()
-    changed_meta[CLIENT_CAPS]["extensions"][EXTENSION]["revision"] = "unknown"
+    changed_meta[CLIENT_CAPS]["extensions"][EXTENSION]["revision"] = "unknown"  # type: ignore[index]
     code, result = state.handle_call({"name": TOOL_NAME, "arguments": _arguments(), "_meta": changed_meta}, 30)
     assert code == -32021
     assert "match tools/list" in result["message"]
@@ -116,7 +116,7 @@ def test_digest_is_verified_before_retry_is_accepted(tmp_path):
     state = FixtureState("http://127.0.0.1:8765", tmp_path / "trace.jsonl")
     state.last_list_settings = {"upload": {}}
     arguments = _arguments()
-    arguments["file"]["digest"] = {
+    arguments["file"]["digest"] = {  # type: ignore[assignment]
         "algorithm": "sha-256",
         "value": base64.urlsafe_b64encode(hashlib.sha256(b"good").digest()).decode().rstrip("="),
     }

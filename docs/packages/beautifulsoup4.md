@@ -1,4 +1,6 @@
-# `beautifulsoup4` (>=4.12.0)
+# `beautifulsoup4` (Legacy — no longer declared)
+
+> **Status: No longer declared or imported** in `packages/mcp-win-stdio-rag/pyproject.toml` or anywhere under `src/` / `packages/`.
 
 > HTML/XML parsing and DOM extraction (`BeautifulSoup`) for RAG documentation ingestion.
 
@@ -6,9 +8,9 @@
 
 | Property | Details |
 | :--- | :--- |
-| **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=4.12.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-rag/pyproject.toml` |
+| **Category** | Legacy (Removed) |
+| **Version Constraint** | Formerly `>=4.12.0` |
+| **Declared / Referenced In** | None |
 
 ## Public Functions, Classes & Variables
 

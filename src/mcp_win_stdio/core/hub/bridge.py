@@ -13,12 +13,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 try:
     from mcp.server.mcpserver import MCPServer
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[import-not-found,no-redef]
 
 try:
     from mcp.server.transport_security import TransportSecuritySettings
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     @dataclass
     class TransportSecuritySettings:  # type: ignore[no-redef]
         """Fallback shim when running against older MCP SDK releases (<1.23)."""
@@ -38,13 +38,12 @@ try:
     from mcp.types import PaginatedRequestParams
 except ImportError:
     PaginatedRequestParams = Any  # type: ignore[assignment,misc]
-from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from mcp_win_stdio.core.hub.auth import BearerAuthMiddleware, SessionManager
-from mcp_win_stdio.core.hub.models import ServerConfig, ToolFilter
+from mcp_win_stdio.core.hub.models import ToolFilter
 from mcp_win_stdio.core.hub.profiles import ProfileManager
 from mcp_win_stdio.core.hub.registry import HubRegistry
 from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
@@ -242,7 +241,7 @@ class StreamableHttpBridge:
         self.mcp = MCPServer("mws")
 
         # Hook low-level request handlers for custom routing and filtering
-        self.mcp._lowlevel_server.add_request_handler(
+        self.mcp._lowlevel_server.add_request_handler(  # type: ignore[type-var]
             "tools/list",
             PaginatedRequestParams,
             self._handle_list_tools,
@@ -417,7 +416,7 @@ class StreamableHttpBridge:
         """
         # Base Starlette app from MCP SDK
         mcp_starlette = self.mcp.streamable_http_app(
-            transport_security=self.transport_security,
+            transport_security=self.transport_security,  # type: ignore[arg-type]
         )
 
         # Attach health endpoints

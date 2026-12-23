@@ -312,9 +312,9 @@ def filter_test_bridge(monkeypatch, tmp_path):
     t_secret = Tool(name="secret_tool", description="Secret operation", inputSchema={"type": "object"})
     t_danger = Tool(name="dangerous_op", description="Dangerous operation", inputSchema={"type": "object"})
 
-    bridge.register_tool("math_srv", t_add.name, t_add.description, t_add.input_schema)
-    bridge.register_tool("math_srv", t_secret.name, t_secret.description, t_secret.input_schema)
-    bridge.register_tool("math_srv", t_danger.name, t_danger.description, t_danger.input_schema)
+    bridge.register_tool("math_srv", t_add.name, t_add.description or "", t_add.input_schema)
+    bridge.register_tool("math_srv", t_secret.name, t_secret.description or "", t_secret.input_schema)
+    bridge.register_tool("math_srv", t_danger.name, t_danger.description or "", t_danger.input_schema)
 
     yield bridge
 
@@ -564,8 +564,8 @@ def test_cross_server_unqualified_name_collision_handling(tmp_path, monkeypatch)
     })
     sup = ProcessSupervisor(registry=reg, auto_start_monitor=False)
     bridge = StreamableHttpBridge(supervisor=sup, registry=reg, tool_filter=ToolFilter())
-    bridge.register_tool("math_srv", t_math.name, t_math.description, t_math.input_schema)
-    bridge.register_tool("science_srv", t_sci.name, t_sci.description, t_sci.input_schema)
+    bridge.register_tool("math_srv", t_math.name, t_math.description or "", t_math.input_schema)
+    bridge.register_tool("science_srv", t_sci.name, t_sci.description or "", t_sci.input_schema)
 
     try:
         app = bridge.create_asgi_app()

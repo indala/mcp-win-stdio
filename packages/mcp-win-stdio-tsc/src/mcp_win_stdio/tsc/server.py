@@ -6,7 +6,6 @@ diagnostic cache for instantaneous (0ms latency) TypeScript error inspection.
 """
 
 import atexit
-import json
 import ntpath
 import os
 import re
@@ -14,13 +13,13 @@ import shutil
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 try:
@@ -116,29 +115,21 @@ def is_home_or_root_dir(p: Union[str, os.PathLike]) -> bool:
 
 def _load_tsc_projects() -> Dict[str, Any]:
     """Load persistent TypeScript projects configuration from ~/.mcp-win-stdio/tsc_projects.json."""
+    from mcp_win_stdio.core.json_store import read_json
+
     ensure_workspace_dirs()
-    if not TSC_PROJECTS_FILE.exists():
-        return {"active_project": None, "projects": {}}
-    try:
-        with open(TSC_PROJECTS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            if not isinstance(data, dict):
-                return {"active_project": None, "projects": {}}
-            if "projects" not in data or not isinstance(data["projects"], dict):
-                data["projects"] = {}
-            return data
-    except Exception:
-        return {"active_project": None, "projects": {}}
+    data = read_json(TSC_PROJECTS_FILE, default={"active_project": None, "projects": {}}, expect_dict=True, strict=True)
+    if "projects" not in data or not isinstance(data["projects"], dict):
+        data["projects"] = {}
+    return data
 
 
 def _save_tsc_projects(data: Dict[str, Any]) -> None:
     """Save persistent TypeScript projects configuration to ~/.mcp-win-stdio/tsc_projects.json."""
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     ensure_workspace_dirs()
-    try:
-        with open(TSC_PROJECTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    write_json_atomic(TSC_PROJECTS_FILE, data)
 
 
 def get_active_project_name() -> Optional[str]:
@@ -172,7 +163,7 @@ def resolve_project_info(target: Optional[str] = None) -> Optional[Dict[str, Any
     projects = saved.get("projects", {})
 
     if target:
-        clean = str(target).strip()
+        clean = target.strip()
         # 1. Match alias case-insensitively
         for alias, info in projects.items():
             if alias.lower() == clean.lower():
@@ -395,7 +386,7 @@ def normalize_path(p: str) -> str:
     """Normalize absolute filesystem path with forward slashes without mangling drive letters."""
     if not p:
         return ""
-    p_str = str(p).strip()
+    p_str = p.strip()
     return os.path.abspath(p_str).replace("\\", "/")
 
 
@@ -403,7 +394,7 @@ def normalize_relpath(p: str) -> str:
     """Normalize relative path with forward slashes without expanding to cwd."""
     if not p:
         return ""
-    return str(p).strip().replace("\\", "/")
+    return p.strip().replace("\\", "/")
 
 
 def find_tsconfigs(base_dir: str, max_depth: int = 4) -> List[str]:
@@ -600,7 +591,7 @@ def _watcher_loop(
                             WATCHED_PROJECTS[tsconfig_path]["errors"] = list(pending_errors)
                             WATCHED_PROJECTS[tsconfig_path]["status"] = "ready"
                             WATCHED_PROJECTS[tsconfig_path]["compile_duration_s"] = round(time.time() - st, 2)
-                            WATCHED_PROJECTS[tsconfig_path]["last_updated"] = datetime.now(timezone.utc).isoformat()
+                            WATCHED_PROJECTS[tsconfig_path]["last_updated"] = datetime.now(UTC).isoformat()
                             ready_ev = WATCHED_PROJECTS[tsconfig_path].get("ready_event")
                             if ready_ev:
                                 ready_ev.set()
@@ -711,7 +702,7 @@ def start_watching_project(target_dir: str, cmd_base: Optional[List[str]] = None
                 "relative_config": normalize_relpath(rel_cfg),
                 "errors": [],
                 "status": "compiling",
-                "last_updated": datetime.now(timezone.utc).isoformat(),
+                "last_updated": datetime.now(UTC).isoformat(),
                 "process": None,
                 "thread": t,
                 "stop_event": stop_ev,
@@ -766,7 +757,7 @@ def _initialize_projects_on_startup() -> None:
                         "alias": unique_alias,
                         "auto_watch": True,
                         "description": "Configured via environment variable",
-                        "registered_at": datetime.now(timezone.utc).isoformat(),
+                        "registered_at": datetime.now(UTC).isoformat(),
                     }
                     if not active:
                         active = unique_alias
@@ -965,7 +956,7 @@ def use_project(project: str) -> Dict[str, Any]:
                     "alias": matched_alias,
                     "auto_watch": True,
                     "description": "Auto-registered on use_project",
-                    "registered_at": datetime.now(timezone.utc).isoformat(),
+                    "registered_at": datetime.now(UTC).isoformat(),
                 }
                 saved["projects"] = projects
                 tsc_check = check_tsc_available(abs_p)
@@ -1036,7 +1027,7 @@ def add_project(
         "alias": key,
         "auto_watch": auto_watch,
         "description": description.strip() if description else None,
-        "registered_at": datetime.now(timezone.utc).isoformat(),
+        "registered_at": datetime.now(UTC).isoformat(),
     }
     projects[key] = project_entry
     saved["projects"] = projects

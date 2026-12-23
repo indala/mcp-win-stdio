@@ -9,7 +9,6 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -54,9 +53,10 @@ def test_instance_manager_acquire_and_release(tmp_path):
 
     # Second acquire must fail because it's already running (when IPC responds or PID alive)
     # Mocking IPC ping to return os.getpid()
-    HubControlClient.ping = lambda pipe, auth, timeout=1.0: os.getpid()
+    HubControlClient.ping = lambda pipe, auth, timeout=1.0: os.getpid()  # type: ignore[method-assign]
     running, active_meta = mgr.is_running()
     assert running is True
+    assert active_meta is not None
     assert active_meta.pid == os.getpid()
 
     with pytest.raises(RuntimeError, match="MCP Hub is already running"):

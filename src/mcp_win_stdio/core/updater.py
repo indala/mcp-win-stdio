@@ -58,8 +58,9 @@ def get_cached_or_latest_version(force: bool = False, timeout: float = 1.5) -> O
     latest_ver = fetch_latest_pypi_version(timeout=timeout)
     if latest_ver:
         try:
-            with open(VERSION_CACHE_FILE, "w", encoding="utf-8") as f:
-                json.dump({"last_checked": now, "latest_version": latest_ver}, f, indent=2)
+            from mcp_win_stdio.core.json_store import write_json_atomic
+
+            write_json_atomic(VERSION_CACHE_FILE, {"last_checked": now, "latest_version": latest_ver})
         except Exception:
             pass
         return latest_ver

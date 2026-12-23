@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -13,7 +12,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from mcp_win_stdio.core.command_resolver import (
-    format_command_not_found_error,
     is_windows_script_wrapper,
     resolve_command,
     resolve_executable,

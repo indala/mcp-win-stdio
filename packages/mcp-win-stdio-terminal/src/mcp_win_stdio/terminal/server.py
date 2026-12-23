@@ -13,7 +13,7 @@ from typing_extensions import TypedDict
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 from .executor import (
@@ -148,7 +148,7 @@ def terminal_workspace_add(
         "status": "success",
         "alias": clean_alias,
         "path": str(ws_path),
-        "selected": bool(select),
+        "selected": select,
         "message": (
             f"Workspace alias '{clean_alias}' registered for '{ws_path}'"
             + (" and selected as active workspace." if select else ".")
@@ -296,7 +296,7 @@ def terminal_run(
                 if not isinstance(step_cmd, str) or not step_cmd.strip():
                     raise ValueError(f"Step {idx} is missing a valid 'command' string.")
                 step_args = _normalize_args_list(item.get("args"))
-                step_shell = bool(item.get("shell", shell))
+                step_shell = item.get("shell", shell)
                 step_timeout = float(item.get("timeout_seconds", timeout_seconds))
                 parsed_steps.append(
                     StepSpec(
@@ -313,7 +313,7 @@ def terminal_run(
                 StepSpec(
                     command=command.strip(),
                     args=_normalize_args_list(args),
-                    shell=bool(shell),
+                    shell=shell,
                     timeout_seconds=float(timeout_seconds),
                 )
             )
@@ -331,6 +331,6 @@ def terminal_run(
         adapter=adapter,
         workspace=ws_path,
         env_overrides=clean_env,
-        continue_on_error=bool(continue_on_error),
+        continue_on_error=continue_on_error,
         max_output_bytes=max_output_bytes,
     )

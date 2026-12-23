@@ -18,7 +18,6 @@ Covers:
 14. Reader thread unblocks and terminates cleanly during supervisor stop/shutdown.
 """
 
-import json
 import queue
 import sys
 import threading
@@ -854,6 +853,7 @@ while True:
 
         # Handshake used instance_id (1), init_id (2), ping_id (3)
         # Therefore tool call 1 must have id >= 4, and id2 > id1
+        assert id1 is not None and id2 is not None
         assert id1 > 3
         assert id2 > id1
 

@@ -52,55 +52,55 @@ SYMMETRIC_AUTH_METHODS = frozenset({"client_secret_basic", "client_secret_post",
 
 # Explicit Python-version-independent IANA special-purpose IP deny lists (3.11 - 3.15).
 PROHIBITED_IPV4_NETWORKS: Tuple[ipaddress.IPv4Network, ...] = (
-    ipaddress.ip_network("0.0.0.0/8"),       # Unspecified / "This host"
-    ipaddress.ip_network("10.0.0.0/8"),      # RFC 1918 private
-    ipaddress.ip_network("100.64.0.0/10"),   # Shared Address Space / CGNAT
-    ipaddress.ip_network("127.0.0.0/8"),     # Loopback
-    ipaddress.ip_network("169.254.0.0/16"),  # Link-local / Cloud metadata
-    ipaddress.ip_network("172.16.0.0/12"),   # RFC 1918 private
-    ipaddress.ip_network("192.0.0.0/24"),    # IETF protocol assignments
-    ipaddress.ip_network("192.0.2.0/24"),    # TEST-NET-1
-    ipaddress.ip_network("192.88.99.0/24"),  # 6to4 relay anycast
-    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918 private
-    ipaddress.ip_network("198.18.0.0/15"),   # Benchmarking
-    ipaddress.ip_network("198.51.100.0/24"), # TEST-NET-2
-    ipaddress.ip_network("203.0.113.0/24"),  # TEST-NET-3
-    ipaddress.ip_network("224.0.0.0/4"),     # Multicast
-    ipaddress.ip_network("240.0.0.0/4"),     # Reserved & limited broadcast
+    ipaddress.IPv4Network("0.0.0.0/8"),       # Unspecified / "This host"
+    ipaddress.IPv4Network("10.0.0.0/8"),      # RFC 1918 private
+    ipaddress.IPv4Network("100.64.0.0/10"),   # Shared Address Space / CGNAT
+    ipaddress.IPv4Network("127.0.0.0/8"),     # Loopback
+    ipaddress.IPv4Network("169.254.0.0/16"),  # Link-local / Cloud metadata
+    ipaddress.IPv4Network("172.16.0.0/12"),   # RFC 1918 private
+    ipaddress.IPv4Network("192.0.0.0/24"),    # IETF protocol assignments
+    ipaddress.IPv4Network("192.0.2.0/24"),    # TEST-NET-1
+    ipaddress.IPv4Network("192.88.99.0/24"),  # 6to4 relay anycast
+    ipaddress.IPv4Network("192.168.0.0/16"),  # RFC 1918 private
+    ipaddress.IPv4Network("198.18.0.0/15"),   # Benchmarking
+    ipaddress.IPv4Network("198.51.100.0/24"), # TEST-NET-2
+    ipaddress.IPv4Network("203.0.113.0/24"),  # TEST-NET-3
+    ipaddress.IPv4Network("224.0.0.0/4"),     # Multicast
+    ipaddress.IPv4Network("240.0.0.0/4"),     # Reserved & limited broadcast
 )
 
 PROHIBITED_IPV6_NETWORKS: Tuple[ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("::/128"),          # Unspecified
-    ipaddress.ip_network("::1/128"),         # Loopback
-    ipaddress.ip_network("::ffff:0:0/96"),   # IPv4-mapped (also unwrapped explicitly)
-    ipaddress.ip_network("64:ff9b::/96"),    # NAT64 (embeds IPv4; SSRF vector)
-    ipaddress.ip_network("64:ff9b:1::/48"),  # Local-use NAT64
-    ipaddress.ip_network("100::/64"),        # Discard-Only
-    ipaddress.ip_network("100:0:0:1::/64"),  # Dummy IPv6 Prefix
-    ipaddress.ip_network("2001::/32"),       # Teredo transition
-    ipaddress.ip_network("2001:2::/48"),     # Benchmarking
-    ipaddress.ip_network("2001:5::/32"),     # EID Space for LISP
-    ipaddress.ip_network("2001:10::/28"),    # Deprecated ORCHID
-    ipaddress.ip_network("2001:db8::/32"),   # Documentation
-    ipaddress.ip_network("2002::/16"),       # 6to4 transition (conservative SSRF block)
-    ipaddress.ip_network("3fff::/20"),       # Documentation
-    ipaddress.ip_network("5f00::/16"),       # Segment Routing (SRv6) SIDs
-    ipaddress.ip_network("fc00::/7"),        # Unique Local Addresses (ULA)
-    ipaddress.ip_network("fe80::/10"),       # Link-local
-    ipaddress.ip_network("ff00::/8"),        # Multicast
+    ipaddress.IPv6Network("::/128"),          # Unspecified
+    ipaddress.IPv6Network("::1/128"),         # Loopback
+    ipaddress.IPv6Network("::ffff:0:0/96"),   # IPv4-mapped (also unwrapped explicitly)
+    ipaddress.IPv6Network("64:ff9b::/96"),    # NAT64 (embeds IPv4; SSRF vector)
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # Local-use NAT64
+    ipaddress.IPv6Network("100::/64"),        # Discard-Only
+    ipaddress.IPv6Network("100:0:0:1::/64"),  # Dummy IPv6 Prefix
+    ipaddress.IPv6Network("2001::/32"),       # Teredo transition
+    ipaddress.IPv6Network("2001:2::/48"),     # Benchmarking
+    ipaddress.IPv6Network("2001:5::/32"),     # EID Space for LISP
+    ipaddress.IPv6Network("2001:10::/28"),    # Deprecated ORCHID
+    ipaddress.IPv6Network("2001:db8::/32"),   # Documentation
+    ipaddress.IPv6Network("2002::/16"),       # 6to4 transition (conservative SSRF block)
+    ipaddress.IPv6Network("3fff::/20"),       # Documentation
+    ipaddress.IPv6Network("5f00::/16"),       # Segment Routing (SRv6) SIDs
+    ipaddress.IPv6Network("fc00::/7"),        # Unique Local Addresses (ULA)
+    ipaddress.IPv6Network("fe80::/10"),       # Link-local
+    ipaddress.IPv6Network("ff00::/8"),        # Multicast
 )
 
 # IANA 2001::/23 (IETF Protocol Assignments) is not globally reachable by default,
 # except for explicitly designated globally-reachable allocations below.
-_IETF_PROTOCOL_ASSIGNMENTS_V6 = ipaddress.ip_network("2001::/23")
+_IETF_PROTOCOL_ASSIGNMENTS_V6 = ipaddress.IPv6Network("2001::/23")
 IANA_2001_GLOBALLY_REACHABLE_EXCEPTIONS: Tuple[ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("2001:1::1/128"),   # Port Control Protocol Anycast
-    ipaddress.ip_network("2001:1::2/128"),   # TURN Anycast
-    ipaddress.ip_network("2001:1::3/128"),   # DNS-SD Service Registration Protocol Anycast
-    ipaddress.ip_network("2001:3::/32"),     # AMT
-    ipaddress.ip_network("2001:4:112::/48"), # AS112-v6
-    ipaddress.ip_network("2001:20::/28"),    # ORCHIDv2
-    ipaddress.ip_network("2001:30::/28"),    # Drone Remote ID Protocol (DRIP)
+    ipaddress.IPv6Network("2001:1::1/128"),   # Port Control Protocol Anycast
+    ipaddress.IPv6Network("2001:1::2/128"),   # TURN Anycast
+    ipaddress.IPv6Network("2001:1::3/128"),   # DNS-SD Service Registration Protocol Anycast
+    ipaddress.IPv6Network("2001:3::/32"),     # AMT
+    ipaddress.IPv6Network("2001:4:112::/48"), # AS112-v6
+    ipaddress.IPv6Network("2001:20::/28"),    # ORCHIDv2
+    ipaddress.IPv6Network("2001:30::/28"),    # Drone Remote ID Protocol (DRIP)
 )
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -256,7 +256,7 @@ async def resolve_and_validate_host(host: str, port: int) -> str:
 
     validated_ips: List[str] = []
     for _family, _type, _proto, _canonname, sockaddr in infos:
-        ip_str = sockaddr[0]
+        ip_str = str(sockaddr[0])
         ip_obj = validate_ip_string(ip_str)
         validated_ips.append(str(ip_obj))
 
@@ -269,8 +269,8 @@ class _SSRFPinnedNetworkBackend(httpcore.AsyncNetworkBackend):
     and connects TCP directly to the validated IP while preserving original host for TLS SNI.
     """
 
-    def __init__(self, inner: Optional[httpcore.AsyncNetworkBackend] = None) -> None:
-        self._inner = inner or httpcore.AnyIOBackend()
+    def __init__(self, inner: Optional[Any] = None) -> None:
+        self._inner: Any = inner or httpcore.AnyIOBackend()
 
     async def connect_tcp(
         self,
@@ -480,7 +480,7 @@ async def fetch_ssrf_safe_json(
         return await asyncio.wait_for(_perform_fetch(), timeout=total_timeout)
     except CIMDError:
         raise
-    except (asyncio.TimeoutError, TimeoutError) as exc:
+    except TimeoutError as exc:
         raise CIMDFetchError(f"Total request timeout ({total_timeout}s) exceeded retrieving '{url}': {exc}") from exc
     except (httpx.TimeoutException, httpcore.TimeoutException) as exc:
         raise CIMDFetchError(f"Timeout retrieving '{url}': {exc}") from exc
@@ -935,7 +935,7 @@ def _load_and_validate_jwk(jwk: Any) -> Tuple[Any, str, Optional[str]]:
 
         if kty == "EC":
             crv = jwk.get("crv")
-            expected_alg = _EC_CURVE_TO_ALG.get(crv)
+            expected_alg = _EC_CURVE_TO_ALG.get(crv) if isinstance(crv, str) else None
             if expected_alg is None:
                 raise CIMDValidationError(f"Unsupported EC curve '{crv}'.")
             if alg is not None and alg != expected_alg:
@@ -981,7 +981,8 @@ def _alg_matches_jwk(alg: str, jwk: Dict[str, Any], required_alg: str) -> bool:
     if kty == "RSA":
         return alg in ("RS256", "RS384", "RS512")
     if kty == "EC":
-        return alg == _EC_CURVE_TO_ALG.get(jwk.get("crv"))
+        crv = jwk.get("crv")
+        return isinstance(crv, str) and alg == _EC_CURVE_TO_ALG.get(crv)
     if kty == "OKP":
         return alg == "EdDSA"
     return False

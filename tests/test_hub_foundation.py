@@ -12,11 +12,8 @@ import pytest
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT
 from mcp_win_stdio.core.hub.models import (
     HubConfig,
-    ProfileConfig,
     ProjectConfig,
-    SecretReference,
     ServerConfig,
-    ServerProfileManifest,
     SupervisorConfig,
     ToolFilter,
 )

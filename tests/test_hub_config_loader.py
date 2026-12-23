@@ -14,7 +14,6 @@ from mcp_win_stdio.core.hub.config_loader import (
     load_hub_config,
     resolve_config_path,
 )
-from mcp_win_stdio.core.hub.models import ServerState
 from mcp_win_stdio.core.hub.profiles import ProfileManager, ProfileNotFoundError
 
 

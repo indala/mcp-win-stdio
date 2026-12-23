@@ -341,7 +341,7 @@ def test_e2e_full_lifecycle_and_authenticated_tool_execution(tmp_path, monkeypat
 
         # 4. HTTP Bridge interaction via TestClient
         app = orchestrator.asgi_app
-        with TestClient(app) as client:
+        with TestClient(app) as client:  # type: ignore[arg-type]
             # A. Loopback unauthenticated /health check
             r_health = client.get("/health")
             assert r_health.status_code == 200
@@ -433,6 +433,7 @@ def test_e2e_full_lifecycle_and_authenticated_tool_execution(tmp_path, monkeypat
         assert ping_pid == os.getpid()
 
         status_ipc = HubControlClient.get_status(pipe_name, meta.authkey_hex)
+        assert status_ipc is not None
         assert status_ipc["state"] == "running"
         assert status_ipc["http_port"] == 8899
         assert "math_srv" in status_ipc["servers"]
@@ -526,7 +527,7 @@ def test_e2e_child_crash_and_restart_policy(tmp_path, monkeypatch):
 
     try:
         app = orchestrator.asgi_app
-        with TestClient(app) as client:
+        with TestClient(app) as client:  # type: ignore[arg-type]
             headers = {"Authorization": f"Bearer {token_val}"}
             _init_mcp_session(client, headers)
 
@@ -557,6 +558,7 @@ def test_e2e_child_crash_and_restart_policy(tmp_path, monkeypatch):
             assert restarted, "Child process was not restarted within deadline"
             assert new_pid != first_pid
             assert not is_pid_alive(first_pid)
+            assert new_pid is not None
             assert is_pid_alive(new_pid)
 
             # Assert restarted child successfully answers new requests
@@ -628,7 +630,7 @@ def test_e2e_partial_failure_degraded_state(monkeypatch):
 
         # Healthy server continues to serve MCP requests
         app = orchestrator.asgi_app
-        with TestClient(app) as client:
+        with TestClient(app) as client:  # type: ignore[arg-type]
             headers = {"Authorization": f"Bearer {token_val}"}
             _init_mcp_session(client, headers)
 

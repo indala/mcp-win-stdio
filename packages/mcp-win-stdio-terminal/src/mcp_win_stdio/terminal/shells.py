@@ -212,7 +212,7 @@ def _parse_allowed_roots(allowed_roots: Optional[Sequence[str]] = None) -> List[
     roots: List[Path] = []
     raw_items: List[str] = []
     if allowed_roots:
-        raw_items.extend(str(r) for r in allowed_roots if str(r).strip())
+        raw_items.extend(r for r in allowed_roots if r.strip())
     env_roots = os.environ.get("MWS_TERMINAL_ALLOWED_ROOTS", "").strip()
     if env_roots:
         sep = ";" if ";" in env_roots else os.pathsep
@@ -289,7 +289,7 @@ def validate_env(env: Optional[Dict[str, str]]) -> Dict[str, str]:
             raise ValueError(f"Invalid environment variable name: '{k}'.")
         if not isinstance(v, (str, int, float, bool)):
             raise ValueError(f"Environment variable '{k}' value must be a string.")
-        str_v = str(v)
+        str_v = v
         if "\x00" in str_v:
             raise ValueError(f"Environment variable '{k}' value contains invalid null byte.")
         cleaned[k] = str_v

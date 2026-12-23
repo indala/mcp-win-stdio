@@ -16,13 +16,13 @@ from pydantic import Field
 try:
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     try:
         from mcp.server.fastmcp import (
             Context,  # type: ignore[import-not-found]
             FastMCP,  # type: ignore[import-not-found]
         )
-    except (ImportError, ModuleNotFoundError):
+    except ImportError:
         Context = Any  # type: ignore[assignment]
         from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
@@ -96,7 +96,7 @@ except Exception:
     _MCPNotifyOnlyOutbound = None  # type: ignore[assignment]
 
 
-def _sanitize_summary_text(text: str, max_len: int = _MAX_DESC_CHARS) -> str:
+def _sanitize_summary_text(text: Any, max_len: int = _MAX_DESC_CHARS) -> str:
     """Normalize whitespace, strip control characters, and cap length for untrusted metadata."""
     cleaned = "".join(ch if ch >= " " or ch in "\t\n\r" else " " for ch in str(text))
     collapsed = " ".join(cleaned.split())
@@ -425,7 +425,7 @@ def _proxy_server_capability(server: str, method: str, params: Dict[str, Any]) -
         with GLOBAL_POOL.lease(clean_server) as proc:
             result = proc.request_capability(method, params)
         GLOBAL_POOL.circuit_breaker.record_success(clean_server)
-    except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as exc:
+    except (TimeoutError, ConnectionError, RuntimeError) as exc:
         error = str(exc)
         if isinstance(exc, RuntimeError) and error.startswith(f"MCP Error from '{clean_server}'"):
             GLOBAL_POOL.circuit_breaker.record_success(clean_server)
@@ -1048,8 +1048,8 @@ def describe_tool(
         return {
             "error": "Missing 'name' parameter. Please specify the name of the tool to describe (e.g. name='read_query').",
         }
-    target_tool = str(raw_tool).strip()
-    target_server = canonicalize_server_name(server)
+    target_tool = raw_tool.strip()
+    target_server = canonicalize_server_name(server) if server else ""
     available_servers = discover_available_servers()
 
     # Smart Recovery 1: If 'name' is actually a registered server name (e.g. agent called describe_tool(name="db"))
@@ -1190,8 +1190,8 @@ def call_tool(
 
     # Accept 'name' (primary), 'tool_name', or 'tool'
     raw_tool = name or tool_name or tool
-    target_tool = str(raw_tool or "").strip()
-    target_server = canonicalize_server_name(server)
+    target_tool = (raw_tool or "").strip()
+    target_server = canonicalize_server_name(server) if server else ""
 
     available_servers = discover_available_servers()
     scoped_session_id = CURRENT_SESSION_ID.get()
@@ -1488,7 +1488,7 @@ def call_tool(
             "tool": target_tool,
             "duration_ms": round(duration_ms, 2),
         }
-    except (TimeoutError, ConnectionError, RuntimeError, BrokenPipeError) as infra_err:
+    except (TimeoutError, ConnectionError, RuntimeError) as infra_err:
         GLOBAL_POOL.circuit_breaker.record_infrastructure_failure(target_server, str(infra_err))
         duration_ms = (time.perf_counter() - start_time) * 1000
         return {

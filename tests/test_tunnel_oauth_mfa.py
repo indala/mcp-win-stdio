@@ -919,7 +919,7 @@ def test_approve_pin_and_totp_zero_mfa_calls_on_wrong_or_missing_pin_and_readine
 
         now[0] += 30.0
         live_totp = compute_totp(secret, int(now[0]) // mfa_mod.TOTP_PERIOD_SECONDS)
-        wrong_pin = f"{(int(tx['pin']) + 1) % 1_000_000:06d}"
+        wrong_pin = f"{(int(str(tx['pin'])) + 1) % 1_000_000:06d}"
 
         # 1. Incorrect PIN -> 403, attempts=1, ZERO MFA manager calls, no auth code
         r_wrong = client.post(

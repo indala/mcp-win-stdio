@@ -17,6 +17,7 @@ from typing import Any, List, Tuple
 
 import httpcore
 import httpx
+import jwt.algorithms  # noqa: F401
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -215,7 +216,7 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
                 self.end_headers()
                 self.wfile.write(body)
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args) -> None:
             pass
 
     srv, port, client_ssl = _create_ephemeral_https_server(tmp_path, "cimd.example.test", _Handler)
@@ -223,7 +224,7 @@ def test_stage1_pinned_transport_tls_proxy_redirect_streaming_and_lifecycle(tmp_
 
     # Stub only DNS resolution in test to point cimd.example.test -> 127.0.0.1 while keeping real TLS & TCP connect
     connected_targets: List[Tuple[str, int]] = []
-    inner_backend = httpcore.AnyIOBackend()
+    inner_backend: Any = httpcore.AnyIOBackend()
 
     class _TrackingInnerBackend(httpcore.AsyncNetworkBackend):
         async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
@@ -488,11 +489,11 @@ def test_stage3_jwks_validation_and_private_key_jwt_assertions():
 
     # Generate valid ES256 and RSA-2048 keys
     ec_priv = ec.generate_private_key(ec.SECP256R1())
-    ec_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
     ec_jwk.update({"kid": "k1", "use": "sig", "alg": "ES256", "key_ops": ["verify"]})
 
     rsa_weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
-    rsa_weak_jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(rsa_weak.public_key()))
+    rsa_weak_jwk = _json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_weak.public_key()))
     rsa_weak_jwk.update({"kid": "weak", "use": "sig", "alg": "RS256"})
 
     # Reject symmetric oct, weak RSA 1024, wrong use, missing verify key_op, mismatched curve/alg
@@ -577,7 +578,7 @@ def test_stage4_cimd_discovery_chatgpt_e2e_private_key_jwt_and_refresh(tmp_path)
     from mcp_win_stdio.server.server import mcp
 
     ec_priv = ec.generate_private_key(ec.SECP256R1())
-    ec_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
     ec_jwk.update({"kid": "chatgpt-k1", "use": "sig", "alg": "ES256", "key_ops": ["verify"]})
 
     chatgpt_cid = "https://chatgpt.com/oauth/client.json"
@@ -906,7 +907,7 @@ def test_stage4_cimd_metadata_change_at_token_exchange_and_dcr_private_key_jwt(t
 
         # DCR: private_key_jwt with valid inline jwks succeeds and authenticates
         ec_priv = ec.generate_private_key(ec.SECP256R1())
-        ec_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+        ec_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
         ec_jwk.update({"kid": "dcr-k1", "use": "sig", "alg": "ES256"})
         dcr_jwt = client.post(
             "/oauth/register",
@@ -996,7 +997,7 @@ def test_security_total_request_deadline_and_cleanup():
                 read_timeout=5.0,
                 transport=_SlowTransport(),
             )
-        assert stream_closed is True
+        assert stream_closed  # type: ignore[unnecessary-comparison]
 
     asyncio.run(_run())
 
@@ -1036,12 +1037,11 @@ def test_security_injected_transport_reusable_not_closed():
 def test_security_reject_private_jwk_material_and_invalid_key_ops():
     import json as _json
 
-    import jwt as _jwt
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
     rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    rsa_priv_jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(rsa_priv))
-    rsa_pub_jwk = _json.loads(_jwt.algorithms.RSAAlgorithm.to_jwk(rsa_priv.public_key()))
+    rsa_priv_jwk = _json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_priv))
+    rsa_pub_jwk = _json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_priv.public_key()))
     for priv_field in ("d", "p", "q", "dp", "dq", "qi"):
         bad_rsa = dict(rsa_pub_jwk)
         bad_rsa[priv_field] = rsa_priv_jwk[priv_field]
@@ -1053,17 +1053,17 @@ def test_security_reject_private_jwk_material_and_invalid_key_ops():
         validate_jwks_payload({"keys": [bad_rsa_oth]})
 
     ec_priv = ec.generate_private_key(ec.SECP256R1())
-    ec_priv_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv))
+    ec_priv_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv))
     with pytest.raises(CIMDValidationError, match="private key parameters"):
         validate_jwks_payload({"keys": [ec_priv_jwk]})
 
     okp_priv = ed25519.Ed25519PrivateKey.generate()
-    okp_priv_jwk = _json.loads(_jwt.algorithms.OKPAlgorithm.to_jwk(okp_priv))
+    okp_priv_jwk = _json.loads(jwt.algorithms.OKPAlgorithm.to_jwk(okp_priv))
     with pytest.raises(CIMDValidationError, match="private key parameters"):
         validate_jwks_payload({"keys": [okp_priv_jwk]})
 
     # key_ops must strictly be ["verify"] when specified
-    ec_pub_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_pub_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
     for bad_ops in (["sign"], ["verify", "sign"], ["decrypt"], ["verify", "verify"], []):
         bad_jwk = dict(ec_pub_jwk, key_ops=bad_ops)
         with pytest.raises(CIMDValidationError, match="key_ops"):
@@ -1241,7 +1241,7 @@ def test_security_reject_multiple_auth_methods_for_private_key_jwt(tmp_path):
     from mcp_win_stdio.server.server import mcp
 
     ec_priv = ec.generate_private_key(ec.SECP256R1())
-    ec_pub_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_pub_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
     ec_pub_jwk.update({"kid": "k1", "use": "sig", "alg": "ES256", "key_ops": ["verify"]})
 
     cid = "https://chatgpt.com/oauth/exclusive-jwt-client.json"
@@ -1443,7 +1443,7 @@ def test_phase6_cimd_private_key_jwt_aud_uses_custom_issuer(tmp_path):
     from mcp_win_stdio.server.server import mcp
 
     ec_priv = ec.generate_private_key(ec.SECP256R1())
-    ec_pub_jwk = _json.loads(_jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
+    ec_pub_jwk = _json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_priv.public_key()))
     ec_pub_jwk.update({"kid": "k-p6", "use": "sig", "alg": "ES256", "key_ops": ["verify"]})
 
     cid = "https://chatgpt.com/oauth/p6-jwt-client.json"
@@ -1552,5 +1552,6 @@ def test_phase6_cimd_private_key_jwt_aud_uses_custom_issuer(tmp_path):
         expected_issuer=oauth_issuer,
     )
     assert ok_acc is True
+    assert claims is not None
     assert claims["iss"] == oauth_issuer
     assert claims["aud"] == f"{public_url}/mcp"

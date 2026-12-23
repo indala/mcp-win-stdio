@@ -12,12 +12,12 @@ import os
 import secrets
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 # Standard health / status endpoints
-DEFAULT_HEALTH_ROUTES: Set[str] = frozenset({"/health", "/status"})
+DEFAULT_HEALTH_ROUTES: frozenset[str] = frozenset({"/health", "/status"})
 
 
 class SessionManager:

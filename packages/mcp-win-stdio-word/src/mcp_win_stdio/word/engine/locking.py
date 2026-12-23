@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
-from typing import Dict, Iterable, Iterator, List
+from typing import Dict, Generator, Iterable, List
 
 _REGISTRY_GUARD = threading.Lock()
 _THREAD_LOCKS: Dict[str, threading.RLock] = {}
@@ -46,7 +46,7 @@ def _process_lock_path(norm_key: str) -> str:
 
 
 @contextmanager
-def _acquire_cross_process_lock(norm_key: str, timeout_seconds: float = 30.0) -> Iterator[None]:
+def _acquire_cross_process_lock(norm_key: str, timeout_seconds: float = 30.0) -> Generator[None, None, None]:
     """Acquire an OS-level advisory lock across separate processes."""
     lock_file = _process_lock_path(norm_key)
     deadline = time.monotonic() + timeout_seconds
@@ -93,14 +93,14 @@ def _acquire_cross_process_lock(norm_key: str, timeout_seconds: float = 30.0) ->
 
 
 @contextmanager
-def file_lock(file_path: str, *, timeout_seconds: float = 30.0) -> Iterator[None]:
+def file_lock(file_path: str, *, timeout_seconds: float = 30.0) -> Generator[None, None, None]:
     """Acquire both in-process and cross-process locks for one path."""
     with file_locks([file_path], timeout_seconds=timeout_seconds):
         yield
 
 
 @contextmanager
-def file_locks(paths: Iterable[str], *, timeout_seconds: float = 30.0) -> Iterator[None]:
+def file_locks(paths: Iterable[str], *, timeout_seconds: float = 30.0) -> Generator[None, None, None]:
     """Acquire locks for one or more paths in deterministic sorted order.
 
     Deduplicates normalized paths and acquires thread locks before OS-level

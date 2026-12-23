@@ -3,16 +3,10 @@ Comprehensive Unit Tests for Audit Logging, Preflight Validation, and Artifact S
 """
 
 import json
-from pathlib import Path
-from unittest.mock import MagicMock
-
-import pytest
 
 from mcp_win_stdio.core.artifacts import (
     maybe_spill_to_artifact,
-    prune_expired_artifacts,
     read_artifact_payload,
-    write_artifact_atomically,
 )
 from mcp_win_stdio.core.audit import AUDIT_LOG_FILE, log_audit_event, redact_secrets
 from mcp_win_stdio.core.workflows import validate_workflow_preflight

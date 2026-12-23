@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp_win_stdio.core.config import EXPORTS_DIR, ensure_workspace_dirs, get_effective_mode
 from mcp_win_stdio.core.permissions import (
@@ -343,7 +343,7 @@ def maybe_spill_to_artifact(
             sample = data[:1]
         preview = sample
     else:
-        preview = str(data)[:500] + "..."
+        preview = data[:500] + "..."
 
     summary_wrapper = {
         "_artifact": {
@@ -393,7 +393,7 @@ def read_artifact_payload(
     if get_effective_mode() not in ("read_only", "read_write"):
         return {"isError": True, "error": "Artifact read permission context is missing or invalid."}
 
-    clean_handle = str(handle or "").strip()
+    clean_handle = (handle or "").strip()
     if not ARTIFACT_ID_PATTERN.match(clean_handle):
         return {
             "isError": True,

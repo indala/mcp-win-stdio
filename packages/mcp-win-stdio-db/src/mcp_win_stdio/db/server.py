@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 import uuid
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 from urllib.parse import unquote, urlparse
@@ -24,7 +24,7 @@ from sqlglot.errors import SqlglotError
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 # Database drivers
@@ -368,7 +368,7 @@ class CommitOutcomeUnknownError(Exception):
 
 
 def _new_audit_id() -> str:
-    return f"aud_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    return f"aud_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
 
 def _audit_file_path() -> Path:
@@ -451,7 +451,7 @@ def _build_mutation_audit_record(
 ) -> Dict[str, Any]:
     record: Dict[str, Any] = {
         "audit_id": audit_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "connection": connection,
         "sql": sql,
         "rows_affected": rows_affected,
@@ -798,7 +798,7 @@ def _log_statement_audit(
     eff_audit_id = audit_id or _new_audit_id()
     record: Dict[str, Any] = {
         "audit_id": eff_audit_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "connection": connection,
         "sql": sql,
         "rows_affected": rows_affected,
@@ -984,7 +984,7 @@ def _parse_modifying_statement(sql: str, engine: Optional[str] = None) -> Option
         expression = sqlglot.parse_one(sql, read=dialect, error_level=sqlglot.ErrorLevel.RAISE)
         if expression is None:
             return _unverified_mutation(sql, "The SQL parser did not produce a statement.") if mutation_prefix else None
-        return _classify_modifying_statement(sql, dialect, expression)
+        return _classify_modifying_statement(sql, dialect, expression)  # type: ignore[arg-type]
     except SqlglotError as parse_error:
         cte_mutation = False
         if cte_prefix:
@@ -1319,6 +1319,9 @@ def _capture_before_image(
 
     # Isolate snapshot work so a failed SELECT cannot poison the mutation transaction.
     cur.execute("SAVEPOINT mws_before_image")
+    keys_alias_sql = ""
+    join_conditions = ""
+    primary_key_columns: List[str] = []
     try:
         if parsed.get("_joined"):
             primary_key_columns = _get_primary_key_columns(cur, parsed, engine)
@@ -1501,55 +1504,58 @@ def _get_db_config_file() -> Path:
 
 
 def _load_db_config_data() -> Dict[str, Any]:
+    from mcp_win_stdio.core.json_store import JsonStoreError, read_json
+
     cfg_path = _get_db_config_file()
     if cfg_path.exists():
         try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
+            return read_json(cfg_path, default={"default": None, "connections": {}}, expect_dict=True, strict=True)
+        except JsonStoreError as exc:
+            raise RuntimeError(f"Failed to load database connections config {cfg_path}: {exc}") from exc
 
     # Migration fallback: check legacy path if primary doesn't exist yet
     if not os.environ.get("CONFIG_FILE") and LEGACY_DB_CONFIG.exists():
         try:
-            with open(LEGACY_DB_CONFIG, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = read_json(LEGACY_DB_CONFIG, default={"default": None, "connections": {}}, expect_dict=True, strict=True)
             _save_db_config_data(data)
             return data
-        except Exception:
+        except JsonStoreError:
             pass
 
     return {"default": None, "connections": {}}
 
 
 def _save_db_config_data(data: Dict[str, Any]) -> None:
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     cfg_path = _get_db_config_file()
-    try:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    write_json_atomic(cfg_path, data)
 
 
 def _save_connection(name: str, config_or_url: Union[str, Dict[str, Any]]) -> None:
     """Persist new or updated connection to db_connections.json."""
-    data = _load_db_config_data()
-    if "connections" not in data or not isinstance(data["connections"], dict):
-        flat_conns = {k: v for k, v in data.items() if k not in ("default", "active_connection") and (_is_db_url(v) or isinstance(v, dict))}
-        data = {"default": data.get("default", name), "connections": flat_conns}
-    data["connections"][name] = config_or_url
-    if not data.get("default"):
-        data["default"] = name
-    _save_db_config_data(data)
+    from mcp_win_stdio.core.json_store import file_lock
+
+    with file_lock(_get_db_config_file()):
+        data = _load_db_config_data()
+        if "connections" not in data or not isinstance(data["connections"], dict):
+            flat_conns = {k: v for k, v in data.items() if k not in ("default", "active_connection") and (_is_db_url(v) or isinstance(v, dict))}
+            data = {"default": data.get("default", name), "connections": flat_conns}
+        data["connections"][name] = config_or_url
+        if not data.get("default"):
+            data["default"] = name
+        _save_db_config_data(data)
 
 
 def _save_active_connection(name: str) -> None:
     """Persist active connection choice to db_connections.json so state remains sticky across restarts."""
-    data = _load_db_config_data()
-    data["default"] = name
-    data["active_connection"] = name
-    _save_db_config_data(data)
+    from mcp_win_stdio.core.json_store import file_lock
+
+    with file_lock(_get_db_config_file()):
+        data = _load_db_config_data()
+        data["default"] = name
+        data["active_connection"] = name
+        _save_db_config_data(data)
 
 
 def _init_config() -> None:
@@ -1967,7 +1973,7 @@ def _get_mysql_client(info: Dict[str, Any], dbname: Optional[str] = None):
     # Explicitly guarantee CLIENT.MULTI_STATEMENTS is never enabled to enforce driver-level prevention
     client_flag = 0
     if hasattr(pymysql, "constants") and hasattr(pymysql.constants, "CLIENT"):
-        client_flag = getattr(pymysql.constants.CLIENT, "MULTI_RESULTS", 0)
+        client_flag = getattr(pymysql.constants.CLIENT, "MULTI_RESULTS", 0)  # type: ignore[implicit-import]
     return pymysql.connect(
         host=info["host"],
         port=info["port"],
@@ -2096,7 +2102,7 @@ def _disambiguate_columns(col_names: List[str]) -> Tuple[List[str], List[str]]:
     unique_cols: List[str] = []
     duplicates: List[str] = []
     for c in col_names:
-        c_str = str(c) if c is not None else "col"
+        c_str = c if c is not None else "col"
         counts[c_str] = counts.get(c_str, 0) + 1
         if counts[c_str] == 1:
             unique_cols.append(c_str)
@@ -3899,9 +3905,9 @@ def execute_query(
                 with conn.cursor() as cur:
                     set_scope = "SET" if is_drop_db else "SET LOCAL"
                     if eff_lock_ms is not None and eff_lock_ms > 0:
-                        cur.execute(f"{set_scope} lock_timeout = '{int(eff_lock_ms)}ms';")
+                        cur.execute(f"{set_scope} lock_timeout = '{eff_lock_ms}ms';")
                     if eff_stmt_ms is not None and eff_stmt_ms > 0:
-                        cur.execute(f"{set_scope} statement_timeout = '{int(eff_stmt_ms)}ms';")
+                        cur.execute(f"{set_scope} statement_timeout = '{eff_stmt_ms}ms';")
 
                     before_img = None
                     if parsed_single and parsed_single.get("operation") in (
@@ -3929,7 +3935,7 @@ def execute_query(
                                 ),
                             }
 
-                    implicit_commit = bool(is_drop_db)
+                    implicit_commit = is_drop_db
                     implicit_audit_id = None
                     implicit_protection = "not_applicable"
                     if implicit_commit and not effective_dry_run:
@@ -4042,9 +4048,9 @@ def execute_query(
                             "rowCount": rowcount,
                         }
                         if eff_lock_ms is not None and eff_lock_ms > 0:
-                            res_obj["lockTimeoutMs"] = int(eff_lock_ms)
+                            res_obj["lockTimeoutMs"] = eff_lock_ms
                         if eff_stmt_ms is not None and eff_stmt_ms > 0:
-                            res_obj["statementTimeoutMs"] = int(eff_stmt_ms)
+                            res_obj["statementTimeoutMs"] = eff_stmt_ms
                         if parsed_single and parsed_single.get("operation") in ("UPDATE", "DELETE"):
                             res_obj["matchedRows"] = rowcount
                         if destructive_hits:
@@ -4120,13 +4126,13 @@ def execute_query(
             try:
                 with conn.cursor() as cur:
                     if eff_lock_ms is not None and eff_lock_ms > 0:
-                        applied_lock_sec = max(1, (int(eff_lock_ms) + 999) // 1000)
+                        applied_lock_sec = max(1, (eff_lock_ms + 999) // 1000)
                         try:
                             cur.execute("SELECT @@SESSION.lock_wait_timeout AS val;")
                             row_lw = cur.fetchone()
                             if isinstance(row_lw, dict):
                                 prev_lock_wait = int(row_lw["val"])
-                            elif row_lw:
+                            elif row_lw is not None:  # type: ignore[redundant-condition]
                                 prev_lock_wait = int(row_lw[0])
                         except Exception:
                             prev_lock_wait = None
@@ -4314,7 +4320,7 @@ def execute_query(
                 if prev_lock_wait is not None:
                     try:
                         with conn.cursor() as cur_restore:
-                            cur_restore.execute(f"SET SESSION lock_wait_timeout = {int(prev_lock_wait)};")
+                            cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_lock_wait};")
                     except Exception:
                         pass
                 conn.close()
@@ -4333,9 +4339,9 @@ def execute_query(
         try:
             with conn.cursor() as cur:
                 if eff_lock_ms is not None and eff_lock_ms > 0:
-                    cur.execute(f"SET LOCAL lock_timeout = '{int(eff_lock_ms)}ms';")
+                    cur.execute(f"SET LOCAL lock_timeout = '{eff_lock_ms}ms';")
                 if eff_stmt_ms is not None and eff_stmt_ms > 0:
-                    cur.execute(f"SET LOCAL statement_timeout = '{int(eff_stmt_ms)}ms';")
+                    cur.execute(f"SET LOCAL statement_timeout = '{eff_stmt_ms}ms';")
                 for idx, stmt in enumerate(statements):
                     try:
                         cur.execute(stmt)
@@ -4398,7 +4404,7 @@ def execute_query(
                             rows_affected=total_rows_affected,
                             status="BATCH SUCCESS",
                             before_image=None,
-                            accept_no_undo=bool(effective_accept_no_undo),
+                            accept_no_undo=effective_accept_no_undo,
                             engine="postgres",
                             commit=conn.commit,
                             rollback=conn.rollback,
@@ -4416,9 +4422,9 @@ def execute_query(
                         "executed_statements": executed_statements,
                     }
                     if eff_lock_ms is not None and eff_lock_ms > 0:
-                        batch_res["lockTimeoutMs"] = int(eff_lock_ms)
+                        batch_res["lockTimeoutMs"] = eff_lock_ms
                     if eff_stmt_ms is not None and eff_stmt_ms > 0:
-                        batch_res["statementTimeoutMs"] = int(eff_stmt_ms)
+                        batch_res["statementTimeoutMs"] = eff_stmt_ms
                     if destructive_hits:
                         batch_res["undoSupported"] = False
                         batch_res["undoNotice"] = (
@@ -4448,13 +4454,13 @@ def execute_query(
         try:
             with conn.cursor() as cur:
                 if eff_lock_ms is not None and eff_lock_ms > 0:
-                    applied_batch_lock_sec = max(1, (int(eff_lock_ms) + 999) // 1000)
+                    applied_batch_lock_sec = max(1, (eff_lock_ms + 999) // 1000)
                     try:
                         cur.execute("SELECT @@SESSION.lock_wait_timeout AS val;")
                         row_lw = cur.fetchone()
                         if isinstance(row_lw, dict):
                             prev_batch_lock_wait = int(row_lw["val"])
-                        elif row_lw:
+                        elif row_lw is not None:  # type: ignore[redundant-condition]
                             prev_batch_lock_wait = int(row_lw[0])
                     except Exception:
                         prev_batch_lock_wait = None
@@ -4473,7 +4479,7 @@ def execute_query(
                             rows_affected=-1,
                             status="PENDING",
                             before_image=None,
-                            accept_no_undo=bool(effective_accept_no_undo),
+                            accept_no_undo=effective_accept_no_undo,
                             engine="mysql",
                         )
                     except AuditPersistenceError as audit_exc:
@@ -4631,7 +4637,7 @@ def execute_query(
                                 rows_affected=total_rows_affected,
                                 status="BATCH SUCCESS",
                                 before_image=None,
-                                accept_no_undo=bool(effective_accept_no_undo),
+                                accept_no_undo=effective_accept_no_undo,
                                 engine="mysql",
                                 commit=lambda: cur.execute("COMMIT;"),
                                 rollback=lambda: cur.execute("ROLLBACK;"),
@@ -4672,7 +4678,7 @@ def execute_query(
             if prev_batch_lock_wait is not None:
                 try:
                     with conn.cursor() as cur_restore:
-                        cur_restore.execute(f"SET SESSION lock_wait_timeout = {int(prev_batch_lock_wait)};")
+                        cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_batch_lock_wait};")
                 except Exception:
                     pass
             conn.close()
@@ -5290,6 +5296,8 @@ def undo_query(
 
     op = before_image.get("operation")
     table = before_image.get("table")
+    if not isinstance(table, str) or not table:
+        return {"error": True, "message": "Audit record is missing a valid target table name."}
     rows = before_image.get("rows", [])
     cascaded = before_image.get("cascaded_children", {})
 
@@ -5946,6 +5954,8 @@ def clone_database(
                 "target": tgt,
             }
         else:
+            if not sourceDatabase or not targetDatabase:
+                return {"error": True, "message": "sourceDatabase and targetDatabase are required."}
             conn = _get_mysql_client(info)
             src_esc = sourceDatabase.replace("`", "``")
             tgt_esc = targetDatabase.replace("`", "``")
@@ -6089,7 +6099,7 @@ def dump_database(
     Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').
     """
     effective_out = output_path or outputPath
-    effective_schema_only = bool(schema_only if schema_only is not None else (schemaOnly or False))
+    effective_schema_only = schema_only if schema_only is not None else (schemaOnly or False)
     info: Optional[Dict[str, Any]] = None
     try:
         info = _get_connection(_resolve_conn(connection, server))

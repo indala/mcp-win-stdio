@@ -4,14 +4,11 @@ Unit tests for Timeout Tree Kill and Child Server Circuit Breaker.
 
 import sys
 import time
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 import mcp_win_stdio.server.process_pool as process_pool
 from mcp_win_stdio.server.process_pool import (
-    CIRCUIT_BREAKER,
-    GLOBAL_POOL,
     CircuitBreaker,
     MCPProcess,
 )

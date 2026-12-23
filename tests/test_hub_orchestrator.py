@@ -24,7 +24,6 @@ from mcp_win_stdio.core.hub.models import (
 from mcp_win_stdio.core.hub.orchestrator import (
     HubLifecycleState,
     HubOrchestrator,
-    HubStatusInfo,
 )
 from mcp_win_stdio.core.hub.profiles import ProfileManager
 

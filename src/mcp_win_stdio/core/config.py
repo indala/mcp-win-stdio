@@ -2,11 +2,11 @@
 Core configuration, hierarchical configuration, and single-source path management for mcp-win-stdio.
 """
 
-import json
-import os
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+
+from mcp_win_stdio.core.json_store import read_json, write_json_atomic
 
 # Standard single-source directory: ~/.mcp-win-stdio/
 USER_HOME = Path.home()
@@ -63,8 +63,7 @@ def ensure_workspace_dirs() -> Dict[str, Path]:
     for d in (USER_DIR, PLUGINS_DIR, LOGS_DIR, EXPORTS_DIR, KEYS_DIR, CERTS_DIR, WORKFLOWS_DIR, SERVERS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     if not CONFIG_FILE.exists():
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(DEFAULT_SYSTEM_CONFIG, f, indent=2)
+        write_json_atomic(CONFIG_FILE, DEFAULT_SYSTEM_CONFIG)
     return {
         "root": USER_DIR,
         "plugins": PLUGINS_DIR,
@@ -116,14 +115,10 @@ def get_workspace_config_path(workspace_dir: Optional[Path] = None) -> Tuple[Opt
 def load_config() -> Dict[str, Any]:
     """Load base global configuration from ~/.mcp-win-stdio/config.json."""
     ensure_workspace_dirs()
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            merged = dict(DEFAULT_SYSTEM_CONFIG)
-            merged.update(data)
-            return merged
-    except Exception:
-        return dict(DEFAULT_SYSTEM_CONFIG)
+    data = read_json(CONFIG_FILE, default={}, expect_dict=True, strict=False)
+    merged = dict(DEFAULT_SYSTEM_CONFIG)
+    merged.update(data)
+    return merged
 
 
 def save_config(cfg: Dict[str, Any], scope: str = "global", workspace_dir: Optional[Path] = None) -> Path:
@@ -136,26 +131,17 @@ def save_config(cfg: Dict[str, Any], scope: str = "global", workspace_dir: Optio
         if not target_path:
             ws = workspace_dir or Path.cwd()
             target_path = ws / ".mws" / "config.json"
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(target_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
-        return target_path
+        return write_json_atomic(target_path, cfg)
 
     ensure_workspace_dirs()
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
-    return CONFIG_FILE
+    return write_json_atomic(CONFIG_FILE, cfg)
 
 
 def load_workspace_config(workspace_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Load configuration strictly from workspace .mws/config.json (or .mcp-win-stdio/config.json)."""
     cfg_path, exists = get_workspace_config_path(workspace_dir)
     if exists and cfg_path:
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return read_json(cfg_path, default={}, expect_dict=True, strict=False)
     return {}
 
 

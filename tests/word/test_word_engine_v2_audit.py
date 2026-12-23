@@ -4,27 +4,20 @@ Comprehensive remediation regression tests for MWS Word Engine v2 (Priorities 2-
 
 from __future__ import annotations
 
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import docx
-from docx.shared import Inches
 import pytest
+from docx.shared import Inches
 from lxml import etree
-
-from mcp_win_stdio.word.engine.anchors import build_paragraph_records
 from mcp_win_stdio.word.engine.ooxml import (
-    R_ID,
     W14_PARA_ID,
-    W_BOOKMARK_END,
-    W_BOOKMARK_START,
+    W_BR,
     W_COMMENT_RANGE_END,
     W_COMMENT_RANGE_START,
     W_COMMENT_REF,
     W_CUSTOM_XML,
-    W_DEL,
     W_DRAWING,
     W_FLDCHAR,
     W_HYPERLINK,
@@ -34,7 +27,6 @@ from mcp_win_stdio.word.engine.ooxml import (
     W_SDT,
     W_T,
     W_TAB,
-    W_BR,
     qn,
 )
 from mcp_win_stdio.word.engine.text_mapping import collect_text_segments
@@ -48,6 +40,7 @@ from mcp_win_stdio.word.server import (
     inspect_document,
     replace_text_range,
 )
+
 from tests.word.fixtures import add_hyperlink_to_paragraph
 
 

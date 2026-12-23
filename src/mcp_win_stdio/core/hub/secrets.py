@@ -6,7 +6,7 @@ import hmac
 import os
 import re
 import secrets
-from typing import Any, Dict, List, Optional, Protocol, Union
+from typing import Any, Dict, Optional, Protocol
 
 from .models import SecretReference
 

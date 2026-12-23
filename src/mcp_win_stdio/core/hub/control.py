@@ -15,11 +15,10 @@ import time
 from dataclasses import dataclass
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from mcp_win_stdio.core.config import USER_DIR
 from mcp_win_stdio.core.hub.orchestrator import HubOrchestrator
-from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 from mcp_win_stdio.core.hub.security import interprocess_file_lock, write_secure_json_file
 
 logger = logging.getLogger(__name__)

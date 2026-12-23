@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import docx
-
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from mcp_win_stdio.word.engine.ooxml import R_ID, W_BOOKMARK_START, W_HYPERLINK, W_T
 from mcp_win_stdio.word.engine.validation import validate_docx_package
 from mcp_win_stdio.word.server import (
@@ -27,6 +27,7 @@ from mcp_win_stdio.word.server import (
     replace_text,
     replace_text_range,
 )
+
 from tests.word.fixtures import create_rich_docx
 
 
@@ -138,7 +139,7 @@ def test_format_paragraph_partial_and_inherit_and_false(tmp_path: Path):
 
     doc = docx.Document(str(doc_path))
     p = doc.paragraphs[1]
-    assert p.alignment == docx.enum.text.WD_ALIGN_PARAGRAPH.JUSTIFY
+    assert p.alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
     assert p.paragraph_format.space_after is None
     assert p.paragraph_format.keep_with_next is False
     assert p.paragraph_format.line_spacing == 1.5
@@ -166,6 +167,7 @@ def test_format_text_range_and_replace_text_range(tmp_path: Path):
     # Formatted slice runs must be italic and 14pt
     hit = [r for r in p.runs if r.text.strip() == "is"][0]
     assert hit.italic is True
+    assert hit.font.size is not None
     assert hit.font.size.pt == 14.0
 
     # Range replacement

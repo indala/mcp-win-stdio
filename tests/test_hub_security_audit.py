@@ -17,7 +17,6 @@ import concurrent.futures
 import sys
 
 import pytest
-from mcp.server.transport_security import TransportSecuritySettings
 from starlette.testclient import TestClient
 
 from mcp_win_stdio.core.hub.auth import BearerAuthMiddleware, SessionManager
@@ -403,7 +402,7 @@ def test_bearer_auth_variations_deterministic(monkeypatch):
     # 1. Valid token
     monkeypatch.setenv("TEST_AUTH_ENV", "expected_secret_123")
     app = BearerAuthMiddleware(dummy_app, bind_host="0.0.0.0", auth_token_env="TEST_AUTH_ENV")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/tools", headers={"Authorization": "Bearer expected_secret_123"})
     assert res.status_code == 200
@@ -461,14 +460,14 @@ def test_non_loopback_client_health_check_requires_auth(monkeypatch):
         def request(self, *args, **kwargs):
             return super().request(*args, **kwargs)
 
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     # Loopback ("testclient") succeeds unauthenticated
     res_local = client.get("/health")
     assert res_local.status_code == 200
 
     # Now verify with custom ASGI scope simulating a remote IP
-    async def invoke_remote(client_ip: str, auth_header: str = None):
+    async def invoke_remote(client_ip: str, auth_header: str | None = None):
         scope = {
             "type": "http",
             "method": "GET",
@@ -528,7 +527,7 @@ def test_session_id_anti_spoofing_and_concurrency(monkeypatch):
     monkeypatch.setenv("TEST_SESS_TOKEN", "sess_secret_token")
     sess_mgr = SessionManager()
     app = BearerAuthMiddleware(sess_app, bind_host="0.0.0.0", auth_token_env="TEST_SESS_TOKEN", session_manager=sess_mgr)
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     # 1. Anti-spoofing check
     forged_id = "my_custom_admin_session_id"

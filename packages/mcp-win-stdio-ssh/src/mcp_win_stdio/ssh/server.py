@@ -14,7 +14,7 @@ from typing import Any, Dict, Literal, Optional, Union
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 import paramiko
@@ -143,7 +143,7 @@ def _run_exec_channel(
         cmd = f"cd {shlex.quote(cwd)} && {cmd}"
 
     if env:
-        exports = " ".join([f"{k}={shlex.quote(str(v))}" for k, v in env.items()])
+        exports = " ".join([f"{k}={shlex.quote(v)}" for k, v in env.items()])
         cmd = f"export {exports} && {cmd}"
 
     start_t = time.time()
@@ -549,7 +549,7 @@ def ssh_exec_script(
             pass
 
         res["host"] = host_info["name"]
-        res["scriptLength"] = len(script_content)
+        res["scriptLength"] = len(script_content or "")
         return res
     except Exception as e:
         return _format_ssh_error(e, host=host)

@@ -2,6 +2,7 @@
 Unit and integration tests for mws server (Universal On-Demand MCP Gateway & Tool Router).
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,6 @@ from mcp_win_stdio.server.catalog import (
 from mcp_win_stdio.server.catalog import (
     generate_compact_signature,
     get_server_catalog,
-    get_server_tools,
     normalize_arguments,
     search_tools,
 )
@@ -38,7 +38,6 @@ from mcp_win_stdio.server.server import (
     parallel_execute,
     plan_engineering_task,
     read_server_resource,
-    run_workflow,
     save_workflow,
 )
 
@@ -862,7 +861,7 @@ def test_streamable_http_session_termination_releases_context_session():
     from mcp_win_stdio.core.tunnel_auth import NoneAuthProvider
     from mcp_win_stdio.server.server import mcp
 
-    app_options = {
+    app_options: dict = {
         "transport_security": TransportSecuritySettings(enable_dns_rebinding_protection=False),
     }
     supports_idle_timeout = "session_idle_timeout" in inspect.signature(
@@ -1042,7 +1041,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
                     await session1.initialize()
                     # Client 1 sets its workspace
                     r1 = await session1.call_tool("manage_context", {"action": "set", "type": "workspace", "value": "/client1/ws"})
-                    data1 = json.loads(r1.content[0].text)
+                    data1 = json.loads(r1.content[0].text)  # type: ignore[union-attr]
                     assert data1["status"] == "success"
                     c1_sid = data1["session_id"]
                     assert c1_sid.startswith("mcp_conn_")
@@ -1050,7 +1049,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
 
                     # Client 1 calls manage_context a second time: context persisted and session_id identical
                     r1_persisted = await session1.call_tool("manage_context", {"action": "get", "type": "workspace"})
-                    data1_p = json.loads(r1_persisted.content[0].text)
+                    data1_p = json.loads(r1_persisted.content[0].text)  # type: ignore[union-attr]
                     assert data1_p["status"] == "success"
                     assert data1_p["session_id"] == c1_sid
                     assert data1_p["active"] == "/client1/ws"
@@ -1068,7 +1067,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
                                 await session2.initialize()
                                 # Client 2 must have an empty initial workspace (no leak from client 1)
                                 r2_init = await session2.call_tool("manage_context", {"action": "get", "type": "workspace"})
-                                data2_init = json.loads(r2_init.content[0].text)
+                                data2_init = json.loads(r2_init.content[0].text)  # type: ignore[union-attr]
                                 assert data2_init["status"] == "success"
                                 c2_sid = data2_init["session_id"]
                                 assert c2_sid != c1_sid
@@ -1077,7 +1076,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
 
                                 # Client 2 sets its own workspace
                                 r2_set = await session2.call_tool("manage_context", {"action": "set", "type": "workspace", "value": "/client2/ws"})
-                                data2_set = json.loads(r2_set.content[0].text)
+                                data2_set = json.loads(r2_set.content[0].text)  # type: ignore[union-attr]
                                 assert data2_set["status"] == "success"
                                 assert data2_set["session_id"] == c2_sid
                                 assert data2_set["active"] == "/client2/ws"
@@ -1085,7 +1084,7 @@ def test_e2e_mcp_transport_session_isolation_and_persistence():
 
                     # Re-verify Client 1 context was NOT overwritten by Client 2
                     r1_recheck = await session1.call_tool("manage_context", {"action": "get", "type": "workspace"})
-                    data1_recheck = json.loads(r1_recheck.content[0].text)
+                    data1_recheck = json.loads(r1_recheck.content[0].text)  # type: ignore[union-attr]
                     assert data1_recheck["status"] == "success"
                     assert data1_recheck["session_id"] == c1_sid
                     assert data1_recheck["active"] == "/client1/ws"
@@ -2003,7 +2002,7 @@ def test_foreign_config_integrity_atomic_writes_and_concurrency(tmp_path, monkey
         srv_cfg.read_foreign_mcp_config()
 
     foreign_file.write_text("[]", encoding="utf-8")
-    with pytest.raises(ValueError, match="top-level JSON value must be an object"):
+    with pytest.raises(ValueError, match="top-level value must be an object"):
         srv_cfg.read_foreign_mcp_config()
 
     foreign_file.write_text('{"mcpServers": []}', encoding="utf-8")
@@ -2014,8 +2013,8 @@ def test_foreign_config_integrity_atomic_writes_and_concurrency(tmp_path, monkey
     valid_payload = {"mcpServers": {"keep": {"command": "python", "args": []}}}
     srv_cfg.write_foreign_mcp_config(valid_payload)
     with monkeypatch.context() as mp:
-        mp.setattr(srv_cfg.os, "replace", lambda _s, _d: (_ for _ in ()).throw(OSError("disk full")))
-        with pytest.raises(OSError, match="disk full"):
+        mp.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises((OSError, ValueError), match="disk full"):
             srv_cfg.write_foreign_mcp_config({"mcpServers": {"broken": {"command": "x"}}})
     assert json.loads(foreign_file.read_text(encoding="utf-8")) == valid_payload
     assert not list(tmp_path.glob(".foreign_mcp_*.tmp"))
@@ -2126,13 +2125,15 @@ def test_real_stdio_foreign_mcp_end_to_end(tmp_path, monkeypatch):
             assert pool.stop_server("My_Echo_MCP") is True
             assert proc.is_alive() is False
             assert proc.proc.poll() is not None
-            assert proc.proc.stdout.closed is True
+            assert proc.proc.stdout is not None
+            assert proc.proc.stdout.closed is True  # type: ignore[unnecessary-comparison]
     finally:
         pool.shutdown_all()
         if proc is not None:
             assert proc.is_alive() is False
             assert proc.proc.poll() is not None
-            assert proc.proc.stdout.closed is True
+            assert proc.proc.stdout is not None
+            assert proc.proc.stdout.closed is True  # type: ignore[unnecessary-comparison]
 
 
 def test_real_stdio_cleanup_on_failure(tmp_path, monkeypatch):
@@ -2178,7 +2179,8 @@ def test_real_stdio_cleanup_on_failure(tmp_path, monkeypatch):
             pool.shutdown_all()
     assert proc.is_alive() is False
     assert proc.proc.poll() is not None
-    assert proc.proc.stdout.closed is True
+    assert proc.proc.stdout is not None
+    assert proc.proc.stdout.closed is True  # type: ignore[unnecessary-comparison]
     assert pool._processes == {}
 
 
@@ -2910,7 +2912,7 @@ def test_otel_traceparent_redos_regression():
             async def _call_next(_ctx):
                 return {"ok": True}
 
-            res = await asyncio.wait_for(middleware(ctx, _call_next), timeout=max_elapsed_seconds)
+            res = await asyncio.wait_for(middleware(ctx, _call_next), timeout=max_elapsed_seconds)  # type: ignore[arg-type]
             assert res == {"ok": True}
 
     asyncio.run(_run())

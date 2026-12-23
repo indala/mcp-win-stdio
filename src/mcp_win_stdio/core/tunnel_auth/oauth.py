@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, Generator, List, Mapping, Optional, Tuple, Union
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -139,7 +139,7 @@ def is_loopback_uri(uri: str) -> bool:
         return False
 
 
-def build_redirect_url(redirect_uri: str, params: Dict[str, Optional[str]]) -> str:
+def build_redirect_url(redirect_uri: str, params: Mapping[str, Optional[str]]) -> str:
     """
     Safely append query parameters to a redirect URI per RFC 6749,
     preserving existing query strings and fragments without syntax corruption.
@@ -148,7 +148,7 @@ def build_redirect_url(redirect_uri: str, params: Dict[str, Optional[str]]) -> s
     existing_query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     for k, v in params.items():
         if v is not None:
-            existing_query.append((k, str(v)))
+            existing_query.append((k, v))
     new_query = urllib.parse.urlencode(existing_query)
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
 
@@ -359,10 +359,10 @@ class OAuthProvider(AuthProvider):
         )
         self.token_ttl_seconds = token_ttl_seconds
         self.auth_code_ttl_seconds = auth_code_ttl_seconds
-        self.refresh_token_ttl_seconds = max(1, int(refresh_token_ttl_seconds))
+        self.refresh_token_ttl_seconds = max(1, refresh_token_ttl_seconds)
         self.refresh_token_max_lifetime_seconds = max(
             self.refresh_token_ttl_seconds,
-            int(refresh_token_max_lifetime_seconds),
+            refresh_token_max_lifetime_seconds,
         )
         normalized_policy = (refresh_policy or "rotating").lower().strip()
         if normalized_policy not in SUPPORTED_REFRESH_POLICIES:
@@ -380,10 +380,10 @@ class OAuthProvider(AuthProvider):
                     raise ValueError(f"Unsupported refresh policy {pol!r} for client {cid!r}")
                 validated_client_policies[cid.strip()] = norm_pol
         self.client_refresh_policies = validated_client_policies
-        self.max_registered_clients = max(1, int(max_registered_clients))
-        self.max_revoked_tokens = max(1, int(max_revoked_tokens))
-        self.max_refresh_tokens = max(1, int(max_refresh_tokens))
-        self.max_client_assertion_jtis = max(1, int(max_client_assertion_jtis))
+        self.max_registered_clients = max(1, max_registered_clients)
+        self.max_revoked_tokens = max(1, max_revoked_tokens)
+        self.max_refresh_tokens = max(1, max_refresh_tokens)
+        self.max_client_assertion_jtis = max(1, max_client_assertion_jtis)
         self._cimd_resolver = cimd_resolver or CIMDResolver(
             redirect_uri_validator=is_valid_redirect_uri,
             jwks_validator=validate_jwks_payload,
@@ -445,7 +445,7 @@ class OAuthProvider(AuthProvider):
         }
 
     @contextmanager
-    def _locked_state(self) -> Iterator[None]:
+    def _locked_state(self) -> Generator[None, None, None]:
         """Acquire in-process RLock and cross-process file lock with symlink/ACL checks."""
         with self._state_lock:
             parent_dir = self._state_path.parent
@@ -1398,7 +1398,7 @@ class OAuthProvider(AuthProvider):
         try:
             client = await self._resolve_client(client_id)
         except CIMDError as exc:
-            safe_client_id = html.escape(str(client_id or ""))
+            safe_client_id = html.escape(client_id or "")
             safe_err = html.escape(str(exc))
             return HTMLResponse(
                 f"<h2>400 Bad Request: Invalid CIMD client_id</h2><p>Client '{safe_client_id}' failed metadata verification: {safe_err}</p>",
@@ -1406,7 +1406,7 @@ class OAuthProvider(AuthProvider):
             )
 
         if not client_id or client is None:
-            safe_client_id = html.escape(str(client_id or ""))
+            safe_client_id = html.escape(client_id or "")
             return HTMLResponse(
                 f"<h2>400 Bad Request: Invalid client_id</h2><p>Client '{safe_client_id}' is not registered.</p>",
                 status_code=400,
@@ -1510,7 +1510,7 @@ class OAuthProvider(AuthProvider):
         if raw_scope is None:
             scope_tokens = [SCOPE_READ]
         else:
-            scope_tokens = [s for s in str(raw_scope).split() if s]
+            scope_tokens = [s for s in raw_scope.split() if s]
             if (
                 not scope_tokens
                 or any(s not in VALID_SCOPES for s in scope_tokens)
@@ -2133,9 +2133,7 @@ class OAuthProvider(AuthProvider):
         if auth_err is not None:
             return auth_err
 
-        client_allows_refresh = bool(
-            "refresh_token" in client_record.get("grant_types", [])
-        )
+        client_allows_refresh = "refresh_token" in client_record.get("grant_types", [])
 
         refresh_token: Optional[str] = None
         if offline_access and client_allows_refresh:

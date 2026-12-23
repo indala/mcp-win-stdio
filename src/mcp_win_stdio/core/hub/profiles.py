@@ -5,7 +5,6 @@ and explicit missing-profile error enforcement.
 
 import copy
 import threading
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT

@@ -123,7 +123,7 @@ def resolve_command(
     to work seamlessly. When ``strict=True``, raises an actionable
     ``FileNotFoundError`` if the command cannot be resolved.
     """
-    arg_list = [str(a) for a in args]
+    arg_list = list(args)
     if sys.platform != "win32":
         if strict and resolve_executable(command, env=env, cwd=cwd) is None:
             raise format_command_not_found_error(command)

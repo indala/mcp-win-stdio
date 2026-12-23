@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=3.0.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-explorer/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-explorer/pyproject.toml` |
 | **Repo Imports (2)** | `from rapidfuzz import fuzz (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)`; `from rapidfuzz import fuzz, process (packages/mcp-win-stdio-explorer/src/mcp_win_stdio/explorer/server.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

@@ -11,13 +11,12 @@ import logging
 import os
 import queue
 import re
-import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 import time
+from datetime import UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -29,8 +28,6 @@ from starlette.responses import JSONResponse
 from mcp_win_stdio.core.config import (
     CERTS_DIR,
     CURRENT_PERMISSION_MODE,
-    get_tunnel_config,
-    load_hierarchical_config,
 )
 from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
 from mcp_win_stdio.core.permissions import (
@@ -48,8 +45,6 @@ from mcp_win_stdio.core.tunnel_auth import (
     validate_oauth_issuer_url,
 )
 from mcp_win_stdio.core.tunnel_auth.mfa import TOTPManager
-from mcp_win_stdio.server.catalog import get_server_catalog
-from mcp_win_stdio.server.discovery import discover_available_servers
 from mcp_win_stdio.server.server import mcp
 
 logger = logging.getLogger("mcp_win_stdio.tunnel")
@@ -135,7 +130,7 @@ def generate_direct_self_signed_cert(
             return cert_path, key_path
 
     # Fallback: pure-Python cryptography (works even when openssl CLI is not in PATH)
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -148,7 +143,7 @@ def generate_direct_self_signed_cert(
         x509.IPAddress(val) if kind == "ip" else x509.DNSName(val)
         for kind, val in parsed_sans
     ]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cert = (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -241,7 +236,8 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
 
         # Intercept OAuth endpoints (discovery, registration, authorization, token, revocation)
         if hasattr(self.auth_provider, "is_oauth_path") and self.auth_provider.is_oauth_path(path):
-            resp = await self.auth_provider.handle_oauth_request(request)
+            oauth_handler = getattr(self.auth_provider, "handle_oauth_request")
+            resp = await oauth_handler(request)
             if hasattr(resp, "headers"):
                 resp.headers["Access-Control-Allow-Origin"] = "*"
                 resp.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate, Content-Type"
@@ -284,10 +280,10 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
                 response.headers["X-Accel-Buffering"] = "no"
                 orig_bg = getattr(response, "background", None)
 
-                def _on_request_cleanup():
+                async def _on_request_cleanup() -> None:
                     request_scope.revoke()
                     if orig_bg:
-                        orig_bg()
+                        await orig_bg()
 
                 response.background = BackgroundTask(_on_request_cleanup)
             else:
@@ -341,7 +337,7 @@ class MwsTunnelManager:
         self.auth_mode = (auth_mode or "bearer").lower().strip()
         self.host = host
         self.workspace_dir = workspace_dir
-        self.allow_sensitive_reads = bool(allow_sensitive_reads)
+        self.allow_sensitive_reads = allow_sensitive_reads
         self.provider = (provider or "cloudflare").lower().strip()
         self.domain = domain.strip() if isinstance(domain, str) and domain.strip() else None
         self.configured_public_url = public_url.rstrip("/") if isinstance(public_url, str) and public_url.strip() else None
@@ -705,11 +701,12 @@ class MwsTunnelManager:
             config_kwargs["ssl_keyfile"] = self.ssl_keyfile
 
         config = uvicorn.Config(**config_kwargs)
-        self._uvicorn_server = uvicorn.Server(config)
+        server = uvicorn.Server(config)
+        self._uvicorn_server = server
 
         def _runner():
             try:
-                self._uvicorn_server.run()
+                server.run()
             except Exception as e:
                 logger.error("Uvicorn tunnel bridge exited with error: %s", e)
 
@@ -1023,7 +1020,9 @@ class MwsTunnelManager:
             import asyncio
             try:
                 loop = asyncio.get_running_loop()
-                loop.create_task(self.auth_provider.shutdown())
+                shutdown_task = loop.create_task(self.auth_provider.shutdown())
+                self._shutdown_task = shutdown_task
+                shutdown_task.add_done_callback(lambda _: setattr(self, "_shutdown_task", None))
             except RuntimeError:
                 asyncio.run(self.auth_provider.shutdown())
         except Exception:

@@ -38,25 +38,18 @@ def _normalize_host_param(host: Any) -> Optional[str]:
 
 def load_ssh_hosts() -> Dict[str, Any]:
     """Load persistent SSH hosts from ~/.mcp-win-stdio/ssh_hosts.json."""
+    from mcp_win_stdio.core.json_store import read_json
+
     ensure_workspace_dirs()
-    if not HOSTS_CONFIG_FILE.exists():
-        return {}
-    try:
-        with open(HOSTS_CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return read_json(HOSTS_CONFIG_FILE, default={}, expect_dict=True, strict=True)
 
 
 def save_ssh_hosts(data: Dict[str, Any]) -> None:
     """Save persistent SSH hosts to ~/.mcp-win-stdio/ssh_hosts.json."""
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     ensure_workspace_dirs()
-    try:
-        with open(HOSTS_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception as e:
-        sys.stderr.write(f"Warning: Failed to save ssh hosts: {e}\n")
+    write_json_atomic(HOSTS_CONFIG_FILE, data)
 
 
 def get_active_host_name() -> Optional[str]:

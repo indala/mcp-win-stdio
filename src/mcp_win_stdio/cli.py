@@ -5,6 +5,7 @@ mcp-win-stdio CLI: Windows-optimized Model Context Protocol suite orchestrator.
 import argparse
 import getpass
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -29,30 +30,35 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-# In monorepo development, dynamically discover packages/*/src if present
-_repo_packages = Path(__file__).resolve().parent.parent.parent / "packages"
-if _repo_packages.is_dir():
+def _bootstrap_monorepo_paths() -> None:
+    """Opt-in helper for running directly from an uninstalled source checkout."""
+    repo_packages = Path(__file__).resolve().parent.parent.parent / "packages"
+    if not repo_packages.is_dir():
+        return
     import pkgutil
 
-    for _sub in _repo_packages.glob("*/src"):
-        _s = str(_sub.resolve())
-        if _s not in sys.path:
-            sys.path.insert(0, _s)
+    for sub in sorted(repo_packages.glob("*/src")):
+        resolved = str(sub.resolve())
+        if resolved not in sys.path:
+            sys.path.append(resolved)
     if "mcp_win_stdio" in sys.modules:
         sys.modules["mcp_win_stdio"].__path__ = pkgutil.extend_path(
             sys.modules["mcp_win_stdio"].__path__, "mcp_win_stdio"
         )
 
+
+# Prefer editable/wheel installations; only mutate sys.path when explicitly requested.
+if os.environ.get("MWS_MONOREPO_BOOTSTRAP") == "1":
+    _bootstrap_monorepo_paths()
+
 from mcp_win_stdio import __version__
 from mcp_win_stdio.core.clients import (
-    SUPPORTED_CLIENTS,
     generate_snippet,
     get_actual_windows_paths,
     get_all_clients,
     resolve_client,
 )
 from mcp_win_stdio.core.config import USER_DIR, ensure_workspace_dirs
-from mcp_win_stdio.core.dialogs import prompt_path_or_dialog
 from mcp_win_stdio.core.discovery import BUILTIN_SERVERS, get_server_info, list_available_servers
 from mcp_win_stdio.core.environment import (
     check_and_prompt_path_setup,
@@ -64,10 +70,6 @@ from mcp_win_stdio.core.installer import (
     cleanup_old_executables,
     get_installed_mws_packages,
     install_pip_dependencies,
-    remove_server_from_cli,
-    remove_server_from_desktop,
-    safe_apply_to_cli,
-    safe_apply_to_desktop,
     uninstall_pip_packages,
 )
 from mcp_win_stdio.core.updater import (
@@ -237,7 +239,7 @@ def _get_guide_func(srv_name: str):
             fn = getattr(mod, func_name, None)
             if callable(fn):
                 return fn
-        except (ImportError, ModuleNotFoundError):
+        except ImportError:
             continue
     return None
 
@@ -1168,9 +1170,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     # 8. Web Documentation Crawler (Playwright Browser Binaries)
     print("\n--- Documentation Crawler & Browser Engine ---")
-    try:
-        import playwright
-
+    if importlib.util.find_spec("playwright") is not None:
         ms_playwright_dir = Path.home() / "AppData" / "Local" / "ms-playwright"
         chrome_shells = (
             list(ms_playwright_dir.glob("**/chrome-headless-shell.exe")) if ms_playwright_dir.exists() else []
@@ -1182,7 +1182,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         else:
             print("[WARN] Playwright Chromium Browser: Not downloaded")
             print("       👉 Run: playwright install chromium (or mws install rag)")
-    except ImportError:
+    else:
         print("[INFO] Playwright Browser Engine: Playwright not installed")
 
     # 8. PyPI Version & Update Status
@@ -2403,11 +2403,13 @@ def cmd_hub_start(args: argparse.Namespace) -> None:
         pass
 
     # Launch uvicorn HTTP server in a worker thread with port collision detection
-    uvicorn_server = None
+    uvicorn_server: Any = None
     try:
         import uvicorn
 
         asgi_app = orchestrator.asgi_app
+        if asgi_app is None:
+            raise RuntimeError("Orchestrator ASGI application is not initialized.")
         uv_cfg = uvicorn.Config(
             app=asgi_app,
             host=loaded.config.http_host,
@@ -2755,7 +2757,7 @@ def _ensure_tunnel_provider_binary(provider: str, manager_cls: Any) -> None:
                     sys.exit(0)
 
                 try:
-                    opened = bool(webbrowser.open(auth_url))
+                    opened = webbrowser.open(auth_url)
                 except Exception as browser_err:
                     print(f"⚠️  Could not open browser automatically ({type(browser_err).__name__}).")
                     print(f"   Please open this URL manually: {auth_url}")
@@ -3440,7 +3442,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
 def _is_self_mws_entry(command: str, cmd_args: List[str]) -> bool:
     """Return True if a server entry invokes mws / mcp-win-stdio itself (prevents self-looping)."""
     cmd_lower = os.path.basename(command or "").lower()
-    args_joined = " ".join(str(a).lower() for a in (cmd_args or []))
+    args_joined = " ".join(a.lower() for a in (cmd_args or []))
     if cmd_lower in ("mws", "mws.exe", "mcp-win-stdio", "mcp-win-stdio.exe"):
         return True
     if "mcp_win_stdio" in args_joined and ("server" in args_joined or "run" in args_joined):
@@ -4069,7 +4071,7 @@ def cmd_mcp_add(args: argparse.Namespace) -> None:
             print("\nCancelled.")
             return
 
-        entry = {"command": cmd, "args": server_args}
+        entry: Dict[str, Any] = {"command": cmd, "args": server_args}
         if env_map:
             entry["env"] = env_map
         if cwd:
@@ -4084,7 +4086,7 @@ def cmd_mcp_add(args: argparse.Namespace) -> None:
 
 def cmd_mcp_edit(args: argparse.Namespace) -> None:
     """Edit an existing foreign MCP server in ~/.mcp-win-stdio/foreign_mcp.json (with auto-test)."""
-    from mcp_win_stdio.server.config import canonicalize_server_name, load_foreign_mcp_servers
+    from mcp_win_stdio.server.config import load_foreign_mcp_servers
 
     try:
         servers = load_foreign_mcp_servers()

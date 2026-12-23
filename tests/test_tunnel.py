@@ -3,17 +3,13 @@ Unit tests for mws tunnel & Cloudflare quick tunnel integration.
 """
 
 import argparse
-import io
-import time
-from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 
 from mcp_win_stdio.cli import cmd_tunnel
 from mcp_win_stdio.core.config import get_tunnel_config
-from mcp_win_stdio.core.tunnel import BearerAuthMiddleware, MwsTunnelManager
+from mcp_win_stdio.core.tunnel import MwsTunnelManager
 
 
 def test_tunnel_config_resolution():
@@ -536,8 +532,8 @@ def test_phase6_direct_mode_allowed_hosts_and_dual_san_cert(tmp_path, monkeypatc
         public_url="https://mcp.example.com",
         oauth_issuer="https://auth.example.com",
     )
-    assert mgr.auth_provider._oauth_issuer == "https://auth.example.com"
-    assert mgr.auth_provider._public_url == "https://mcp.example.com"
+    assert mgr.auth_provider._oauth_issuer == "https://auth.example.com"  # type: ignore[attr-defined]
+    assert mgr.auth_provider._public_url == "https://mcp.example.com"  # type: ignore[attr-defined]
 
     with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_fake_streamable_app), \
          patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer):

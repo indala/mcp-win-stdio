@@ -27,7 +27,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 # Try importing pywin32 for native Windows Excel COM automation
@@ -422,12 +422,14 @@ def _auto_detect_header_row(file_path: str, sheet_name: Optional[Union[str, int]
             elif isinstance(target_sheet, int):
                 ws = wb.worksheets[target_sheet] if target_sheet < len(wb.worksheets) else wb.active
             else:
-                ws = wb[str(target_sheet)] if str(target_sheet) in wb.sheetnames else wb.active
+                ws = wb[target_sheet] if target_sheet in wb.sheetnames else wb.active
+            if ws is None:
+                return 0
 
             candidates = []
             for idx, row in enumerate(ws.iter_rows(min_row=1, max_row=max_scan, values_only=True)):
                 non_empty = [c for c in row if c is not None and str(c).strip() != ""]
-                text_cells = [c for c in non_empty if isinstance(c, str) and not str(c).strip().isdigit()]
+                text_cells = [c for c in non_empty if isinstance(c, str) and not c.strip().isdigit()]
                 candidates.append((idx, len(non_empty), len(text_cells)))
 
             if candidates and candidates[0][2] >= 2:
@@ -2231,11 +2233,11 @@ def profile_sheet(
     for i in range(total_cols):
         col_name = df.columns[i]
         series = df.iloc[:, i]
-        null_count = int(series.isnull().sum())
+        null_count = series.isnull().sum()
         non_null_count = total_rows - null_count
         null_pct = round((null_count / max(total_rows, 1)) * 100, 2)
         try:
-            unique_count = int(series.nunique())
+            unique_count = series.nunique()
         except Exception:
             try:
                 unique_count = len(set(series.dropna()))
@@ -2262,7 +2264,7 @@ def profile_sheet(
                     }
             else:
                 top_vals = series.dropna().value_counts().head(5).to_dict()
-                profile["top_frequent"] = {str(k)[:40]: int(v) for k, v in top_vals.items()}
+                profile["top_frequent"] = {str(k)[:40]: v for k, v in top_vals.items()}
         except Exception:
             pass
 

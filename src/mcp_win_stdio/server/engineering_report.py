@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -311,7 +311,7 @@ def create_engineering_report(
 
         resolved_report_dir = _ensure_report_directory(root)
 
-        generated_at = datetime.now(timezone.utc)
+        generated_at = datetime.now(UTC)
         created_at = generated_at.isoformat(timespec="seconds").replace("+00:00", "Z")
         stamp = generated_at.strftime("%Y%m%dT%H%M%SZ")
         report_id = f"eng-{stamp}-{uuid.uuid4().hex[:10]}"

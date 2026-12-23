@@ -6,7 +6,7 @@ Enforces strict fail-closed read_only vs read_write boundaries across all MCP se
 import difflib
 import fnmatch
 from contextvars import ContextVar
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 # Request-scoped ContextVar for active auth_mode (e.g. 'bearer', 'none', 'oauth')
 CURRENT_AUTH_MODE: ContextVar[str] = ContextVar("current_auth_mode", default="bearer")
@@ -633,12 +633,12 @@ class ToolScopeFilter:
             else set()
         )
         self.allow_workflow_scopes: Optional[Set[str]] = (
-            {str(s).lower().strip() for s in allow_workflow_scopes}
+            {s.lower().strip() for s in allow_workflow_scopes}
             if allow_workflow_scopes is not None
             else None
         )
         self.disallow_workflow_scopes: Set[str] = (
-            {str(s).lower().strip() for s in disallow_workflow_scopes}
+            {s.lower().strip() for s in disallow_workflow_scopes}
             if disallow_workflow_scopes is not None
             else set()
         )
@@ -646,7 +646,7 @@ class ToolScopeFilter:
 
     @staticmethod
     def _normalize_capability_rule(rule: str) -> str:
-        clean = str(rule).strip()
+        clean = rule.strip()
         if ":" in clean:
             prefix, identity = clean.split(":", 1)
             return f"{prefix.lower()}:{identity}"
@@ -850,9 +850,9 @@ class ToolScopeFilter:
         """
 
         def _split_clean(val: Optional[str]) -> Optional[Set[str]]:
-            if val is None or not str(val).strip():
+            if val is None or not val.strip():
                 return None
-            items = {item.strip() for item in str(val).split(",") if item.strip()}
+            items = {item.strip() for item in val.split(",") if item.strip()}
             return items if items else None
 
         allow_srv = _split_clean(allow_servers_str)

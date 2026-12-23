@@ -6,7 +6,6 @@ Introspects tool schemas dynamically, caches them to server_cache.json, and prov
 import importlib
 import json
 import re
-import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -215,23 +214,19 @@ def normalize_arguments(server: str, tool_name: str, arguments: Optional[Dict[st
 
 def _load_disk_cache() -> Dict[str, Any]:
     """Load cached server tool schemas from ~/.mcp-win-stdio/server_cache.json."""
+    from mcp_win_stdio.core.json_store import read_json
+
     ensure_workspace_dirs()
-    if not SERVER_CACHE_FILE.exists():
-        return {}
-    try:
-        with open(SERVER_CACHE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return read_json(SERVER_CACHE_FILE, default={}, expect_dict=True, strict=False)
 
 
 def _save_disk_cache(cache_data: Dict[str, Any]) -> None:
     """Save tool schemas cache to disk."""
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     ensure_workspace_dirs()
     try:
-        with open(SERVER_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(cache_data, f, indent=2)
+        write_json_atomic(SERVER_CACHE_FILE, cache_data)
     except Exception:
         pass
 

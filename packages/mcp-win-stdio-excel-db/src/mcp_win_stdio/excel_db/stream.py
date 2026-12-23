@@ -126,7 +126,10 @@ def stream_db_to_excel(
     if autofit_columns and col_count > 0:
         for col in ws.columns:
             max_len = max(len(str(cell.value or "")) for cell in col)
-            col_letter = get_column_letter(col[0].column)
+            col_idx = col[0].column
+            if col_idx is None:
+                continue
+            col_letter = get_column_letter(col_idx)
             ws.column_dimensions[col_letter].width = max(min(max_len + 3, 50), 12)
 
     wb.save(target_path)
@@ -161,13 +164,20 @@ def stream_excel_to_db(
     engine = create_engine(db_url)
 
     df = pd.read_excel(src_path, sheet_name=sheet_name)
+    if isinstance(df, dict):
+        df = next(iter(df.values()))
     total_rows, total_cols = df.shape
 
     # Clean column headers for SQL compliance
-    df.columns = [re.sub(r"[^a-zA-Z0-9_]", "_", str(c).strip()) for c in df.columns]
+    df.columns = [re.sub(r"[^a-zA-Z0-9_]", "_", c.strip()) for c in df.columns]
 
     df.to_sql(
-        name=target_table, con=engine, if_exists=if_table_exists, index=False, chunksize=chunk_size, method="multi"
+        name=target_table,
+        con=engine,
+        if_exists=if_table_exists,  # type: ignore[arg-type]
+        index=False,
+        chunksize=chunk_size,
+        method="multi",
     )
 
     duration = (datetime.now() - t_start).total_seconds()
@@ -209,6 +219,8 @@ def stream_db_to_template(
     wb = load_workbook(tpl_path)
     if sheet_name not in wb.sheetnames:
         ws = wb.active
+        if ws is None:
+            ws = wb.create_sheet(sheet_name)
     else:
         ws = wb[sheet_name]
 
@@ -275,7 +287,11 @@ def py_template_pipeline(
         if s_type == "db":
             conn_id = src.get("connection")
             raw_sql = src.get("query")
+            if not raw_sql:
+                raise ValueError(f"Source '{s_name}' must specify 'query'.")
             db_url = db_resolver_func(conn_id) if db_resolver_func else conn_id
+            if not db_url:
+                raise ValueError(f"Could not resolve database connection '{conn_id}'.")
             engine = create_engine(resolve_sqlalchemy_url(db_url))
             with engine.connect() as conn:
                 loaded_sources[s_name] = pd.read_sql_query(text(raw_sql), conn)

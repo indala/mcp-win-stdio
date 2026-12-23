@@ -2,23 +2,20 @@
 Configuration constants and defaults for mws server.
 """
 
-import json
-import os
 import re
-import sys
-import tempfile
-import threading
 from contextlib import contextmanager
-from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Set
+from typing import Any, Dict, Generator, Set
 
 from mcp_win_stdio.core.config import (
     FOREIGN_MCP_FILE,
-    PLUGINS_DIR,
-    SERVER_CACHE_FILE,
     SERVER_CUSTOM_FILE,
-    USER_DIR,
     ensure_workspace_dirs,
+)
+from mcp_win_stdio.core.json_store import (
+    JsonStoreError,
+    file_lock,
+    read_json,
+    write_json_atomic,
 )
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 600  # 10 minutes idle before auto-reap
@@ -27,27 +24,14 @@ MAX_RESPONSE_CHARS = 120_000        # Safeguard agent context window
 
 def _read_custom_file() -> Dict[str, Any]:
     ensure_workspace_dirs()
-    if not SERVER_CUSTOM_FILE.exists():
-        return {}
-    try:
-        with open(SERVER_CUSTOM_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return read_json(SERVER_CUSTOM_FILE, default={}, expect_dict=True, strict=False)
 
 
 def _write_custom_file(data: Dict[str, Any]) -> None:
     ensure_workspace_dirs()
-    try:
-        with open(SERVER_CUSTOM_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    write_json_atomic(SERVER_CUSTOM_FILE, data)
 
 
-_FOREIGN_MCP_THREAD_LOCK = threading.RLock()
-_FOREIGN_MCP_TX_LOCAL = threading.local()
 _FOREIGN_SERVER_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 
 
@@ -65,67 +49,13 @@ def validate_foreign_server_name(name: str) -> str:
 
 
 @contextmanager
-def foreign_mcp_transaction() -> Iterator[None]:
+def foreign_mcp_transaction() -> Generator[None, None, None]:
     """
     Serialize read-modify-write transactions on FOREIGN_MCP_FILE across threads and processes.
-    Uses an in-process RLock + per-thread depth tracking so nested transactions on the same
-    thread reuse the outer OS advisory lock without deadlocking on Windows msvcrt.locking.
     """
     ensure_workspace_dirs()
-    lock_path = FOREIGN_MCP_FILE.with_suffix(".lock")
-    with _FOREIGN_MCP_THREAD_LOCK:
-        depth = getattr(_FOREIGN_MCP_TX_LOCAL, "depth", 0)
-        if depth > 0:
-            _FOREIGN_MCP_TX_LOCAL.depth = depth + 1
-            try:
-                yield
-            finally:
-                _FOREIGN_MCP_TX_LOCAL.depth = depth
-            return
-
-        lock_file = open(lock_path, "a+b")
-        locked = False
-        try:
-            lock_file.seek(0, os.SEEK_END)
-            if lock_file.tell() == 0:
-                lock_file.write(b"\0")
-                lock_file.flush()
-
-            if sys.platform == "win32":
-                import msvcrt
-
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-                locked = True
-            else:
-                import fcntl
-
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                locked = True
-
-            _FOREIGN_MCP_TX_LOCAL.depth = 1
-            try:
-                yield
-            finally:
-                _FOREIGN_MCP_TX_LOCAL.depth = 0
-        finally:
-            if locked:
-                try:
-                    if sys.platform == "win32":
-                        import msvcrt
-
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                    else:
-                        import fcntl
-
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
-            try:
-                lock_file.close()
-            except OSError:
-                pass
+    with file_lock(FOREIGN_MCP_FILE):
+        yield
 
 
 def read_foreign_mcp_config() -> Dict[str, Any]:
@@ -134,21 +64,10 @@ def read_foreign_mcp_config() -> Dict[str, Any]:
     if not FOREIGN_MCP_FILE.exists():
         return {"mcpServers": {}}
     try:
-        raw_text = FOREIGN_MCP_FILE.read_text(encoding="utf-8")
-    except OSError as e:
-        raise ValueError(f"Failed to read foreign MCP config {FOREIGN_MCP_FILE}: {e}") from e
+        data = read_json(FOREIGN_MCP_FILE, default={"mcpServers": {}}, expect_dict=True, strict=True)
+    except JsonStoreError as e:
+        raise ValueError(str(e)) from e
 
-    try:
-        data = json.loads(raw_text)
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"Malformed JSON in foreign MCP config {FOREIGN_MCP_FILE} (line {e.lineno}, col {e.colno}): {e.msg}"
-        ) from e
-
-    if not isinstance(data, dict):
-        raise ValueError(
-            f"Invalid configuration in {FOREIGN_MCP_FILE}: top-level JSON value must be an object."
-        )
     if "mcpServers" not in data or not isinstance(data["mcpServers"], dict):
         raise ValueError(
             f"Invalid configuration in {FOREIGN_MCP_FILE}: 'mcpServers' must be a JSON object."
@@ -162,29 +81,10 @@ def write_foreign_mcp_config(data: Dict[str, Any]) -> None:
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
         raise ValueError("Invalid foreign MCP configuration: expected a dict with a 'mcpServers' dict.")
 
-    tmp_path: Optional[str] = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(FOREIGN_MCP_FILE.parent),
-            prefix=".foreign_mcp_",
-            suffix=".tmp",
-            delete=False,
-        ) as tf:
-            tmp_path = tf.name
-            json.dump(data, tf, indent=2)
-            tf.write("\n")
-            tf.flush()
-            os.fsync(tf.fileno())
-        os.replace(tmp_path, FOREIGN_MCP_FILE)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        write_json_atomic(FOREIGN_MCP_FILE, data, indent=2, ensure_ascii=True, trailing_newline=True)
+    except JsonStoreError as e:
+        raise ValueError(str(e)) from e
 
 
 def canonicalize_server_name(name: str) -> str:
@@ -212,7 +112,7 @@ def load_disabled_servers() -> Set[str]:
         result.update(canonicalize_server_name(str(s)) for s in disabled if s)
     for name, spec in load_foreign_mcp_servers().items():
         if isinstance(spec, dict) and spec.get("disabled") is True:
-            result.add(canonicalize_server_name(str(name)))
+            result.add(canonicalize_server_name(name))
     return result
 
 

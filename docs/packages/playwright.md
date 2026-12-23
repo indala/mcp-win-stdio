@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=1.40.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-rag/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-rag/pyproject.toml` |
 | **Repo Imports (2)** | `from playwright.async_api import async_playwright (packages/mcp-win-stdio-rag/src/mcp_win_stdio/rag/crawler.py)`; `playwright (src/mcp_win_stdio/cli.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

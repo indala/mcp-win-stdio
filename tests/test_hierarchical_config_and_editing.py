@@ -3,22 +3,12 @@ Tests for hierarchical configuration (mws config) and safe file editing tools (r
 """
 
 import json
-import os
-import shutil
-import tempfile
-from pathlib import Path
 
-import pytest
 from mcp_win_stdio.explorer.server import replace_in_file, write_file
 
 from mcp_win_stdio.core.config import (
-    CONFIG_FILE,
-    find_workspace_dir,
     get_effective_mode,
-    get_workspace_config_path,
-    is_require_confirm_on_prod_enabled,
     is_safe_writes_enabled,
-    load_config,
     load_hierarchical_config,
     load_workspace_config,
     save_config,

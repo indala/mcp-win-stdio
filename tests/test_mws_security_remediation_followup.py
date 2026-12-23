@@ -6,8 +6,6 @@ import threading
 import time
 from types import SimpleNamespace
 
-import pytest
-
 from mcp_win_stdio.core import workflows as wf_mod
 from mcp_win_stdio.core.config import CURRENT_PERMISSION_MODE
 from mcp_win_stdio.core.gateway_authorization import authorize_gateway_tool

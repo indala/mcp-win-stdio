@@ -14,13 +14,13 @@ import os
 import re
 import stat
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 import pathspec
 from rapidfuzz import fuzz, process
@@ -169,7 +169,7 @@ def _read_file_text_with_fallback(path: Path) -> Tuple[str, str]:
 
 def _parse_relative_time(time_str: str) -> Optional[datetime]:
     time_str = time_str.strip().lower()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     match = re.match(r"^(\d+)\s*([smhdw])$", time_str)
     if match:
         val = int(match.group(1))
@@ -187,7 +187,7 @@ def _parse_relative_time(time_str: str) -> Optional[datetime]:
     try:
         dt = datetime.fromisoformat(time_str)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt
     except Exception:
         return None
@@ -309,7 +309,7 @@ def list_dir(
                     st = entry.stat()
                     is_dir = entry.is_dir(follow_symlinks=False)
                     size = 0 if is_dir else st.st_size
-                    mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+                    mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat()
 
                     child_count = None
                     is_heavy = False
@@ -467,6 +467,7 @@ def get_directory_tree(
                 connector = c_last if is_last else c_branch
                 sub_prefix = "    " if is_last else c_pipe
                 e_path = Path(entry.path)
+                rel_posix = str(e_path.relative_to(root)).replace("\\", "/")
 
                 if entry.is_dir():
                     stats["dirs"] += 1
@@ -663,7 +664,7 @@ def find_files(
                     continue
                 try:
                     st = d_path.stat()
-                    mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+                    mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC)
                     if dt_after and mtime < dt_after:
                         continue
                     if dt_before and mtime > dt_before:
@@ -710,7 +711,7 @@ def find_files(
                     if max_size_bytes is not None and size > max_size_bytes:
                         continue
 
-                    mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+                    mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC)
                     if dt_after and mtime < dt_after:
                         continue
                     if dt_before and mtime > dt_before:
@@ -836,7 +837,7 @@ def fuzzy_find(
                     "path": str(full_p),
                     "similarity_score": round(score, 1),
                     "size_formatted": _format_size(st.st_size),
-                    "modified_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                    "modified_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
                 }
             )
         except Exception:
@@ -1329,8 +1330,8 @@ def get_file_info(
             "extension": p.suffix.lower() if not is_dir else "",
             "size_bytes": st.st_size if not is_dir else None,
             "size_formatted": _format_size(st.st_size) if not is_dir else None,
-            "created_at": datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime), tz=timezone.utc).isoformat(),
-            "modified_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            "created_at": datetime.fromtimestamp(getattr(st, "st_birthtime", None) or st.st_ctime, tz=UTC).isoformat(),  # type: ignore[deprecated]
+            "modified_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
             "line_count": line_count,
             "line_ending": line_ending,
             "hashes": hashes if include_hash else None,
@@ -1418,7 +1419,7 @@ def workspace_summary(
                         "relative_path": rel_posix,
                         "size_bytes": sz,
                         "size_formatted": _format_size(sz),
-                        "modified_at": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+                        "modified_at": datetime.fromtimestamp(mtime, tz=UTC).isoformat(),
                         "mtime_ts": mtime,
                     }
                 )
@@ -1525,7 +1526,7 @@ def export_tree_to_file(
                 tree_style="ascii",
             )
             header = (
-                f"# Workspace Map for {root.name}\nGenerated: {datetime.now(timezone.utc).isoformat()}\n\n```text\n"
+                f"# Workspace Map for {root.name}\nGenerated: {datetime.now(UTC).isoformat()}\n\n```text\n"
             )
             footer = "\n```\n"
             with open(out_p, "w", encoding="utf-8") as f:

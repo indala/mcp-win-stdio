@@ -3,7 +3,6 @@ Installer and transparent configuration engine for Claude Desktop and Claude Cod
 """
 
 import importlib.metadata
-import json
 import os
 import shutil
 import subprocess
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from mcp_win_stdio.core.discovery import get_server_info
+from mcp_win_stdio.core.json_store import read_json, update_json_atomic, write_json_atomic
 
 
 def get_installed_mws_packages() -> List[str]:
@@ -270,31 +270,17 @@ def safe_apply_to_desktop(server_name: str, env_vars: Optional[Dict[str, str]] =
         target_dir = Path(appdata) / "Claude"
         target_dir.mkdir(parents=True, exist_ok=True)
         config_path = target_dir / "claude_desktop_config.json"
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump({"mcpServers": {}}, f, indent=2)
-
-    # Backup existing configuration
-    try:
-        shutil.copy2(config_path, config_path.with_suffix(".json.bak"))
-    except Exception:
-        pass
+        write_json_atomic(config_path, {"mcpServers": {}})
 
     try:
-        data = {}
-        if config_path.exists():
-            with open(config_path, "r", encoding="utf-8") as f:
-                try:
-                    data = json.load(f)
-                except Exception:
-                    data = {}
+        data = read_json(config_path, default={}, expect_dict=True, strict=True)
 
         if "mcpServers" not in data or not isinstance(data["mcpServers"], dict):
             data["mcpServers"] = {}
 
         data["mcpServers"][server_name] = generate_claude_desktop_snippet(server_name, env_vars)
 
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        write_json_atomic(config_path, data, backup=True)
 
         return True, f"Successfully written to Claude Desktop config ({config_path})"
     except Exception as e:
@@ -331,12 +317,10 @@ def remove_server_from_desktop(server_name: str) -> Tuple[bool, str]:
     if not config_path or not config_path.exists():
         return False, "Claude Desktop config not found."
     try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if "mcpServers" in data and server_name in data["mcpServers"]:
+        data = read_json(config_path, default={}, expect_dict=True, strict=True)
+        if "mcpServers" in data and isinstance(data["mcpServers"], dict) and server_name in data["mcpServers"]:
             del data["mcpServers"][server_name]
-            with open(config_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            write_json_atomic(config_path, data, backup=True)
             return True, f"Removed '{server_name}' from Claude Desktop config."
         return True, f"'{server_name}' was not present in Claude Desktop config."
     except Exception as e:
@@ -409,3 +393,124 @@ def uninstall_pip_packages(packages: List[str]) -> Tuple[bool, str]:
             return False, f"Package manager uninstall error:\n{err_msg}"
     except Exception as e:
         return False, f"Failed to run package uninstall: {str(e)}"
+
+
+def setup_standalone_claude_server(
+    server_name: str,
+    module_name: str,
+    client: str = "all",
+    display_label: Optional[str] = None,
+) -> None:
+    """
+    Configure a standalone child MCP server in Claude Desktop and/or Claude Code CLI.
+    Uses atomic JSON writes with backup via `core.json_store`.
+    """
+    target_client = client.lower()
+    python_exe = sys.executable.replace("\\", "/")
+    cmd_args = ["-m", module_name]
+    label = display_label or server_name
+
+    print(f"\nSetting up '{server_name}' MCP server (target: {target_client})...\n")
+
+    def _upsert_server(data: Dict[str, Any]) -> Dict[str, Any]:
+        servers = data.get("mcpServers")
+        if not isinstance(servers, dict):
+            servers = {}
+            data["mcpServers"] = servers
+        servers[server_name] = {
+            "command": python_exe,
+            "args": cmd_args,
+        }
+        return data
+
+    # 1. Desktop
+    if target_client in ("all", "desktop"):
+        desktop_cfg = get_claude_desktop_config_path()
+        if desktop_cfg:
+            try:
+                update_json_atomic(
+                    desktop_cfg,
+                    _upsert_server,
+                    default={},
+                    expect_dict=True,
+                    strict=True,
+                    backup=True,
+                )
+                print(f"[OK] Claude Desktop: Configured '{server_name}' in {desktop_cfg}")
+            except Exception as e:
+                print(f"[ERROR] Claude Desktop: Failed to configure: {e}")
+        else:
+            print("[WARN] Claude Desktop configuration not found.")
+
+    # 2. CLI
+    if target_client in ("all", "cli"):
+        added_cli = False
+        try:
+            res = subprocess.run(
+                ["claude", "mcp", "add", "-s", "user", server_name, "--", python_exe] + cmd_args,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if res.returncode == 0:
+                added_cli = True
+                print("[OK] Claude Code CLI: Configured via `claude mcp add`")
+        except Exception:
+            pass
+
+        if not added_cli:
+            cli_cfg = get_claude_cli_config_path()
+            if cli_cfg:
+                try:
+                    update_json_atomic(
+                        cli_cfg,
+                        _upsert_server,
+                        default={},
+                        expect_dict=True,
+                        strict=True,
+                        backup=True,
+                    )
+                    print(f"[OK] Claude Code CLI: Configured directly in {cli_cfg}")
+                except Exception as e:
+                    print(f"[ERROR] Claude CLI: Failed to configure: {e}")
+
+    print(f"\n{label} MCP setup complete! Please restart Claude Desktop if active.\n")
+
+
+def remove_standalone_claude_server(server_name: str) -> None:
+    """
+    Remove a standalone child MCP server from Claude Desktop and Claude Code CLI.
+    Uses atomic JSON writes with backup via `core.json_store`.
+    """
+    desktop_cfg = get_claude_desktop_config_path()
+    if desktop_cfg and desktop_cfg.exists():
+        removed = False
+
+        def _delete_server(data: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal removed
+            servers = data.get("mcpServers")
+            if isinstance(servers, dict) and server_name in servers:
+                del servers[server_name]
+                removed = True
+            return data
+
+        try:
+            update_json_atomic(
+                desktop_cfg,
+                _delete_server,
+                default={},
+                expect_dict=True,
+                strict=True,
+                backup=True,
+            )
+            if removed:
+                print(f"[OK] Removed '{server_name}' from Claude Desktop.")
+        except Exception as e:
+            print(f"[ERROR] Claude Desktop: {e}")
+
+    try:
+        res = subprocess.run(["claude", "mcp", "remove", "-s", "user", server_name], capture_output=True, text=True)
+        if res.returncode == 0:
+            print(f"[OK] Removed '{server_name}' from Claude Code CLI.")
+    except Exception:
+        pass

@@ -93,10 +93,7 @@ class SessionContext:
     def _activate_terminal_workspace(self, path: str, active_alias: Optional[str] = None) -> None:
         """Update active terminal workspace (and optional active_alias) while preserving type and env."""
         cur = self.get("terminal")
-        if isinstance(cur, dict):
-            updated = dict(cur)
-        else:
-            updated = {"type": None, "workspace": None, "env": {}}
+        updated: Dict[str, Any] = dict(cur) if isinstance(cur, dict) else {"type": None, "workspace": None, "env": {}}
         updated["workspace"] = path
         if active_alias is not None:
             updated["active_alias"] = active_alias
@@ -262,6 +259,20 @@ class SessionContext:
                         )
                         args[target_param] = active_ws
                         injected[target_param] = active_ws
+
+            # 4b. Tool-scoped Explorer root/search workspace injection (never inject into file_path or destinations)
+            if server == "explorer":
+                explorer_ws_params = {
+                    "list_dir": "path",
+                    "get_directory_tree": "path",
+                    "find_files": "search_path",
+                }
+                ws_param = explorer_ws_params.get(tool_name)
+                if ws_param and self._is_missing_arg(args, ws_param):
+                    active_ws = self.get("workspace")
+                    if active_ws:
+                        args[ws_param] = active_ws
+                        injected[ws_param] = active_ws
 
             # 5. Excel workbook injection (scoped to excel and excel-db)
             if self._is_missing_arg(args, "workbook", "workbook_path", "file_path"):

@@ -495,7 +495,7 @@ def test_call_tool_legacy_positional_recovery():
         mock_lease.return_value.__enter__.return_value = mock_proc
 
         # Call with old positional order: server, tool, arguments
-        res = call_tool("ssh", "ssh_exec", {"command": "echo test"})
+        res = call_tool("ssh", "ssh_exec", {"command": "echo test"})  # type: ignore[arg-type]
         assert res == {"output": "ok"}
         mock_proc.call_tool.assert_called_once_with(
             "ssh_exec", {"command": "echo test"}, serialize=False
@@ -504,7 +504,7 @@ def test_call_tool_legacy_positional_recovery():
 
 def test_server_run_workflow_invokes_call_tool_correctly(tmp_path):
     """Verify server.py run_workflow correctly maps (server, tool, args) to call_tool."""
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import patch
 
     from mcp_win_stdio.server.server import run_workflow as server_run_workflow
 

@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=2.0.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-excel-db/pyproject.toml` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-excel/pyproject.toml`, `packages/mcp-win-stdio-excel-db/pyproject.toml` |
 | **Repo Imports (5)** | `pandas (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/auditor.py)`; `pandas (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/engine.py)`; `pandas (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/migrator.py)`; `pandas (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/stream.py)`; `pandas (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

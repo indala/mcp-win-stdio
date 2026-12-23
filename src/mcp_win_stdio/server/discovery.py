@@ -4,11 +4,11 @@ Discovers available servers, plugins, and custom configurations without hardcodi
 """
 
 import importlib
-import os
+import importlib.util
 import pkgutil
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 from mcp_win_stdio.core.config import PLUGINS_DIR, ensure_workspace_dirs
 

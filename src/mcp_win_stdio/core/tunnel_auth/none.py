@@ -19,7 +19,7 @@ class NoneAuthProvider(AuthProvider):
 
     def __init__(self, allow_sensitive_reads: bool = False):
         super().__init__(auth_mode="none")
-        self.allow_sensitive_reads = bool(allow_sensitive_reads)
+        self.allow_sensitive_reads = allow_sensitive_reads
 
     @property
     def requires_read_only(self) -> bool:

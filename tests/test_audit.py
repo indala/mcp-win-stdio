@@ -848,7 +848,6 @@ def test_tsc_filter_improvements():
 
 def test_tsc_dynamic_project_management(tmp_path):
     """Test dynamic TypeScript project configuration (list_projects, use_project, add_project, remove_project)."""
-    import json
     from unittest.mock import patch
 
     from mcp_win_stdio.tsc.server import (
@@ -859,7 +858,6 @@ def test_tsc_dynamic_project_management(tmp_path):
         get_tsc_errors,
         list_projects,
         remove_project,
-        set_active_project_name,
         use_project,
     )
 

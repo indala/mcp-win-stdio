@@ -16,9 +16,8 @@ Covers:
 import ast
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -31,23 +30,19 @@ from mcp_win_stdio.core.permissions import (
     SAFE_READ_TOOLS,
     check_tool_permission,
     is_tool_mutating,
-    is_tool_safe,
 )
 from mcp_win_stdio.core.tunnel import (
-    BearerAuthMiddleware,
     MwsTunnelManager,
     TunnelAuthMiddleware,
 )
 from mcp_win_stdio.core.tunnel_auth import (
     BearerAuthProvider,
     NoneAuthProvider,
-    create_auth_provider,
 )
 from mcp_win_stdio.core.workflows import run_workflow as core_run_workflow
 from mcp_win_stdio.server.server import (
     call_tool,
     mcp,
-    run_workflow,
 )
 
 # ---------------------------------------------------------------------------
@@ -218,6 +213,7 @@ def test_automated_264_tool_completeness_audit():
                 mutating_count += 1
                 ok, err = check_tool_permission(srv, tool, mode="read_only")
                 assert ok is False, f"Tool ({srv}, {tool}) is mutating but was permitted in read_only mode!"
+                assert err is not None
                 assert "Permission Denied" in err
 
     assert safe_count == 131
@@ -230,16 +226,19 @@ def test_unknown_and_unclassified_tools_fail_closed():
     # Completely made-up tool
     ok, err = check_tool_permission("explorer", "delete_all_system_files", mode="read_only")
     assert ok is False
+    assert err is not None
     assert "Permission Denied" in err
 
     # New tool on existing server
     ok, err = check_tool_permission("db", "future_new_read_tool", mode="read_only")
     assert ok is False
+    assert err is not None
     assert "Permission Denied" in err
 
     # New tool on unknown server
     ok, err = check_tool_permission("kubernetes", "get_pods", mode="read_only")
     assert ok is False
+    assert err is not None
     assert "Permission Denied" in err
 
 
@@ -506,6 +505,7 @@ def test_db_read_query_comprehensive_sql_hardening():
     for attack in cte_attacks:
         valid, err = _validate_readonly_sql(attack)
         assert valid is False, f"Expected CTE attack to fail: {attack}"
+        assert err is not None
         assert "Permission Denied: read_query strictly forbids mutating" in err
         res = read_query(sql=attack)
         assert res.get("error") is True
@@ -520,6 +520,7 @@ def test_db_read_query_comprehensive_sql_hardening():
     for attack in export_attacks:
         valid, err = _validate_readonly_sql(attack)
         assert valid is False, f"Expected export attack to fail: {attack}"
+        assert err is not None
         assert "Permission Denied: read_query strictly forbids mutating, DDL, or file export" in err
         res = read_query(sql=attack)
         assert res.get("error") is True
@@ -533,6 +534,7 @@ def test_db_read_query_comprehensive_sql_hardening():
     for attack in multi_stmt_attacks:
         valid, err = _validate_readonly_sql(attack)
         assert valid is False, f"Expected multi-stmt attack to fail: {attack}"
+        assert err is not None
         assert "Multiple statements are strictly forbidden" in err
         res = read_query(sql=attack)
         assert res.get("error") is True
@@ -561,6 +563,7 @@ def test_db_read_query_comprehensive_sql_hardening():
     for query in locking_queries:
         valid, err = _validate_readonly_sql(query)
         assert valid is False, f"Expected locking query to fail: {query}"
+        assert err is not None
         assert "locking clauses" in err
         res = read_query(sql=query)
         assert res.get("error") is True
@@ -622,6 +625,7 @@ def test_db_read_query_comprehensive_sql_hardening():
     for attack, err_substring in unclosed_syntax_attacks:
         valid, err = _validate_readonly_sql(attack)
         assert valid is False, f"Expected unclosed syntax to fail: {attack}"
+        assert err is not None
         assert err_substring in err
         res = read_query(sql=attack)
         assert res.get("error") is True
@@ -742,6 +746,7 @@ def test_unauthenticated_tunnel_confidentiality_restrictions():
         for srv, tool in sensitive_tools:
             ok, err = check_tool_permission(srv, tool, mode="read_only")
             assert ok is False, f"Expected ({srv}, {tool}) to be blocked in unauthenticated mode!"
+            assert err is not None
             assert "Access Denied: Tool" in err
             assert "restricted on unauthenticated public tunnels" in err
 
@@ -837,6 +842,7 @@ def test_use_tools_blocked_in_read_only():
     for srv, tool in use_tools:
         ok, err = check_tool_permission(srv, tool, mode="read_only")
         assert ok is False
+        assert err is not None
         assert "Permission Denied" in err
 
 
@@ -850,7 +856,7 @@ def test_mysql_readonly_transaction_ordering_and_client_flags():
     from mcp_win_stdio.db.server import _get_mysql_client, read_query
 
     # 1. Test client_flag in _get_mysql_client
-    with patch("mcp_win_stdio.db.server.pymysql.connect") as mock_connect:
+    with patch("mcp_win_stdio.db.server.pymysql.connect") as mock_connect:  # type: ignore[missing-attribute-patch-target]
         mock_info = {
             "name": "test_my",
             "engine": "mysql",

@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 from mcp_win_stdio.core.external_updater import (
-    SUPERVISOR_SCRIPT_CONTENT,
     ensure_external_updater_script,
     ensure_external_updater_scripts,
     get_local_appdata_dir,

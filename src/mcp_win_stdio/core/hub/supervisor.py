@@ -140,7 +140,7 @@ class ProcessSupervisor:
 
             # Merge server config environment
             for k, v in server_cfg.env.items():
-                env[k] = str(v)
+                env[k] = v
 
             # Resolve profile if manager is provided
             resolved_secrets: List[str] = []
@@ -163,10 +163,9 @@ class ProcessSupervisor:
                             if sval:
                                 resolved_secrets.append(sval)
                         except Exception as sec_err:
-                            raw_sk = str(sk)
-                            if raw_sk == "DB_PASS":
+                            if sk == "DB_PASS":
                                 safe_secret_name = "DB_PASS"
-                            elif raw_sk.replace("_", "").replace("-", "").isalnum():
+                            elif sk.replace("_", "").replace("-", "").isalnum():
                                 safe_secret_name = "secret_key"
                             else:
                                 safe_secret_name = "secret"
@@ -645,6 +644,7 @@ class ProcessSupervisor:
                 "params": {"name": tool_name, "arguments": arguments or {}},
             }
             try:
+                assert proc.stdin is not None
                 proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
                 proc.stdin.flush()
             except Exception as write_err:
@@ -701,6 +701,7 @@ class ProcessSupervisor:
                 "params": {},
             }
             try:
+                assert proc.stdin is not None
                 proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
                 proc.stdin.flush()
             except Exception as write_err:
@@ -968,8 +969,9 @@ class ProcessSupervisor:
                 logger.debug("Error stopping server '%s' during supervisor shutdown: %s", name, e)
 
         self._job_object.close()
-        if getattr(self, "_monitor_thread", None) is not None and self._monitor_thread.is_alive():
-            self._monitor_thread.join(timeout=2.0)
+        monitor = getattr(self, "_monitor_thread", None)
+        if monitor is not None and monitor.is_alive():
+            monitor.join(timeout=2.0)
 
     def __enter__(self) -> "ProcessSupervisor":
         return self

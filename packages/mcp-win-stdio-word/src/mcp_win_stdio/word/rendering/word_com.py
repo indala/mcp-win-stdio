@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import gc
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Generator
 
 # HRESULT RPC_E_CHANGED_MODE: thread already initialized with a different apartment model.
 _RPC_E_CHANGED_MODE = -2147417850
 
 
 @contextmanager
-def com_initialized() -> Iterator[None]:
+def com_initialized() -> Generator[None, None, None]:
     """Initialize a COM STA apartment for the current thread and uninitialize on exit.
 
     Only tolerates ``RPC_E_CHANGED_MODE`` (when the caller already initialized COM
@@ -32,7 +32,8 @@ def com_initialized() -> Iterator[None]:
         pythoncom.CoInitialize()
         initialized = True
     except pywintypes.com_error as exc:
-        if exc.hresult != _RPC_E_CHANGED_MODE:
+        hresult = getattr(exc, "hresult", exc.args[0] if exc.args else None)
+        if hresult != _RPC_E_CHANGED_MODE:
             raise
     try:
         yield
@@ -55,7 +56,7 @@ def word_com_session(
     isolated: bool = True,
     visible: bool = False,
     display_alerts: bool = False,
-) -> Iterator[Any]:
+) -> Generator[Any, None, None]:
     """Context manager yielding a Microsoft Word COM Application instance.
 
     Explicitly quits Word and deletes the COM proxy reference *before* exiting
@@ -82,7 +83,7 @@ def word_com_session(
 
 
 @contextmanager
-def open_com_document(app: Any, file_path: str, *, read_only: bool = True) -> Iterator[Any]:
+def open_com_document(app: Any, file_path: str, *, read_only: bool = True) -> Generator[Any, None, None]:
     """Open a Word document inside a COM session, close it in ``finally``, and drop its proxy."""
     doc = None
     try:

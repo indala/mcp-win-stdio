@@ -11,14 +11,18 @@ import json
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 try:
     import numpy as np
-    from sklearn.feature_extraction.text import TfidfVectorizer
-    from sklearn.metrics.pairwise import cosine_similarity
+    from sklearn.feature_extraction.text import (  # type: ignore[missing-source-for-stubs]
+        TfidfVectorizer,
+    )
+    from sklearn.metrics.pairwise import (  # type: ignore[missing-source-for-stubs]
+        cosine_similarity,
+    )
 
     _HAS_SKLEARN = True
 except Exception:
@@ -344,7 +348,7 @@ class RAGVectorStore:
         """
         Incrementally index chunks for a single modified/new file, removing any old chunks.
         """
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         with self._get_connection() as conn:
             # Delete old chunks for this file
             conn.execute("DELETE FROM chunks WHERE collection = ? AND file_path = ?", (collection, file_path))
@@ -424,7 +428,7 @@ class RAGVectorStore:
         """
         if not files_data:
             return 0
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         total_chunks = 0
         with self._get_connection() as conn:
             chunk_records = []
@@ -557,11 +561,11 @@ class RAGVectorStore:
         ttl_hours: Optional[int] = None,
     ):
         """Set or update collection metadata and expiration TTL."""
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         expires_at = ""
         if is_temp or ttl_hours:
             hours = ttl_hours if ttl_hours else 24
-            expires_at = datetime.fromtimestamp(time.time() + (hours * 3600), tz=timezone.utc).isoformat()
+            expires_at = datetime.fromtimestamp(time.time() + (hours * 3600), tz=UTC).isoformat()
 
         with self._get_connection() as conn:
             conn.execute(

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 from mcp_win_stdio.core.config import USER_DIR, ensure_workspace_dirs
@@ -232,20 +232,17 @@ def run_gh_command(args: List[str], cwd: Path, timeout: int = 30) -> Dict[str, A
 
 
 def _load_repo_bookmarks() -> Dict[str, Any]:
+    from mcp_win_stdio.core.json_store import read_json
+
     ensure_workspace_dirs()
-    if REPOS_CONFIG_FILE.exists():
-        try:
-            with open(REPOS_CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {"active": None, "repos": {}}
-    return {"active": None, "repos": {}}
+    return read_json(REPOS_CONFIG_FILE, default={"active": None, "repos": {}}, expect_dict=True, strict=True)
 
 
 def _save_repo_bookmarks(data: Dict[str, Any]) -> None:
+    from mcp_win_stdio.core.json_store import write_json_atomic
+
     ensure_workspace_dirs()
-    with open(REPOS_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    write_json_atomic(REPOS_CONFIG_FILE, data)
 
 
 def find_git_root(start_path: Optional[str] = None) -> Optional[Path]:
@@ -271,7 +268,7 @@ def resolve_repo_path(repo_path: Optional[str] = None) -> Path:
     global _ACTIVE_REPO
 
     if repo_path:
-        target_str = str(repo_path).strip()
+        target_str = repo_path.strip()
         bookmarks = _load_repo_bookmarks()
         repos = bookmarks.get("repos", {})
 
@@ -427,7 +424,7 @@ def remove_repo(alias_or_path: str) -> Dict[str, Any]:
     """
     bookmarks = _load_repo_bookmarks()
     repos = bookmarks.get("repos", {})
-    target_str = str(alias_or_path).strip()
+    target_str = alias_or_path.strip()
 
     removed_key = None
     if target_str in repos:
@@ -470,8 +467,8 @@ def rename_alias(old_alias: str, new_alias: str) -> Dict[str, Any]:
     """
     bookmarks = _load_repo_bookmarks()
     repos = bookmarks.get("repos", {})
-    old_key = str(old_alias).strip()
-    new_key = str(new_alias).strip()
+    old_key = old_alias.strip()
+    new_key = new_alias.strip()
 
     if not new_key:
         return {"success": False, "error": "New alias name cannot be empty."}

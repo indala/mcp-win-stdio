@@ -12,28 +12,25 @@ from typing import Any, Dict, List, Optional
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
+import tempfile
+
 import docx
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import nsmap
 from docx.shared import Inches, Pt, RGBColor
-
-import tempfile
-
 from mcp_win_stdio.word.engine.anchors import (
-    ensure_all_paragraph_ids,
     get_paragraph_id,
-    resolve_paragraph,
     resolve_paragraph_record,
 )
+from mcp_win_stdio.word.engine.locking import file_lock
 from mcp_win_stdio.word.engine.text_mapping import (
     iter_all_tables_recursive,
     replace_paragraph_text_preserving_style,
     replace_text_in_paragraph_preserving_runs,
 )
-from mcp_win_stdio.word.engine.locking import file_lock
 from mcp_win_stdio.word.engine.transaction import document_transaction, save_document_atomic
 from mcp_win_stdio.word.operations.editing import (
     apply_document_edits_op,
@@ -1322,13 +1319,13 @@ def insert_table(
 
             hdr_cells = table.rows[0].cells
             for col_idx, header_text in enumerate(headers):
-                hdr_cells[col_idx].text = str(header_text)
+                hdr_cells[col_idx].text = header_text
 
             for row_idx, row_data in enumerate(rows):
                 row_cells = table.rows[row_idx + 1].cells
                 for col_idx in range(num_cols):
                     val = row_data[col_idx] if col_idx < len(row_data) else ""
-                    row_cells[col_idx].text = str(val)
+                    row_cells[col_idx].text = val
 
             table_idx = len(doc.tables)
 
@@ -1598,7 +1595,7 @@ def add_heading(file_path: str, text: str, level: int = 1) -> Dict[str, Any]:
         level: Heading level from 0 (Title) to 9 (default: 1).
     """
     try:
-        safe_level = max(0, min(9, int(level)))
+        safe_level = max(0, min(9, level))
         with document_transaction(
             file_path,
             loader=load_document,
@@ -1649,7 +1646,7 @@ def fill_template(
                 nonlocal total_replaced
                 for old_token, new_val in replacements.items():
                     count = replace_text_in_paragraph_preserving_runs(
-                        p, old_token, str(new_val), match_case=True
+                        p, old_token, new_val, match_case=True
                     )
                     total_replaced += count
 

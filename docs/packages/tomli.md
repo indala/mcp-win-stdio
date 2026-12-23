@@ -1,4 +1,6 @@
-# `tomli` (>=2.0.1 (`python_version < '3.11'`))
+# `tomli` (Legacy — removed in Python 3.11+)
+
+> **Status: No longer declared or imported.** All workspace packages now specify `requires-python = ">=3.11"` and use the standard library `tomllib` module instead.
 
 > TOML parser fallback for Python 3.10 (standard library `tomllib` provides the matching API on Python 3.11+).
 
@@ -6,9 +8,9 @@
 
 | Property | Details |
 | :--- | :--- |
-| **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=2.0.1 (`python_version < '3.11'`)` |
-| **Declared / Referenced In** | `pyproject.toml` |
+| **Category** | Legacy (Removed) |
+| **Version Constraint** | Formerly `>=2.0.1 (python_version < '3.11')` |
+| **Declared / Referenced In** | None (superseded by stdlib `tomllib`) |
 
 ## Public Functions, Classes & Variables
 

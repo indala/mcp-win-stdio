@@ -8,8 +8,8 @@
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
 | **Version Constraint** | `>=1.1.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-word/pyproject.toml` |
-| **Repo Imports (5)** | `docx (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)`; `from docx.enum.section import WD_ORIENT (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)`; `from docx.enum.text import WD_ALIGN_PARAGRAPH (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)`; `from docx.oxml.ns import nsmap (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)`; `from docx.shared import Inches, Pt, RGBColor (packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py)` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-word/pyproject.toml` |
+| **Repo Imports (6 files)** | `docx` & submodules used in `packages/mcp-win-stdio-word/src/mcp_win_stdio/word/server.py`, `engine/anchors.py`, `engine/ooxml.py`, `engine/text_mapping.py`, `engine/transaction.py`, and `operations/editing.py` |
 
 ## Symbols Used Directly in `mcp-win-stdio`
 

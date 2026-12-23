@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 
 from mcp_win_stdio.excel_db.auditor import compare_master_datasets as audit_compare_masters

@@ -81,7 +81,7 @@ class MCPProcess:
         env = os.environ.copy()
         if env_overrides:
             for k, v in env_overrides.items():
-                env[str(k)] = str(v)
+                env[k] = v
         existing_pp = env.get("PYTHONPATH", "")
         extra_paths = [
             p
@@ -394,13 +394,14 @@ class MCPProcess:
                 except Exception:
                     pass
 
+        stdout_thread = getattr(self, "_stdout_thread", None)
         if (
-            getattr(self, "_stdout_thread", None) is not None
-            and self._stdout_thread.is_alive()
-            and threading.current_thread() is not self._stdout_thread
+            stdout_thread is not None
+            and stdout_thread.is_alive()
+            and threading.current_thread() is not stdout_thread
         ):
             try:
-                self._stdout_thread.join(timeout=1.0)
+                stdout_thread.join(timeout=1.0)
             except KeyboardInterrupt:
                 pass
 
@@ -472,7 +473,7 @@ class MCPProcess:
                     break
                 response_id = message.get("id")
                 # bool is an int subclass in Python and must not alias integer request IDs.
-                if isinstance(response_id, bool) or not isinstance(response_id, (int, str)):
+                if isinstance(response_id, bool) or not isinstance(response_id, int):
                     reader_error = RuntimeError(f"MCP server '{self.name}' emitted an invalid JSON-RPC response ID.")
                     break
                 with self._pending_lock:
@@ -518,6 +519,7 @@ class MCPProcess:
             try:
                 raw = json.dumps(payload) + "\n"
                 with self._write_lock:
+                    assert self.proc.stdin is not None
                     self.proc.stdin.write(raw)
                     self.proc.stdin.flush()
                 self.last_active_at = time.time()
@@ -568,6 +570,7 @@ class MCPProcess:
             }
             try:
                 with self._write_lock:
+                    assert self.proc.stdin is not None
                     self.proc.stdin.write(json.dumps(payload) + "\n")
                     self.proc.stdin.flush()
             except (BrokenPipeError, OSError, ValueError) as exc:

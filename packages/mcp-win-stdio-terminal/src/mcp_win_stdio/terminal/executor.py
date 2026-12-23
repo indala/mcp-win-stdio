@@ -95,7 +95,7 @@ def _decode_utf8_safe(data: bytes, truncated: bool) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _terminate_process_tree(proc: subprocess.Popen[bytes], job_obj: Any = None) -> None:
+def _terminate_process_tree(proc: subprocess.Popen[Any], job_obj: Any = None) -> None:
     """Terminate a process and all of its descendants cleanly on Windows and POSIX."""
     if job_obj is not None:
         try:
@@ -163,7 +163,7 @@ def execute_single_command(
 ) -> Dict[str, Any]:
     """Execute a single bounded foreground command and return structured step results."""
     timeout = max(0.1, min(float(spec.timeout_seconds), MAX_TIMEOUT_SECONDS))
-    output_limit = max(1024, min(int(max_output_bytes), MAX_ALLOWED_OUTPUT_BYTES))
+    output_limit = max(1024, min(max_output_bytes, MAX_ALLOWED_OUTPUT_BYTES))
 
     secret_values = [value for key, value in env_overrides.items() if value and SECRET_ENV_NAME_PATTERN.search(key)]
     start = time.perf_counter()

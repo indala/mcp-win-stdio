@@ -1,4 +1,4 @@
-# `pathspec` (>=0.12.0 (`>=0.11.0` in `requirements.txt`))
+# `pathspec` (>=0.12.0)
 
 > `.gitignore` gitwildmatch pattern matching for token-safe directory traversal in Explorer.
 
@@ -7,8 +7,8 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=0.12.0 (`>=0.11.0` in `requirements.txt`)` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-explorer/pyproject.toml` |
+| **Version Constraint** | `>=0.12.0` |
+| **Declared / Referenced In** | `packages/mcp-win-stdio-explorer/pyproject.toml` |
 | **Repo Imports (1)** | `pathspec (packages/mcp-win-stdio-explorer/src/mcp_win_stdio/explorer/server.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

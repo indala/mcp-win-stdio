@@ -13,7 +13,7 @@ try:
 except ImportError:
     yaml = None
 
-from .models import HubConfig, ServerConfig, SupervisorConfig, ToolFilter
+from .models import HubConfig, ServerConfig
 
 
 class RegistryValidationError(ValueError):

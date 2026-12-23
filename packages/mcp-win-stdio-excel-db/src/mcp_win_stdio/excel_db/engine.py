@@ -54,6 +54,8 @@ def run_cross_source_query(
 
                 # Resolve DB URL
                 db_url = db_resolver_func(conn_id) if db_resolver_func else conn_id
+                if not db_url:
+                    raise ValueError(f"Could not resolve database connection '{conn_id}'.")
                 resolved_url = resolve_sqlalchemy_url(db_url)
                 eng = create_engine(resolved_url)
 
@@ -102,6 +104,8 @@ def run_cross_source_query(
                 if_exists = target.get("if_exists", "append")
 
                 db_url = db_resolver_func(conn_id) if db_resolver_func else conn_id
+                if not db_url:
+                    raise ValueError(f"Could not resolve database connection '{conn_id}'.")
                 resolved_url = resolve_sqlalchemy_url(db_url)
                 eng = create_engine(resolved_url)
 

@@ -46,7 +46,7 @@ def test_reaper_cannot_terminate_a_leased_process():
         assert proc.active_leases == 0
         proc.last_active_at -= 100
         assert pool.reap_idle(max_idle_seconds=1) == ["leased"]
-        assert proc.lifecycle_state is ProcessLifecycleState.CLOSED
+        assert proc.lifecycle_state is ProcessLifecycleState.CLOSED  # type: ignore[unnecessary-comparison]
     finally:
         pool.shutdown_all()
 
@@ -200,7 +200,7 @@ def test_shutdown_rejects_new_leases_until_active_processes_are_closed():
         shutdown_thread.join(timeout=10)
     assert not shutdown_thread.is_alive()
     assert not shutdown_errors
-    assert proc.lifecycle_state is ProcessLifecycleState.CLOSED
+    assert proc.lifecycle_state is ProcessLifecycleState.CLOSED  # type: ignore[unnecessary-comparison]
 
 
 def test_shutdown_surfaces_child_termination_failures():

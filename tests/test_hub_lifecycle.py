@@ -101,6 +101,7 @@ def test_win32_job_object_kills_grandchild_descendants():
     )
     try:
         assert job.assign_process(proc_a) is True
+        assert proc_a.stdout is not None
         grandchild_pid_line = proc_a.stdout.readline().strip()
         assert grandchild_pid_line.isdigit()
         grandchild_pid = int(grandchild_pid_line)

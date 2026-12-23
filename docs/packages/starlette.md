@@ -1,4 +1,4 @@
-# `starlette` (Transitive (via `mcp`))
+# `starlette` (>=0.27.0)
 
 > ASGI app routing, HTTP middleware (`BaseHTTPMiddleware`), request/response primitives, and background tasks for the HTTP Hub & Tunnel.
 
@@ -6,9 +6,9 @@
 
 | Property | Details |
 | :--- | :--- |
-| **Category** | Transitive Runtime |
-| **Version Constraint** | `Transitive (via `mcp`)` |
-| **Declared / Referenced In** | `src/mcp_win_stdio/core/hub/bridge.py`, `src/mcp_win_stdio/core/tunnel.py`, `src/mcp_win_stdio/core/tunnel_auth/` |
+| **Category** | Third-Party Runtime |
+| **Version Constraint** | `>=0.27.0` (declared in root `pyproject.toml`) |
+| **Declared / Referenced In** | `pyproject.toml`, `src/mcp_win_stdio/core/hub/bridge.py`, `src/mcp_win_stdio/core/tunnel.py`, `src/mcp_win_stdio/core/tunnel_auth/bearer.py`, `src/mcp_win_stdio/core/tunnel_auth/oauth.py` |
 | **Repo Imports (11)** | `from starlette.applications import Starlette (src/mcp_win_stdio/core/hub/bridge.py)`; `from starlette.background import BackgroundTask (src/mcp_win_stdio/core/tunnel.py)`; `from starlette.middleware.base import BaseHTTPMiddleware (src/mcp_win_stdio/core/tunnel.py)`; `from starlette.requests import Request (src/mcp_win_stdio/core/hub/bridge.py)`; `from starlette.requests import Request (src/mcp_win_stdio/core/tunnel_auth/oauth.py)` *(+6 more)* |
 
 ## Symbols Used Directly in `mcp-win-stdio`

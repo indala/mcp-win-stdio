@@ -9,7 +9,6 @@ Comprehensive test suite verifying Phase 1 & ergonomics fixes:
 """
 
 import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,8 +19,6 @@ from mcp_win_stdio.db.server import (
     _log_statement_audit,
     describe_table,
     execute_query,
-    list_connections,
-    read_query,
 )
 
 from mcp_win_stdio.core.context import SessionContext
@@ -292,7 +289,6 @@ def test_native_tools_accept_both_snake_and_camel():
     from mcp_win_stdio.db.server import (
         clone_database,
         drop_database,
-        dump_database,
         restore_database,
         search_schema,
     )
@@ -432,7 +428,7 @@ def test_undo_query_and_audit_log(tmp_path):
 
         # 1. Inspect audit log
         log_res = get_audit_log(limit=10)
-        assert log_res.get("count") >= 1
+        assert (log_res.get("count") or 0) >= 1
         record = log_res["audit_records"][0]
         assert record.get("audit_id") == audit_id
         assert record.get("before_image_summary", {}).get("operation") == "DELETE"
@@ -563,7 +559,7 @@ def test_mws_gateway_surfaces_execute_sql_file_errors_as_failed_tool_call(tmp_pa
     with patch("mcp_win_stdio.core.config.get_effective_mode", return_value="read_write"), patch.object(
         GLOBAL_POOL, "lease"
     ):
-        GLOBAL_POOL.lease.return_value.__enter__.return_value = mock_proc
+        GLOBAL_POOL.lease.return_value.__enter__.return_value = mock_proc  # type: ignore[attr-defined]
         res = call_tool(
             server="db",
             name="execute_sql_file",
@@ -583,6 +579,7 @@ def test_excel_batch_update_sheets_and_locking(tmp_path):
     wb_path = tmp_path / "multi.xlsx"
     wb = openpyxl.Workbook()
     ws1 = wb.active
+    assert ws1 is not None
     ws1.title = "Summary"
     ws1["A1"] = "Metric"
     ws2 = wb.create_sheet("Details")

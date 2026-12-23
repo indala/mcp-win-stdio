@@ -7,8 +7,8 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=2.0.0` (symbols below inspected against `mcp==2.3.0`; import fallback supports the `FastMCP` / `MCPServer` naming transition) |
-| **Declared / Referenced In** | `pyproject.toml`, `requirements.txt`, all `packages/*/pyproject.toml` |
+| **Version Constraint** | `>=2.0.0` (`>=2.3.0` in `[project.optional-dependencies].dev`; symbols below inspected against `mcp==2.3.0`; import fallback supports the `FastMCP` / `MCPServer` naming transition) |
+| **Declared / Referenced In** | `pyproject.toml`, all 11 `packages/*/pyproject.toml` (including `mcp-win-stdio-terminal`) |
 | **Repo Imports (28)** | `from mcp.server.fastmcp import Context, FastMCP (src/mcp_win_stdio/server/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-arch/src/mcp_win_stdio/arch/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-db/src/mcp_win_stdio/db/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-excel-db/src/mcp_win_stdio/excel_db/server.py)`; `from mcp.server.fastmcp import FastMCP (packages/mcp-win-stdio-excel/src/mcp_win_stdio/excel/server.py)` *(+23 more)* |
 
 ## Symbols Used Directly in `mcp-win-stdio`

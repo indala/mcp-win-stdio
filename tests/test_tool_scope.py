@@ -71,6 +71,7 @@ class TestToolScopeFilter:
         tool_only = ToolScopeFilter(allow_tools={"db.read_query"})
         allowed, error = tool_only.check_capability("db", "resources/read", "db://private/schema")
         assert allowed is False
+        assert error is not None
         assert "no explicit capability allow rule" in error
 
         capability_scope = ToolScopeFilter(
@@ -81,6 +82,7 @@ class TestToolScopeFilter:
         assert capability_scope.check_capability("db", "resources/read", "db://private/schema") == (True, None)
         allowed, error = capability_scope.check_capability("db", "resources/read", "db://private/secret")
         assert allowed is False
+        assert error is not None
         assert "explicitly denied" in error
 
     def test_check_scope_reasons(self):
@@ -91,10 +93,12 @@ class TestToolScopeFilter:
 
         ok, err = f.check_scope("db", "read_query")
         assert ok is False
+        assert err is not None
         assert "not in active allowed servers scope" in err
 
         ok, err = f.check_scope("excel", "update_cells")
         assert ok is False
+        assert err is not None
         assert "explicitly blacklisted by active scope" in err
 
 
@@ -234,11 +238,13 @@ class TestAdvancedAuditEdgeCases:
                 nonlocal detached_result_before_finish, detached_result_after_finish
                 # Task executes while parent request is still active
                 active_scope = CURRENT_SCOPE_FILTER.get()
+                assert active_scope is not None
                 detached_result_before_finish = active_scope.check_scope("excel", "preview_sheet")
 
                 # Wait for parent request to complete and revoke scope
                 await asyncio.sleep(0.05)
                 # Task attempts to execute after parent request completed
+                assert active_scope is not None
                 detached_result_after_finish = active_scope.check_scope("excel", "preview_sheet")
 
             # Spawn detached task
@@ -256,9 +262,11 @@ class TestAdvancedAuditEdgeCases:
             await bg_task
 
             # Before request finish: execution was permitted
+            assert detached_result_before_finish is not None
             assert detached_result_before_finish[0] is True
 
             # After request finish: execution fails closed with Scope Expired
+            assert detached_result_after_finish is not None
             assert detached_result_after_finish[0] is False
             assert "Scope Expired" in detached_result_after_finish[1]
 

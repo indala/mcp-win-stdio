@@ -1,4 +1,4 @@
-# `cryptography` (>=3.3.0)
+# `cryptography` (>=42.0.0 root; >=3.3.0 in `ssh`)
 
 > Self-signed X.509 certificate & RSA private key generation for `mws tunnel` direct HTTPS mode and SSH key handling.
 
@@ -7,8 +7,8 @@
 | Property | Details |
 | :--- | :--- |
 | **Category** | Third-Party Runtime |
-| **Version Constraint** | `>=3.3.0` |
-| **Declared / Referenced In** | `requirements.txt`, `packages/mcp-win-stdio-ssh/pyproject.toml` |
+| **Version Constraint** | `>=42.0.0` (root `pyproject.toml`); `>=3.3.0` (`packages/mcp-win-stdio-ssh/pyproject.toml`) |
+| **Declared / Referenced In** | `pyproject.toml`, `packages/mcp-win-stdio-ssh/pyproject.toml` |
 | **Repo Imports (4)** | `from cryptography import x509 (src/mcp_win_stdio/core/tunnel.py)`; `from cryptography.hazmat.primitives import hashes, serialization (src/mcp_win_stdio/core/tunnel.py)`; `from cryptography.hazmat.primitives.asymmetric import rsa (src/mcp_win_stdio/core/tunnel.py)`; `from cryptography.x509.oid import NameOID (src/mcp_win_stdio/core/tunnel.py)` |
 
 ## Symbols Used Directly in `mcp-win-stdio`

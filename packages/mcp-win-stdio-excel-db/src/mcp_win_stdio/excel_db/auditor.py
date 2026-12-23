@@ -41,7 +41,7 @@ def _load_dataset(source: Union[str, Dict[str, Any]], db_resolver_func=None) -> 
         else:
             df = pd.read_excel(path)
 
-        if len(df) > 0 and (df.columns.dtype == "int64" or all(str(c).isdigit() for c in df.columns)):
+        if len(df) > 0 and (df.columns.dtype == "int64" or all(c.isdigit() for c in df.columns)):
             new_cols = [str(x).strip() for x in df.iloc[0]]
             df = df.iloc[1:].reset_index(drop=True)
             df.columns = new_cols
@@ -58,6 +58,8 @@ def _load_dataset(source: Union[str, Dict[str, Any]], db_resolver_func=None) -> 
         if not raw_sql:
             raise ValueError("Database source must specify 'query'.")
         db_url = db_resolver_func(conn_id) if db_resolver_func else conn_id
+        if not db_url:
+            raise ValueError(f"Could not resolve database connection '{conn_id}'.")
         resolved_url = resolve_sqlalchemy_url(db_url)
         engine = create_engine(resolved_url)
         with engine.connect() as conn:
@@ -114,15 +116,15 @@ def compare_master_datasets(
     df_b = _load_dataset(source_b, db_resolver_func)
 
     # 2. Normalize and apply column mapping to source_b
-    df_a.columns = [str(c).strip() for c in df_a.columns]
-    df_b.columns = [str(c).strip() for c in df_b.columns]
+    df_a.columns = [c.strip() for c in df_a.columns]
+    df_b.columns = [c.strip() for c in df_b.columns]
 
     if column_mapping:
         # Rename source_b columns to match source_a naming convention
         rename_dict = {}
         for b_col, a_col in column_mapping.items():
-            b_clean = str(b_col).strip()
-            a_clean = str(a_col).strip()
+            b_clean = b_col.strip()
+            a_clean = a_col.strip()
             if b_clean in df_b.columns:
                 rename_dict[b_clean] = a_clean
         df_b = df_b.rename(columns=rename_dict)
@@ -245,6 +247,8 @@ def compare_master_datasets(
 
         # Tab 1: Overview
         ws_overview = wb.active
+        if ws_overview is None:
+            ws_overview = wb.create_sheet("Audit Overview")
         ws_overview.title = "Audit Overview"
         ws_overview.append(["Master Data Reconciliation Audit Report", ""])
         ws_overview["A1"].font = font_title
@@ -345,7 +349,10 @@ def compare_master_datasets(
             max_check = min(sheet.max_row or 1, 50)
             for col in sheet.iter_cols(min_row=1, max_row=max_check):
                 max_len = max(len(str(c.value or "")) for c in col) if col else 10
-                col_letter = get_column_letter(col[0].column)
+                col_idx = col[0].column
+                if col_idx is None:
+                    continue
+                col_letter = get_column_letter(col_idx)
                 sheet.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 45)
 
         wb.save(out_p)

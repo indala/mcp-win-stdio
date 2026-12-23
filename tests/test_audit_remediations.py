@@ -8,8 +8,8 @@ Regression tests for Deep Audit Medium-Severity Remediations (Findings 1-4):
 
 import json
 import sys
-import tempfile
 import time
+from datetime import UTC
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -69,6 +69,7 @@ class TestCteMutationSafeguards:
         mock_cur = MagicMock()
         result = _capture_before_image(mock_cur, parsed, "postgres")
         assert result is not None
+        assert result is not None
         assert result["undo_supported"] is False
         assert "CTE" in result["capture_error"]
         mock_cur.execute.assert_not_called()
@@ -86,6 +87,7 @@ class TestCteMutationSafeguards:
 
         mock_cur.execute.side_effect = execute_side_effect
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is False
         assert "snapshot relation alias missing" in result["capture_error"]
@@ -127,6 +129,7 @@ class TestCteMutationSafeguards:
         mock_cur.execute.side_effect = execute_side_effect
         mock_cur.fetchmany.return_value = [(1,)]
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["rows"] == []
         assert result["undo_supported"] is False
@@ -445,6 +448,7 @@ class TestLosslessBeforeImageSnapshots:
         ]
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is True
         assert result["rows"] == [
@@ -479,13 +483,14 @@ class TestLosslessBeforeImageSnapshots:
         mock_cur.fetchmany.return_value = [(None,)]
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is False
         assert result["rows"] == []
         assert "Cannot distinguish SQL NULL from JSON null" in result["capture_error"]
 
     def test_audit_round_trip_and_undo_query_preserve_snapshot_values(self, tmp_path):
-        from datetime import datetime, timezone
+        from datetime import datetime
         from decimal import Decimal
 
         from mcp_win_stdio.db import server as db_server
@@ -493,7 +498,7 @@ class TestLosslessBeforeImageSnapshots:
         long_text = "t" * 2501
         large_json = {"content": "v" * 3000, "items": [None, 42, {"ok": True}]}
         binary_value = memoryview(b"\x00\x80\xff")
-        timestamp = datetime(2026, 12, 8, 12, 30, 45, 123456, tzinfo=timezone.utc)
+        timestamp = datetime(2026, 12, 8, 12, 30, 45, 123456, tzinfo=UTC)
         snapshot = {
             "operation": "DELETE",
             "table": "items",
@@ -801,6 +806,7 @@ class TestStructuralMutationParsing:
         mock_cur.execute.side_effect = execute_side_effect
         mock_cur.fetchmany.return_value = [(1, "before")]
         result = _capture_before_image(mock_cur, parsed, engine)
+        assert result is not None
 
         assert result["undo_supported"] is True
         assert result["rows"] == [{"id": 1, "value": "before"}]
@@ -852,6 +858,7 @@ class TestStructuralMutationParsing:
             mock_cur.fetchall.return_value = [{"column_name": "id"}]
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is False
         assert result["rows"] == []
@@ -876,6 +883,7 @@ class TestStructuralMutationParsing:
         mock_cur.fetchmany.return_value = [(row_id, "before") for row_id in range(99)]
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is True
         assert len(result["rows"]) == 99
@@ -911,6 +919,7 @@ class TestStructuralMutationParsing:
         mock_cur.fetchmany.return_value = [(1, 2, 3, {"value": 4})]
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is True
         snapshot_sql = next(
@@ -989,6 +998,7 @@ class TestStructuralMutationParsing:
             "postgres",
         )
 
+        assert update is not None and delete is not None
         assert update["_source_sql"] == "items AS i, prices AS p, eligible AS e"
         assert update["alias"] == "i"
         assert update["where"] == "p.id = i.id AND e.id = i.id"
@@ -1022,6 +1032,7 @@ class TestStructuralMutationParsing:
         mock_cur.fetchall.return_value = []
 
         result = _capture_before_image(mock_cur, parsed, "postgres")
+        assert result is not None
 
         assert result["undo_supported"] is False
         assert "require a primary key" in result["capture_error"]
@@ -1068,10 +1079,12 @@ class TestStructuralMutationParsing:
                 "postgres",
             )
 
+        assert parsed_mutation is not None
         assert parsed_mutation["operation"] == "UNVERIFIED_MUTATION"
         assert parsed_mutation["parse_error"] == "unsupported parser form"
         assert parsed_read is None
         assert parsed_read_cte is None
+        assert parsed_mutating_cte is not None
         assert parsed_mutating_cte["operation"] == "UNVERIFIED_CTE_MUTATION"
 
     def test_mysql_joined_update_requires_explicit_target_columns(self):

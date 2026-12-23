@@ -21,13 +21,11 @@ Character-offset model:
 from __future__ import annotations
 
 import re
-from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from docx.text.paragraph import Paragraph
 from lxml import etree
-
 from mcp_win_stdio.word.engine.ooxml import (
     M_OMATH,
     M_OMATH_PARA,
@@ -555,7 +553,7 @@ def apply_rpr_properties(r_elem: etree._Element, properties: Dict[str, Any]) -> 
                     raise ValueError("Property 'font_size_pt' must be > 0.")
                 if existing is None:
                     existing = etree.SubElement(rpr, tag)
-                existing.set(W_VAL, str(int(round(pt * 2))))
+                existing.set(W_VAL, str(round(pt * 2)))
 
     if "color_hex" in properties:
         val = properties["color_hex"]
@@ -621,7 +619,7 @@ def apply_rpr_properties(r_elem: etree._Element, properties: Dict[str, Any]) -> 
             if existing is not None:
                 rpr.remove(existing)
         else:
-            twips = int(round(float(val) * 20.0))
+            twips = round(float(val) * 20.0)
             if existing is None:
                 existing = etree.SubElement(rpr, tag)
             existing.set(W_VAL, str(twips))

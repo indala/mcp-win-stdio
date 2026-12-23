@@ -128,9 +128,9 @@ def _resolve_fk_mappings(engine, fk_lookups: Optional[Dict[str, Dict[str, str]]]
             lookup_col = spec.get("lookup_col", "code")
             id_col = spec.get("id_col", "id")
 
-            q_tbl = _quote_sql_identifier(str(tbl or ""), engine=engine, allow_qualified=True)
-            q_lookup = _quote_sql_identifier(str(lookup_col or ""), engine=engine)
-            q_id = _quote_sql_identifier(str(id_col or ""), engine=engine)
+            q_tbl = _quote_sql_identifier(tbl or "", engine=engine, allow_qualified=True)
+            q_lookup = _quote_sql_identifier(lookup_col or "", engine=engine)
+            q_id = _quote_sql_identifier(id_col or "", engine=engine)
             query = text(f"SELECT {q_lookup}, {q_id} FROM {q_tbl}")
             rows = conn.execute(query).fetchall()
 
@@ -160,7 +160,7 @@ def _generate_table_operations(
     (template, params) operations for a single DataFrame -> table mapping.
     """
     df = df.copy()
-    df.columns = [str(c).strip() for c in df.columns]
+    df.columns = [c.strip() for c in df.columns]
 
     fk_resolved_maps: Dict[str, Dict[str, Any]] = {}
     if engine is not None and fk_lookups:
@@ -301,6 +301,8 @@ def _build_master_migration_plan(
         raise FileNotFoundError(f"Excel file not found: {xl_file}")
 
     df = pd.read_excel(xl_file, sheet_name=sheet_name)
+    if isinstance(df, dict):
+        df = next(iter(df.values()))
 
     engine = None
     if connection_name_or_url:

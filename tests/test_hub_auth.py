@@ -30,7 +30,7 @@ def test_remote_binding_rejects_missing_auth(monkeypatch):
     """Remote bindings (0.0.0.0) must reject requests missing Authorization header."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/tools")
     assert res.status_code == 401
@@ -44,7 +44,7 @@ def test_remote_binding_rejects_malformed_auth(monkeypatch):
     """Authorization headers not using Bearer scheme must be rejected with 401."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     # Basic scheme rejected
     res1 = client.get("/tools", headers={"Authorization": "Basic dXNlcjpwYXNz"})
@@ -60,7 +60,7 @@ def test_remote_binding_rejects_invalid_token(monkeypatch):
     """Invalid token values must be rejected with 401 using constant-time comparison."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/tools", headers={"Authorization": "Bearer wrong_token_456"})
     assert res.status_code == 401
@@ -71,7 +71,7 @@ def test_fail_closed_when_token_env_missing(monkeypatch):
     """If expected token environment variable is unset or empty, requests must fail-closed."""
     monkeypatch.delenv("MWS_HTTP_AUTH_TOKEN", raising=False)
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0", auth_token_env="MWS_HTTP_AUTH_TOKEN")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/tools", headers={"Authorization": "Bearer any_token"})
     assert res.status_code == 401
@@ -82,7 +82,7 @@ def test_valid_token_accepted_and_issues_server_session(monkeypatch):
     """Valid Bearer token is accepted and newly issues server-controlled session token."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/tools", headers={"Authorization": "Bearer valid_secret_token_123"})
     assert res.status_code == 200
@@ -100,7 +100,7 @@ def test_client_cannot_spoof_session_identity(monkeypatch):
     """Client-provided X-MWS-Session-ID is treated only as a correlation hint, not identity."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     # Attempt to spoof a session identifier
     spoofed_id = "target_victim_session_999"
@@ -123,7 +123,7 @@ def test_session_continuity_via_token_header(monkeypatch):
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     sess_mgr = SessionManager(ttl_seconds=60.0)
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0", session_manager=sess_mgr)
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     # Request 1: establish session
     res1 = client.get("/tools", headers={"Authorization": "Bearer valid_secret_token_123"})
@@ -153,18 +153,22 @@ def test_session_isolation_across_clients(monkeypatch):
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     sess_mgr = SessionManager(ttl_seconds=60.0)
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0", session_manager=sess_mgr)
-    client_a = TestClient(app)
-    client_b = TestClient(app)
+    client_a = TestClient(app)  # type: ignore[arg-type]
+    client_b = TestClient(app)  # type: ignore[arg-type]
 
     # Client A
     res_a = client_a.get("/tools", headers={"Authorization": "Bearer valid_secret_token_123"})
     token_a = res_a.headers["x-mws-session-token"]
-    sess_mgr.get_session_data(token_a)["client_name"] = "Alice"
+    sess_a = sess_mgr.get_session_data(token_a)
+    assert sess_a is not None
+    sess_a["client_name"] = "Alice"
 
     # Client B
     res_b = client_b.get("/tools", headers={"Authorization": "Bearer valid_secret_token_123"})
     token_b = res_b.headers["x-mws-session-token"]
-    sess_mgr.get_session_data(token_b)["client_name"] = "Bob"
+    sess_b = sess_mgr.get_session_data(token_b)
+    assert sess_b is not None
+    sess_b["client_name"] = "Bob"
 
     assert token_a != token_b
 
@@ -182,7 +186,7 @@ def test_idle_session_expiry_and_cleanup(monkeypatch):
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     sess_mgr = SessionManager(ttl_seconds=0.1)  # 100ms TTL
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0", session_manager=sess_mgr)
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res1 = client.get("/tools", headers={"Authorization": "Bearer valid_secret_token_123"})
     token1 = res1.headers["x-mws-session-token"]
@@ -213,7 +217,7 @@ def test_health_routes_loopback_policy(monkeypatch):
         allow_loopback_health_unauthenticated=True,
     )
     # TestClient uses client host "testclient" which is treated as loopback
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     res = client.get("/health")
     assert res.status_code == 200
@@ -224,7 +228,7 @@ def test_auth_header_never_reflected_in_error_responses(monkeypatch):
     """Supplied tokens must never be echoed back in 401 error payloads."""
     monkeypatch.setenv("MWS_HTTP_AUTH_TOKEN", "valid_secret_token_123")
     app = BearerAuthMiddleware(echo_app, bind_host="0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app)  # type: ignore[arg-type]
 
     secret_attempt = "my_sensitive_password_attempt_9999"
     res = client.get("/tools", headers={"Authorization": f"Bearer {secret_attempt}"})
