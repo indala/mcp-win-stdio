@@ -15,7 +15,7 @@ from mcp_win_stdio.server.engineering import (
 
 
 def test_author_lifecycle_is_not_misclassified_as_security():
-    result = classify_engineering_intent("Audit the IJITEST author submission lifecycle end to end")
+    result = classify_engineering_intent("Audit the author submission lifecycle end to end")
     assert result["intent"] == "engineering_audit"
     assert "auth" not in result["matched_signals"]
 
@@ -45,7 +45,7 @@ def test_engineering_plan_uses_installed_capabilities_without_executing_tools():
     }
     result = plan_engineering_task(
         "Audit the author submission lifecycle end to end",
-        project_path="E:/mohan/lab/IJITEST",
+        project_path="E:/projects/sample-app",
         max_tools_per_stage=3,
         search_fn=fake_search,
         server_discovery_fn=lambda: installed,
@@ -57,7 +57,7 @@ def test_engineering_plan_uses_installed_capabilities_without_executing_tools():
     assert result["execution_started"] is False
     assert result["safety"]["child_tools_executed"] is False
     assert result["safety"]["project_files_modified"] is False
-    assert result["project_path"] == "E:/mohan/lab/IJITEST"
+    assert result["project_path"] == "E:/projects/sample-app"
     assert len(result["stages"]) == 6
     assert result["stages"][0]["id"] == "project_reconnaissance"
     assert result["stages"][1]["depends_on"] == ["project_reconnaissance"]

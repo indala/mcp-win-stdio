@@ -11,7 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 SUPPORTED_CONTEXT_TYPES = {
-    "db_connection": "Active database connection alias (e.g. 'postgres_prod', 'ijitest')",
+    "db_connection": "Active database connection alias (e.g. 'postgres_prod', 'app_db')",
     "ssh_host": "Active SSH remote host alias (e.g. 'hostinger-prod', 'staging')",
     "workspace": "Active workspace or repository directory path",
     "workbook": "Active Excel workbook file path or name",

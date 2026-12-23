@@ -115,7 +115,7 @@ def test_multi_session_context_isolation():
     ctx = ContextManager()
 
     # Session 1 (Antigravity): sets dev database
-    ctx.set("db_connection", "ijitest_dev", session_id="antigravity_agent")
+    ctx.set("db_connection", "app_db_dev", session_id="antigravity_agent")
     ctx.set("workspace", "/dev/app", session_id="antigravity_agent")
 
     # Session 2 (Claude): sets production analytics database
@@ -123,7 +123,7 @@ def test_multi_session_context_isolation():
     ctx.set("ssh_host", "remote_cluster", session_id="claude_desktop")
 
     # Verify Antigravity's context is untouched
-    assert ctx.get("db_connection", session_id="antigravity_agent") == "ijitest_dev"
+    assert ctx.get("db_connection", session_id="antigravity_agent") == "app_db_dev"
     assert ctx.get("workspace", session_id="antigravity_agent") == "/dev/app"
     assert ctx.get("ssh_host", session_id="antigravity_agent") is None
 

@@ -431,7 +431,7 @@ def test_db_agent_friction_fixes():
         "UNDEFINED",
     ]:
         assert _normalize_connection_param(null_val) is None, f"Failed for {null_val}"
-    assert _normalize_connection_param("showreel_dev") == "showreel_dev"
+    assert _normalize_connection_param("app_db_dev") == "app_db_dev"
     assert _normalize_connection_param("  my_database  ") == "my_database"
     print("[PASS] Connection normalization test passed.")
 
@@ -501,13 +501,13 @@ def test_db_agent_friction_fixes():
     mock_cursor = MagicMock()
     mock_cursor.rowcount = 1
     mock_cursor.statusmessage = "SELECT 1"
-    mock_cursor.fetchmany.return_value = [{"col": "showreel_dev"}]
+    mock_cursor.fetchmany.return_value = [{"col": "app_db_dev"}]
 
     mock_conn = MagicMock()
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     # Simulate read_query logic with LIKE '%s...' pattern
-    test_sql = "SELECT * FROM videos WHERE title LIKE '%showreel%';"
+    test_sql = "SELECT * FROM items WHERE title LIKE '%sample%';"
     # When params is None or empty, cur.execute must be called with ONLY (sql,), NEVER (sql, ())
     params = None
     if params:
@@ -653,18 +653,19 @@ def test_db_server_database_confusion():
     old_active = db_server._ACTIVE_CONNECTION
     old_env = os.environ.get("CONFIG_FILE")
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+        tf.write(b"{}")
         temp_cfg = tf.name
     os.environ["CONFIG_FILE"] = temp_cfg
 
-    # Simulate user configuring showreel server with showreel database
-    _RAW_CONFIG["showreel"] = "postgresql://postgres:pass@localhost:5432/showreel"
+    # Simulate user configuring app_db server with app_db database
+    _RAW_CONFIG["app_db"] = "postgresql://postgres:pass@localhost:5432/app_db"
     _RAW_CONFIG["analytics_server"] = "postgresql://postgres:pass@remote:5432/metrics_db"
 
     try:
         # 1. Resolve by connection alias
-        c1 = _get_connection("showreel")
-        assert c1["name"] == "showreel"
-        assert c1["database"] == "showreel"
+        c1 = _get_connection("app_db")
+        assert c1["name"] == "app_db"
+        assert c1["database"] == "app_db"
 
         # 2. Resolve by database name inside configured server (metrics_db on analytics_server)
         c2 = _get_connection("metrics_db")
@@ -672,31 +673,31 @@ def test_db_server_database_confusion():
         assert c2["database"] == "metrics_db"
 
         # 3. Test _resolve_conn helper
-        assert _resolve_conn("showreel", None) == "showreel"
-        assert _resolve_conn(None, "showreel") == "showreel"
-        assert _resolve_conn("showreel", "fallback") == "showreel"
-        assert _resolve_conn("null", "showreel") == "showreel"
+        assert _resolve_conn("app_db", None) == "app_db"
+        assert _resolve_conn(None, "app_db") == "app_db"
+        assert _resolve_conn("app_db", "fallback") == "app_db"
+        assert _resolve_conn("null", "app_db") == "app_db"
 
         # 4. Test use_database with various argument forms:
-        # a) database="showreel"
-        res_db = use_database(database="showreel")
+        # a) database="app_db"
+        res_db = use_database(database="app_db")
         assert res_db["success"] is True
-        assert res_db["activeConnection"] == "showreel"
+        assert res_db["activeConnection"] == "app_db"
 
-        # b) connection="showreel"
-        res_conn = use_database(connection="showreel")
+        # b) connection="app_db"
+        res_conn = use_database(connection="app_db")
         assert res_conn["success"] is True
-        assert res_conn["activeConnection"] == "showreel"
+        assert res_conn["activeConnection"] == "app_db"
 
-        # c) server="showreel"
-        res_srv = use_database(server="showreel")
+        # c) server="app_db"
+        res_srv = use_database(server="app_db")
         assert res_srv["success"] is True
-        assert res_srv["activeConnection"] == "showreel"
+        assert res_srv["activeConnection"] == "app_db"
 
-        # d) name="showreel"
-        res_name = use_database(name="showreel")
+        # d) name="app_db"
+        res_name = use_database(name="app_db")
         assert res_name["success"] is True
-        assert res_name["activeConnection"] == "showreel"
+        assert res_name["activeConnection"] == "app_db"
 
         # e) switching to metrics_db by database name
         res_metrics = use_database(database="metrics_db")
@@ -707,35 +708,35 @@ def test_db_server_database_confusion():
         from mcp_win_stdio.db.server import edit_connection
         from mcp_win_stdio.excel_db.server import _get_db_config
 
-        # Rename showreel to showreel_renamed and update URL
+        # Rename app_db to app_db_renamed and update URL
         res_edit = edit_connection(
-            name="showreel",
-            new_name="showreel_renamed",
-            new_url="postgresql://postgres:pass@localhost:5432/showreel_renamed",
+            name="app_db",
+            new_name="app_db_renamed",
+            new_url="postgresql://postgres:pass@localhost:5432/app_db_renamed",
             setActive=True,
         )
         assert res_edit["success"] is True
-        assert res_edit["name"] == "showreel_renamed"
-        assert res_edit["database"] == "showreel_renamed"
+        assert res_edit["name"] == "app_db_renamed"
+        assert res_edit["database"] == "app_db_renamed"
         assert res_edit["isActive"] is True
-        assert "showreel_renamed" in _RAW_CONFIG
-        assert "showreel" not in _RAW_CONFIG
+        assert "app_db_renamed" in _RAW_CONFIG
+        assert "app_db" not in _RAW_CONFIG
 
         # Verify excel-db shares the exact same db_connections config!
-        resolved_by_excel = _get_db_config("showreel_renamed")
-        assert "showreel_renamed" in resolved_by_excel
+        resolved_by_excel = _get_db_config("app_db_renamed")
+        assert "app_db_renamed" in resolved_by_excel
 
-        # Verify active default in excel-db resolves to showreel_renamed
+        # Verify active default in excel-db resolves to app_db_renamed
         resolved_default = _get_db_config()
-        assert "showreel_renamed" in resolved_default
+        assert "app_db_renamed" in resolved_default
 
         print("[PASS] DB server vs database confusion, alias resolution & edit_connection tests passed.")
     finally:
-        _RAW_CONFIG.pop("showreel", None)
-        _RAW_CONFIG.pop("showreel_renamed", None)
+        _RAW_CONFIG.pop("app_db", None)
+        _RAW_CONFIG.pop("app_db_renamed", None)
         _RAW_CONFIG.pop("analytics_server", None)
-        _CONNECTION_REGISTRY.pop("showreel", None)
-        _CONNECTION_REGISTRY.pop("showreel_renamed", None)
+        _CONNECTION_REGISTRY.pop("app_db", None)
+        _CONNECTION_REGISTRY.pop("app_db_renamed", None)
         _CONNECTION_REGISTRY.pop("analytics_server", None)
         if old_env is None:
             os.environ.pop("CONFIG_FILE", None)

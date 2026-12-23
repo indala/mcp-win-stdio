@@ -20,18 +20,18 @@ def test_unknown_connection_alias_fails_fast():
     _RAW_CONFIG.clear()
     _CONNECTION_REGISTRY.clear()
     _RAW_CONFIG["live_mysql_server"] = "mysql://user:pass@srv604.hstgr.io:3306/db"
-    _RAW_CONFIG["showreel_dev"] = "postgresql://user:pass@localhost:5432/showreel_dev"
+    _RAW_CONFIG["app_db_dev"] = "postgresql://user:pass@localhost:5432/app_db_dev"
 
     start_time = time.time()
     with pytest.raises(ValueError) as excinfo:
-        _get_connection("ijitest")
+        _get_connection("missing_alias")
 
     duration = time.time() - start_time
     err_msg = str(excinfo.value)
 
-    assert "Unknown connection alias 'ijitest'" in err_msg
+    assert "Unknown connection alias 'missing_alias'" in err_msg
     assert "live_mysql_server" in err_msg
-    assert "showreel_dev" in err_msg
+    assert "app_db_dev" in err_msg
     # Must fail fast (< 0.2s) instead of waiting for a 2.0s localhost probe timeout
     assert duration < 0.5
 

@@ -49,7 +49,7 @@ database migrations between Microsoft Excel and relational databases (PostgreSQL
 2. BEST PRACTICES & LLM PROMPT RECIPES
 ----------------------------------------------------------------
 * Reconciling Master Data:
-  "Compare masters/NewCatalog.xlsx against showreel_dev database table props_management.materials,
+  "Compare masters/NewCatalog.xlsx against app_db database table inventory.materials,
    key on 'material_number', map 'SKU' -> 'material_number', and generate an audit report at reports/diff.xlsx."
 
 * Safe Transactional Migration:

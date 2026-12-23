@@ -18,10 +18,10 @@ Description:
 
 Server vs Connection vs Database Resolution:
   • Connection Aliases & Database Names are accepted interchangeably across all tools.
-  • In SERVERS (e.g. {"showreel": "postgresql://...:5432/showreel"}), 'showreel' is
+  • In SERVERS (e.g. {"app_db": "postgresql://...:5432/app_db"}), 'app_db' is
     both the registered connection alias and the database name.
   • All tools accept both 'connection' and 'server' parameters interchangeably.
-  • 'use_database' switches to a connection alias (e.g. 'showreel'), a database name,
+  • 'use_database' switches to a connection alias (e.g. 'app_db'), a database name,
     or a sibling database on the active/specified server.
 
 Available Tools (34 Tools):
@@ -207,12 +207,12 @@ Configuration:
 Example Prompts for Claude:
 --------------------------------------------------------------------------------
 * "What databases are configured and what tables are in the active database?"
-* "Switch to the showreel database (or server) and describe the users table."
+* "Switch to the app_db database (or server) and describe the users table."
 * "Show me the full DDL for the orders table."
 * "Show a sample of the users table — mask any sensitive columns."
-* "Run a health audit on the showreel database and tell me what to fix."
+* "Run a health audit on the app_db database and tell me what to fix."
 * "Compare the dev and prod schemas and generate migration SQL for differences."
-* "Create a clone of the showreel database named showreel_backup."
+* "Create a clone of the app_db database named app_db_backup."
 * "Show the active queries running on PostgreSQL right now."
 ================================================================================
 """

@@ -53,7 +53,7 @@ Tools Provided:
 
 Configuration:
   Pass SERVERS env var as JSON:
-  SERVERS='{"showreel":"postgresql://...","dsr":"postgresql://...","ijitest":"mysql://..."}'
+  SERVERS='{"app_db":"postgresql://...","analytics":"postgresql://...","reporting":"mysql://..."}'
 
 Run in Claude / Copilot:
   python -m mcp_win_stdio.db.server

@@ -91,14 +91,14 @@ def test_plan_engineering_task_gateway_delegates_without_executing(monkeypatch):
     monkeypatch.setattr(gateway_module, "build_engineering_plan", fake_planner)
     result = plan_engineering_task(
         task="Audit the author submission lifecycle",
-        project_path="E:/projects/ijitest",
+        project_path="E:/projects/sample-app",
         max_tools_per_stage=2,
     )
 
     assert result is expected
     assert captured == {
         "task": "Audit the author submission lifecycle",
-        "project_path": "E:/projects/ijitest",
+        "project_path": "E:/projects/sample-app",
         "max_tools_per_stage": 2,
     }
 
@@ -117,7 +117,7 @@ def test_create_engineering_report_gateway_delegates_to_validator(monkeypatch):
     monkeypatch.setattr(gateway_module, "build_engineering_report", fake_report_writer)
     result = create_engineering_report(
         task="Audit the author submission lifecycle",
-        project_path="E:/projects/ijitest",
+        project_path="E:/projects/sample-app",
         intent="engineering_audit",
         plan_id="plan-abc",
         planned_stage_ids=["trace"],
@@ -126,7 +126,7 @@ def test_create_engineering_report_gateway_delegates_to_validator(monkeypatch):
 
     assert result is expected
     assert captured["task"] == "Audit the author submission lifecycle"
-    assert captured["project_path"] == "E:/projects/ijitest"
+    assert captured["project_path"] == "E:/projects/sample-app"
     assert captured["plan_id"] == "plan-abc"
     assert captured["planned_stage_ids"] == ["trace"]
     assert len(captured["evidence"]) == 1

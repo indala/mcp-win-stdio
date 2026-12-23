@@ -453,7 +453,3 @@ class ArchitectureScanner:
                                     )
                                 )
                             break
-
-
-# Backwards-compatibility alias
-ShowreelScanner = ArchitectureScanner

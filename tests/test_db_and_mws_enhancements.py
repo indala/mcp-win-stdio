@@ -68,15 +68,15 @@ def test_hydrate_conn_info():
 
     # Structured dict entry
     entry = {
-        "url": "postgresql://user:pass@aws-host:5432/showreel",
+        "url": "postgresql://user:pass@aws-host:5432/app_db",
         "mode": "read_only",
         "env": "prod",
-        "description": "Production DB on AWS Showreel",
+        "description": "Production DB on cloud host",
     }
-    info_dict = _hydrate_conn_info(entry, "aws_showreel", entry["url"])
+    info_dict = _hydrate_conn_info(entry, "prod_pg", entry["url"])
     assert info_dict["mode"] == "read_only"
     assert info_dict["env"] == "prod"
-    assert info_dict["description"] == "Production DB on AWS Showreel"
+    assert info_dict["description"] == "Production DB on cloud host"
 
 
 # -------------------------------------------------------------------------
@@ -85,14 +85,14 @@ def test_hydrate_conn_info():
 def test_execute_query_read_only_guard():
     with patch("mcp_win_stdio.db.server._get_connection") as mock_get_conn:
         mock_get_conn.return_value = {
-            "name": "aws_showreel",
+            "name": "prod_pg",
             "engine": "postgres",
             "mode": "read_only",
             "env": "prod",
             "url": "postgresql://user:pass@host:5432/db",
         }
 
-        res = execute_query(sql="UPDATE users SET status = 1;", connection="aws_showreel")
+        res = execute_query(sql="UPDATE users SET status = 1;", connection="prod_pg")
         assert res.get("isError") is True or res.get("error") is True
         assert "read-only" in res.get("message", "").lower()
 
@@ -113,7 +113,7 @@ def test_execute_query_read_write_unlocked():
              },
          ):
         mock_get_conn.return_value = {
-            "name": "aws_showreel",
+            "name": "prod_pg",
             "engine": "postgres",
             "mode": "read_write",
             "env": "prod",
@@ -128,7 +128,7 @@ def test_execute_query_read_write_unlocked():
         mock_pg.return_value = mock_conn
 
         # Writes succeed directly without needing confirm=True when mode='read_write'
-        res = execute_query(sql="DELETE FROM users WHERE id = 1;", connection="aws_showreel", dry_run=False)
+        res = execute_query(sql="DELETE FROM users WHERE id = 1;", connection="prod_pg", dry_run=False)
         assert res.get("error") is not True
         assert res.get("status") == "DELETE 1"
         assert res.get("rowCount") == 1
@@ -141,11 +141,11 @@ def test_execute_query_read_write_unlocked():
 def test_statement_audit_logging(tmp_path):
     audit_file = tmp_path / "db_audit.jsonl"
     with patch("mcp_win_stdio.db.server.DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"):
-        _log_statement_audit("aws_showreel", "UPDATE users SET active = true", 5, False, "UPDATE 5", 12.4)
+        _log_statement_audit("prod_pg", "UPDATE users SET active = true", 5, False, "UPDATE 5", 12.4)
         assert audit_file.exists()
         line = audit_file.read_text(encoding="utf-8").strip()
         record = json.loads(line)
-        assert record["connection"] == "aws_showreel"
+        assert record["connection"] == "prod_pg"
         assert record["sql"] == "UPDATE users SET active = true"
         assert record["rows_affected"] == 5
         assert record["dry_run"] is False
@@ -504,19 +504,19 @@ def test_execute_sql_file(tmp_path):
     ) as mock_client:
         # Blocked when connection is read_only
         mock_conn.return_value = {
-            "name": "showreel_aws",
+            "name": "prod_pg",
             "engine": "postgres",
             "mode": "read_only",
             "env": "prod",
         }
-        blocked = execute_sql_file(file_path=str(mig_file), connection="showreel_aws")
+        blocked = execute_sql_file(file_path=str(mig_file), connection="prod_pg")
         assert blocked.get("error") is True
         assert blocked.get("isError") is True
         assert "read_only" in blocked.get("message", "").lower()
 
         # Allowed when connection is read_write; delete file during commit to verify pre-captured metadata
         mock_conn.return_value = {
-            "name": "showreel_aws",
+            "name": "prod_pg",
             "engine": "postgres",
             "mode": "read_write",
             "env": "prod",
@@ -529,7 +529,7 @@ def test_execute_sql_file(tmp_path):
         mock_pg.commit.side_effect = lambda: mig_file.unlink()
         mock_client.return_value = mock_pg
 
-        ok = execute_sql_file(file_path=str(mig_file), connection="showreel_aws", confirm=True)
+        ok = execute_sql_file(file_path=str(mig_file), connection="prod_pg", confirm=True)
         assert ok.get("error") is not True
         assert ok.get("status") == "BATCH SUCCESS"
         assert ok.get("total_statements") == 2

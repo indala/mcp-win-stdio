@@ -152,7 +152,7 @@
             "type": "str",
             "required": true,
             "default": null,
-            "description": "Unique alias for this connection (e.g. 'aws_showreel', 'local_dev')."
+            "description": "Unique alias for this connection (e.g. 'prod_pg', 'local_dev')."
           },
           {
             "name": "url",
@@ -208,7 +208,7 @@
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Human-readable note or host mapping (e.g. 'Postgres on showreel-prod')."
+            "description": "Human-readable note or host mapping (e.g. 'Postgres on prod-primary')."
           }
         ]
       },
@@ -712,7 +712,7 @@
             "type": "str",
             "required": true,
             "default": null,
-            "description": "Existing connection alias name to update (e.g. 'dev', 'showreel_dev')."
+            "description": "Existing connection alias name to update (e.g. 'dev', 'staging')."
           },
           {
             "name": "new_url",
@@ -1844,8 +1844,8 @@
       },
       {
         "name": "use_database",
-        "summary": "Switch the active database connection (persisted in memory and configuration across calls until changed, or overridden per session via manage_context(type='db_connection')). Supports connection aliases (e.g. 'showreel', 'production'), database names, or sibling databases on the active/specified server. Subsequent database tools inherit this connection automatically when connection/server is omitted.",
-        "description": "Switch the active database connection (persisted in memory and configuration across calls until changed, or overridden per session via manage_context(type='db_connection')). Supports connection aliases (e.g. 'showreel', 'production'), database names, or sibling databases on the active/specified server. Subsequent database tools inherit this connection automatically when connection/server is omitted.",
+        "summary": "Switch the active database connection (persisted in memory and configuration across calls until changed, or overridden per session via manage_context(type='db_connection')). Supports connection aliases (e.g. 'app_db', 'production'), database names, or sibling databases on the active/specified server. Subsequent database tools inherit this connection automatically when connection/server is omitted.",
+        "description": "Switch the active database connection (persisted in memory and configuration across calls until changed, or overridden per session via manage_context(type='db_connection')). Supports connection aliases (e.g. 'app_db', 'production'), database names, or sibling databases on the active/specified server. Subsequent database tools inherit this connection automatically when connection/server is omitted.",
         "parameters": [
           {
             "name": "database",
@@ -1859,7 +1859,7 @@
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Optional server or connection alias (e.g. 'showreel', 'localhost') to locate sibling database on."
+            "description": "Optional server or connection alias (e.g. 'app_db', 'localhost') to locate sibling database on."
           },
           {
             "name": "connection",
@@ -4362,7 +4362,7 @@
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Optional DB connection alias (e.g. 'showreel_dev') to validate live schema and resolve FKs. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only."
+            "description": "Optional DB connection alias (e.g. 'app_db') to validate live schema and resolve FKs. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only."
           },
           {
             "name": "sheet_name",

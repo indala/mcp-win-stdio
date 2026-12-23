@@ -126,15 +126,15 @@ def test_word_authoring_tools():
             template_path=doc_path,
             output_path=filled_path,
             replacements={
-                "{{recipient}}": "Warner Brothers",
-                "{{company}}": "Showreel Productions",
+                "{{recipient}}": "Acme Corp",
+                "{{company}}": "Example Productions",
             },
         )
         assert res_fill["status"] == "success"
         assert res_fill["total_replacements_applied"] == 2
 
         # 5. replace_text
-        res_rep = replace_text(filled_path, "Warner Brothers", "Universal Pictures")
+        res_rep = replace_text(filled_path, "Acme Corp", "Globex Corp")
         assert res_rep["status"] == "success"
         assert res_rep["occurrences_replaced"] == 1
 

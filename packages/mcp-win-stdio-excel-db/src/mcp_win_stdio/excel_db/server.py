@@ -341,7 +341,7 @@ def generate_master_migration_plan(
         target_table: Destination DB table (e.g. 'props_management.materials').
         key_columns: Primary/unique key columns (e.g. ['material_number']).
         column_mapping_json: Dict or JSON mapping Excel headers to DB columns.
-        connection_name_or_url: Optional DB connection alias (e.g. 'showreel_dev') to validate live schema and resolve FKs. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
+        connection_name_or_url: Optional DB connection alias (e.g. 'app_db') to validate live schema and resolve FKs. Omit to use the active persisted connection (from use_database / db_connections.json); passing a value overrides it for this call only.
         sheet_name: Sheet name or index (default 0).
         output_sql_path: Optional path to save the generated .sql migration script.
         on_conflict_action: 'update' (UPSERT) or 'nothing'.

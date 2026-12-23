@@ -2343,13 +2343,13 @@ def use_database(
     """
     Switch the active database connection (persisted in memory and configuration across calls
     until changed, or overridden per session via manage_context(type='db_connection')).
-    Supports connection aliases (e.g. 'showreel', 'production'), database names, or sibling
+    Supports connection aliases (e.g. 'app_db', 'production'), database names, or sibling
     databases on the active/specified server. Subsequent database tools inherit this connection
     automatically when connection/server is omitted.
 
     Args:
         database: Database name to connect to, or registered connection/server alias.
-        server: Optional server or connection alias (e.g. 'showreel', 'localhost') to locate sibling database on.
+        server: Optional server or connection alias (e.g. 'app_db', 'localhost') to locate sibling database on.
         connection: Optional alias for server/connection name.
         name: Optional alias for database or connection name.
     """
@@ -5532,14 +5532,14 @@ def add_connection(
     Dynamically add a new PostgreSQL or MySQL connection at runtime.
 
     Args:
-        name: Unique alias for this connection (e.g. 'aws_showreel', 'local_dev').
+        name: Unique alias for this connection (e.g. 'prod_pg', 'local_dev').
         url: Database URL (postgresql://user:pass@host:5432/db).
         type: Optional engine override ('postgres' or 'mysql').
         setActive: Set as default active connection.
         test_connect: Verify connectivity upon registration.
         mode: Access mode: 'read_only' (blocks writes) or 'read_write' (default).
         env: Target environment: 'prod', 'staging', or 'dev' (default). 'prod' requires confirm=True on writes.
-        description: Human-readable note or host mapping (e.g. 'Postgres on showreel-prod').
+        description: Human-readable note or host mapping (e.g. 'Postgres on prod-primary').
     """
     info: Optional[Dict[str, Any]] = None
     global _ACTIVE_CONNECTION
@@ -5627,7 +5627,7 @@ def edit_connection(
     Persists updates to ~/.mcp-win-stdio/db_connections.json.
 
     Args:
-        name: Existing connection alias name to update (e.g. 'dev', 'showreel_dev').
+        name: Existing connection alias name to update (e.g. 'dev', 'staging').
         new_url: Optional new PostgreSQL or MySQL connection string (e.g. 'postgresql://user:pass@host:5432/db').
         new_name: Optional new alias name if renaming the connection.
         type: Optional engine type override ('postgres' or 'mysql').
