@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional
 
 from mcp_win_stdio.core.command_resolver import format_command_not_found_error, resolve_command
@@ -976,5 +977,10 @@ class ProcessSupervisor:
     def __enter__(self) -> "ProcessSupervisor":
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
         self.shutdown()

@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NotRequired, Optional, Tuple, TypedDict
 
 from mcp_win_stdio import __version__
 from mcp_win_stdio.core.command_resolver import format_command_not_found_error, resolve_command
@@ -27,6 +27,32 @@ from .config import DEFAULT_IDLE_TIMEOUT_SECONDS, MAX_RESPONSE_CHARS, canonicali
 from .discovery import discover_available_servers
 
 logger = logging.getLogger("mcp_win_stdio.process_pool")
+
+
+class _PendingRequest(TypedDict):
+    """Lifecycle entry for an in-flight JSON-RPC request."""
+
+    event: threading.Event
+    message: NotRequired[Dict[str, Any]]
+    error: NotRequired[BaseException]
+
+
+class CircuitBreakerEntry(TypedDict):
+    """Per-server circuit breaker status snapshot."""
+
+    state: str
+    consecutive_failures: int
+    retry_in_seconds: NotRequired[float]
+
+
+class ActiveSessionInfo(TypedDict):
+    """Status snapshot for an active warm child MCP server process."""
+
+    server: str
+    pid: int
+    uptime_seconds: float
+    idle_seconds: float
+    tools_called: int
 POOL_SHUTDOWN_TIMEOUT_SECONDS = 35.0
 
 
@@ -71,7 +97,7 @@ class MCPProcess:
         self._operation_lock = threading.RLock()
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
-        self._pending_requests: Dict[int, Dict[str, Any]] = {}
+        self._pending_requests: Dict[int, _PendingRequest] = {}
         self._detached_request_ids: set[int] = set()
         self._closed = threading.Event()
         self._termination_lock = threading.Lock()
@@ -507,7 +533,7 @@ class MCPProcess:
                 if self._closed.is_set():
                     raise RuntimeError(f"MCP server '{self.name}' transport closed before request dispatch.")
                 req_id = self._next_id()
-                entry: Dict[str, Any] = {"event": threading.Event()}
+                entry: _PendingRequest = {"event": threading.Event()}
                 self._pending_requests[req_id] = entry
 
             payload = {
@@ -840,11 +866,11 @@ class CircuitBreaker:
                 self.opened_at[srv] = time.time()
             self._persist_state()
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> Dict[str, CircuitBreakerEntry]:
         """Inspect circuit breaker state for all servers."""
         with self._lock:
             now = time.time()
-            res = {}
+            res: Dict[str, CircuitBreakerEntry] = {}
             for srv, opened in list(self.opened_at.items()):
                 remaining = max(0.0, round(self.cooldown_seconds - (now - opened), 1))
                 if remaining > 0:
@@ -1068,9 +1094,9 @@ class ProcessPool:
         maybe_prune_expired_artifacts()
         return reaped
 
-    def get_active_sessions(self) -> List[Dict[str, Any]]:
+    def get_active_sessions(self) -> List[ActiveSessionInfo]:
         """Return status information for all active warm child processes."""
-        sessions = []
+        sessions: List[ActiveSessionInfo] = []
         stale: List[MCPProcess] = []
         with self._pool_lock:
             now = time.time()

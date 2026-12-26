@@ -22,7 +22,7 @@ _VALIDATOR_CACHE: Dict[str, Draft202012Validator] = {}
 TEMPLATE_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
 
 
-def has_template(val: Any) -> bool:
+def has_template(val: object) -> bool:
     """Check if value or any nested element contains {{ template }} markers."""
     if isinstance(val, str):
         return bool(TEMPLATE_PATTERN.search(val))
@@ -33,7 +33,7 @@ def has_template(val: Any) -> bool:
     return False
 
 
-def extract_template_references(val: Any) -> List[str]:
+def extract_template_references(val: object) -> List[str]:
     """Extract all template reference paths (e.g. ['steps.step1.stdout', 'deploy_env'])."""
     refs: List[str] = []
     if isinstance(val, str):
@@ -480,7 +480,7 @@ def delete_workflow(
     }
 
 
-def _truncate_output_for_llm(val: Any, max_chars: int = 4000) -> Any:
+def _truncate_output_for_llm(val: object, max_chars: int = 4000) -> object:
     """Safely truncate massive terminal/stdout dumps to prevent agent context overflow."""
     if isinstance(val, str) and len(val) > max_chars:
         omitted = len(val) - max_chars

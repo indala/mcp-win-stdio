@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import posixpath
 import zipfile
-from typing import Any, Dict, List
+from typing import List, TypedDict
 
 from lxml import etree
 from mcp_win_stdio.word.engine.ooxml import REL_NS
+
+
+class DocxValidationResult(TypedDict):
+    valid: bool
+    errors: List[str]
+    warnings: List[str]
+    parts_checked: int
 
 
 def _resolve_rel_target(rels_path: str, target: str) -> str:
@@ -31,7 +38,7 @@ def _resolve_rel_target(rels_path: str, target: str) -> str:
     return posixpath.normpath(posixpath.join(base_dir, target))
 
 
-def validate_docx_package(file_path: str) -> Dict[str, Any]:
+def validate_docx_package(file_path: str) -> DocxValidationResult:
     """Validate structural and relationship integrity of an OOXML Word package.
 
     Returns a dict with ``valid`` (bool), ``errors`` (list[str]), ``warnings``

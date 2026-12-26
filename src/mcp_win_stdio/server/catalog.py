@@ -8,7 +8,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NotRequired, Optional, TypedDict
 
 from mcp_win_stdio.core.config import SERVER_CACHE_FILE, ensure_workspace_dirs
 
@@ -17,6 +17,18 @@ from .process_pool import GLOBAL_POOL
 
 # In-memory schema cache: {server_name: {"updated_at": float, "tools": [...]}}
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+class ToolSearchResult(TypedDict):
+    """Tool match returned by `search_tools`."""
+
+    score: NotRequired[int]
+    server: str
+    name: str
+    tool: str
+    signature: str
+    description: str
+    parameters: NotRequired[Dict[str, Any]]
 
 COMMON_ALIASES: Dict[str, List[str]] = {
     # SQL & Database
@@ -426,7 +438,7 @@ def search_tools(
 
     is_wildcard = not query or not query.strip() or query.strip() == "*"
     query_tokens = [] if is_wildcard else [tok.lower() for tok in re.findall(r"\w+", query) if len(tok) > 1]
-    results: List[Dict[str, Any]] = []
+    results: List[ToolSearchResult] = []
 
     for srv in targets:
         tools = get_server_tools(srv)
@@ -462,7 +474,7 @@ def search_tools(
 
             if score > 0:
                 clean_desc = desc.splitlines()[0].strip() if desc else ""
-                item: Dict[str, Any] = {
+                item: ToolSearchResult = {
                     "score": score,
                     "server": srv,
                     "name": name,
@@ -483,7 +495,7 @@ def search_tools(
     for r in top_results:
         r.pop("score", None)
 
-    return top_results
+    return [dict(r) for r in top_results]
 
 
 def find_servers_for_tool(tool_name: str) -> List[str]:

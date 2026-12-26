@@ -19,11 +19,28 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Generator, Optional
+from typing import Any, Callable, Generator, Optional, TypedDict
 
 import docx
 from mcp_win_stdio.word.engine.locking import file_locks
-from mcp_win_stdio.word.engine.validation import validate_docx_package
+from mcp_win_stdio.word.engine.validation import DocxValidationResult, validate_docx_package
+
+
+class SaveDocumentResult(TypedDict):
+    file_path: str
+    revision_hash: str
+    backup_path: Optional[str]
+    validation: Optional[DocxValidationResult]
+
+
+class DocumentTransactionContext(TypedDict):
+    doc: Any
+    source_path: str
+    destination_path: str
+    initial_hash: str
+    initial_destination_hash: Optional[str]
+    dry_run: bool
+    commit_result: Optional[SaveDocumentResult]
 
 
 def compute_file_hash(file_path: str) -> str:
@@ -50,7 +67,7 @@ def save_document_atomic(
     create_backup: bool = False,
     validate: bool = True,
     pre_commit_check: Optional[Callable[[], None]] = None,
-) -> Dict[str, Any]:
+) -> SaveDocumentResult:
     """Save a ``python-docx`` Document atomically with optional backup, validation,
     and a pre-commit hook (used to recheck source hashes right before ``os.replace``).
     """
@@ -66,7 +83,7 @@ def save_document_atomic(
     try:
         doc.save(stage_path)
 
-        validation_result: Optional[Dict[str, Any]] = None
+        validation_result: Optional[DocxValidationResult] = None
         if validate:
             validation_result = validate_docx_package(stage_path)
             if not validation_result["valid"]:
@@ -108,7 +125,7 @@ def document_transaction(
     expected_destination_hash: Optional[str] = None,
     dry_run: bool = False,
     backup: bool = False,
-) -> Generator[Dict[str, Any], None, None]:
+) -> Generator[DocumentTransactionContext, None, None]:
     """Run a destination-aware, locked, validated, atomic edit transaction.
 
     Overwrite and concurrency guarantees:
@@ -169,7 +186,7 @@ def document_transaction(
                 )
 
         doc = loader(abs_src)
-        ctx: Dict[str, Any] = {
+        ctx: DocumentTransactionContext = {
             "doc": doc,
             "source_path": abs_src,
             "destination_path": abs_dest,

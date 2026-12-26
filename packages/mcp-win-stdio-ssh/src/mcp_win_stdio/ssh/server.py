@@ -1377,12 +1377,14 @@ def ssh_tunnel_open(
         host: Target SSH host alias, hostname, or user@hostname:port. Omit to use the active host from use_host (or session manage_context); passing a value overrides it for this call only without changing the active host.
     """
     try:
-        return open_local_tunnel(
-            local_port=local_port,
-            remote_port=remote_port,
-            remote_host=remote_host,
-            tunnel_name=tunnel_name,
-            host=host,
+        return dict(
+            open_local_tunnel(
+                local_port=local_port,
+                remote_port=remote_port,
+                remote_host=remote_host,
+                tunnel_name=tunnel_name,
+                host=host,
+            )
         )
     except Exception as e:
         return _format_ssh_error(e, host=host)
@@ -1406,7 +1408,7 @@ def ssh_tunnel_close(tunnel_id_or_name: str) -> Dict[str, Any]:
     Args:
         tunnel_id_or_name: Tunnel name or local port number.
     """
-    return close_tunnel(tunnel_id_or_name)
+    return dict(close_tunnel(tunnel_id_or_name))
 
 
 # ==============================================================================

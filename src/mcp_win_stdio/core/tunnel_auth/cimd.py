@@ -17,7 +17,7 @@ import ssl
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NotRequired, Optional, Tuple, TypedDict, Union
 
 import httpcore
 import httpx
@@ -122,7 +122,23 @@ class CIMDValidationError(CIMDError):
     """Raised when a CIMD URL, metadata document, or JWKS payload fails validation."""
 
 
-def is_cimd_client_id(client_id: Any) -> bool:
+class CIMDClientRecord(TypedDict):
+    """Validated CIMD client metadata record produced by `validate_cimd_metadata`."""
+
+    client_id: str
+    client_source: str
+    client_domain: str
+    client_name: str
+    redirect_uris: List[str]
+    grant_types: List[str]
+    response_types: List[str]
+    token_endpoint_auth_method: str
+    token_endpoint_auth_methods_supported: List[str]
+    jwks_uri: NotRequired[str]
+    jwks: NotRequired[Dict[str, Any]]
+
+
+def is_cimd_client_id(client_id: object) -> bool:
     """Return True if client_id looks like a URL-based client identifier (contains '://')."""
     return isinstance(client_id, str) and "://" in client_id
 
@@ -499,7 +515,7 @@ def _to_ascii_hostname(hostname: str) -> str:
         return hostname.lower()
 
 
-def _intersect_supported(declared: Any, supported: Tuple[str, ...], field_name: str, required_member: str) -> List[str]:
+def _intersect_supported(declared: object, supported: Tuple[str, ...], field_name: str, required_member: str) -> List[str]:
     """Compute ordered intersection between client-declared and server-supported values."""
     if not isinstance(declared, list) or not declared or not all(isinstance(v, str) for v in declared):
         raise CIMDValidationError(f"'{field_name}' must be a non-empty list of strings.")
@@ -514,7 +530,7 @@ def _intersect_supported(declared: Any, supported: Tuple[str, ...], field_name: 
     return intersection
 
 
-def resolve_client_auth_methods(doc: Dict[str, Any]) -> Tuple[str, List[str]]:
+def resolve_client_auth_methods(doc: Mapping[str, object]) -> Tuple[str, List[str]]:
     """
     Resolve client token-endpoint authentication methods per IETF CIMD draft:
     - Prefer token_endpoint_auth_methods_supported (list).
@@ -556,7 +572,7 @@ def resolve_client_auth_methods(doc: Dict[str, Any]) -> Tuple[str, List[str]]:
     return effective, methods
 
 
-def _validate_informative_url(value: Any, field_name: str) -> Optional[str]:
+def _validate_informative_url(value: object, field_name: str) -> Optional[str]:
     """Validate optional informative URL fields without dereferencing them."""
     if value is None:
         return None
@@ -574,7 +590,7 @@ def validate_cimd_metadata(
     *,
     redirect_uri_validator: Callable[[str], bool],
     jwks_validator: Optional[Callable[[Any], Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+) -> CIMDClientRecord:
     """
     Validate a fetched CIMD metadata document against exact client_id, redirect_uris,
     grant/response intersections, auth methods, and JWKS/jwks_uri rules.
@@ -638,7 +654,7 @@ def validate_cimd_metadata(
     raw_name = doc.get("client_name")
     client_name = raw_name.strip()[:200] if isinstance(raw_name, str) and raw_name.strip() else ascii_domain
 
-    record: Dict[str, Any] = {
+    record: CIMDClientRecord = {
         "client_id": client_id,
         "client_source": "cimd",
         "client_domain": ascii_domain,
@@ -957,7 +973,7 @@ def _load_and_validate_jwk(jwk: Any) -> Tuple[Any, str, Optional[str]]:
         raise CIMDValidationError(f"Invalid JWK material: {exc}") from exc
 
 
-def validate_jwks_payload(raw_jwks: Any) -> Dict[str, Any]:
+def validate_jwks_payload(raw_jwks: object) -> Dict[str, Any]:
     """Validate an inline or remote JWKS object and all contained asymmetric signing keys."""
     if not isinstance(raw_jwks, dict):
         raise CIMDValidationError("JWKS must be a JSON object.")

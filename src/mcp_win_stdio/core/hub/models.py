@@ -347,7 +347,7 @@ class ProjectConfig:
         )
 
     @classmethod
-    def _scan_forbidden_keys(cls, node: Any) -> None:
+    def _scan_forbidden_keys(cls, node: object) -> None:
         forbidden = {"command", "cmd", "args", "executable", "servers", "script"}
         if isinstance(node, dict):
             for k, v in node.items():

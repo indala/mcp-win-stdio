@@ -2,7 +2,7 @@
 Core Directed Multigraph Engine using NetworkX
 """
 
-from typing import Any, Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, TypedDict
 
 import networkx as nx
 
@@ -13,6 +13,20 @@ from .models import (
     NodeKind,
     ScanDiagnostic,
 )
+
+
+class ImpactedNode(TypedDict):
+    node_id: str
+    depth: int
+    direction: str
+    kind: str
+    name: str
+
+
+class BlastRadiusResult(TypedDict):
+    root_node_id: str
+    total_affected: int
+    impacted: List[ImpactedNode]
 
 
 class ArchitectureGraph:
@@ -158,14 +172,14 @@ class ArchitectureGraph:
         node_id: str,
         direction: str = "both",
         max_depth: int = 8,
-    ) -> Dict[str, Any]:
+    ) -> BlastRadiusResult:
         """
         Calculates upstream/downstream blast radius for refactoring.
         """
         if not self.has_node(node_id):
             return {"root_node_id": node_id, "total_affected": 0, "impacted": []}
 
-        impacted: Dict[str, Dict[str, Any]] = {}
+        impacted: Dict[str, ImpactedNode] = {}
 
         queue: List[tuple[str, int, str]] = []
         if direction in ("downstream", "both"):

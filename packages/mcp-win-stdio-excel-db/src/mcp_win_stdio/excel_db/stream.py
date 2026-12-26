@@ -8,13 +8,57 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, TypedDict, Union
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from sqlalchemy import create_engine, text
+
+
+class StreamDbToExcelResult(TypedDict):
+    status: str
+    excel_file: str
+    sheet_name: str
+    rows_streamed: int
+    columns_streamed: int
+    duration_seconds: float
+    llm_token_savings: str
+
+
+class StreamExcelToDbResult(TypedDict):
+    status: str
+    target_table: str
+    rows_inserted: int
+    columns_inserted: int
+    duration_seconds: float
+
+
+class StreamDbToTemplateResult(TypedDict):
+    status: str
+    template_used: str
+    output_file: str
+    sheet_name: str
+    rows_injected: int
+    duration_seconds: float
+
+
+class InjectedTableSummary(TypedDict):
+    table_name: str
+    sheet_name: str
+    rows_written: int
+    columns_written: int
+    start_cell: str
+    end_cell: str
+
+
+class PyTemplatePipelineResult(TypedDict):
+    status: str
+    template_excel: str
+    output_excel: str
+    tables_injected: List[InjectedTableSummary]
+    duration_seconds: float
 
 
 def clean_cell_value(val: Any) -> Any:
@@ -66,7 +110,7 @@ def stream_db_to_excel(
     if_sheet_exists: str = "replace",
     table_style: Optional[str] = "TableStyleMedium9",
     autofit_columns: bool = True,
-) -> Dict[str, Any]:
+) -> StreamDbToExcelResult:
     """Execute SQL query against database and stream directly to Excel workbook file."""
     t_start = datetime.now()
     db_url = resolve_sqlalchemy_url(db_url_or_config)
@@ -153,7 +197,7 @@ def stream_excel_to_db(
     sheet_name: Optional[Union[str, int]] = 0,
     if_table_exists: str = "append",
     chunk_size: int = 1000,
-) -> Dict[str, Any]:
+) -> StreamExcelToDbResult:
     """Bulk stream an Excel worksheet into a database table with chunking."""
     t_start = datetime.now()
     src_path = Path(excel_path).resolve()
@@ -198,7 +242,7 @@ def stream_db_to_template(
     db_url_or_config: Union[str, Dict[str, Any]],
     sheet_name: str = "Sheet1",
     start_cell: str = "A2",
-) -> Dict[str, Any]:
+) -> StreamDbToTemplateResult:
     """Inject SQL query results into a pre-styled Excel template preserving formatting and formulas."""
     from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
@@ -251,7 +295,7 @@ def py_template_pipeline(
     python_script: str,
     targets: List[Dict[str, Any]],
     db_resolver_func=None,
-) -> Dict[str, Any]:
+) -> PyTemplatePipelineResult:
     """
     Execute custom Python/Pandas logic across multiple data sources to construct
     structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them
@@ -334,7 +378,7 @@ def py_template_pipeline(
                 output_tables[t_key] = val
 
     wb = load_workbook(tpl_path)
-    injected_summary = []
+    injected_summary: List[InjectedTableSummary] = []
 
     # 3. Inject each target DataFrame into workbook
     for tgt in targets:

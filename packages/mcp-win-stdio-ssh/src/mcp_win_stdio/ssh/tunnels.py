@@ -7,11 +7,42 @@ import select
 import socketserver
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, NotRequired, Optional, TypedDict
 
+import paramiko
 from mcp_win_stdio.ssh.connection import get_cached_or_connect, resolve_host_info
 
-_ACTIVE_TUNNELS: Dict[str, Dict[str, Any]] = {}
+
+class TunnelInfo(TypedDict):
+    name: str
+    localPort: int
+    localAddress: str
+    remoteHost: str
+    remotePort: int
+    sshHost: str
+    status: str
+    startedAt: str
+
+
+class _ActiveTunnelEntry(TypedDict):
+    server: "ForwardServer"
+    thread: threading.Thread
+    info: TunnelInfo
+
+
+class TunnelOpenResult(TypedDict):
+    success: bool
+    message: str
+    tunnel: TunnelInfo
+
+
+class TunnelCloseResult(TypedDict):
+    message: str
+    success: NotRequired[bool]
+    error: NotRequired[bool]
+
+
+_ACTIVE_TUNNELS: Dict[str, _ActiveTunnelEntry] = {}
 _TUNNEL_LOCK = threading.RLock()
 
 
@@ -21,7 +52,7 @@ class ForwardServer(socketserver.ThreadingTCPServer):
 
 
 class ForwardHandler(socketserver.BaseRequestHandler):
-    ssh_transport: Any
+    ssh_transport: paramiko.Transport
     chain_host: str
     chain_port: int
 
@@ -61,7 +92,7 @@ def open_local_tunnel(
     remote_host: str = "localhost",
     tunnel_name: Optional[str] = None,
     host: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> TunnelOpenResult:
     """Start local port forwarding tunnel in a background thread."""
     host_info = resolve_host_info(host)
     client = get_cached_or_connect(host_info["name"])
@@ -93,7 +124,7 @@ def open_local_tunnel(
         server_thread = threading.Thread(target=server.serve_forever, daemon=True, name=f"SSHTunnel-{name}")
         server_thread.start()
 
-        info = {
+        info: TunnelInfo = {
             "name": name,
             "localPort": local_port,
             "localAddress": f"127.0.0.1:{local_port}",
@@ -117,13 +148,13 @@ def open_local_tunnel(
         }
 
 
-def list_active_tunnels() -> List[Dict[str, Any]]:
+def list_active_tunnels() -> List[TunnelInfo]:
     """List all currently active SSH port forwarding tunnels."""
     with _TUNNEL_LOCK:
         return [entry["info"] for entry in _ACTIVE_TUNNELS.values()]
 
 
-def close_tunnel(tunnel_id_or_name: str) -> Dict[str, Any]:
+def close_tunnel(tunnel_id_or_name: str) -> TunnelCloseResult:
     """Close an active port forwarding tunnel."""
     with _TUNNEL_LOCK:
         # Check by name or local port

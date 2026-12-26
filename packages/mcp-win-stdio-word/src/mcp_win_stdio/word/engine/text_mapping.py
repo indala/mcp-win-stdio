@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 from docx.text.paragraph import Paragraph
 from lxml import etree
@@ -58,6 +58,41 @@ from mcp_win_stdio.word.engine.ooxml import (
     set_bool_rpr_flag,
     set_xml_space_preserve,
 )
+
+
+class ParagraphStructureFlags(TypedDict):
+    has_hyperlink: bool
+    has_drawing: bool
+    has_bookmark: bool
+    has_field: bool
+    has_comment_marker: bool
+    has_sdt: bool
+    has_custom_xml: bool
+    has_revision: bool
+    has_equation: bool
+    unsupported_structures: List[str]
+
+
+class RangeReplacementResult(TypedDict):
+    old_text: str
+    new_text: str
+    start: int
+    end: int
+    affected_segments: int
+
+
+class TextMatch(TypedDict):
+    start: int
+    end: int
+    matched_text: str
+    context: str
+
+
+class FormatRangeResult(TypedDict):
+    formatted_text: str
+    start: int
+    end: int
+    runs_formatted: int
 
 
 @dataclass
@@ -127,7 +162,7 @@ def collect_text_segments(p_elem: etree._Element) -> Tuple[str, List[TextSegment
     return "".join(parts), segments
 
 
-def paragraph_has_non_text_structures(p_elem: etree._Element) -> Dict[str, Any]:
+def paragraph_has_non_text_structures(p_elem: etree._Element) -> ParagraphStructureFlags:
     """Classify supported, protected, and unsupported OOXML structures in a paragraph."""
     unsupported_found: List[str] = []
     for child in p_elem.iter():
@@ -174,7 +209,7 @@ def replace_range_in_paragraph(
     start: int,
     end: int,
     new_text: str,
-) -> Dict[str, Any]:
+) -> RangeReplacementResult:
     """Replace character range ``[start, end)`` while preserving surrounding runs.
 
     Non-overlapping runs, hyperlinks, inline drawings, and bookmarks remain untouched.
@@ -304,14 +339,14 @@ def find_matches_in_paragraph(
     search_text: str,
     *,
     match_case: bool = False,
-) -> List[Dict[str, Any]]:
+) -> List[TextMatch]:
     """Find all occurrences of ``search_text`` across run boundaries in a paragraph."""
     if not search_text:
         return []
     full_text, _ = collect_text_segments(paragraph._p)
     flags = 0 if match_case else re.IGNORECASE
     pattern = re.compile(re.escape(search_text), flags)
-    results: List[Dict[str, Any]] = []
+    results: List[TextMatch] = []
     for m in pattern.finditer(full_text):
         s, e = m.start(), m.end()
         ctx_start = max(0, s - 25)
@@ -376,7 +411,7 @@ def replace_paragraph_text_preserving_style(paragraph: Paragraph, new_text: str)
     replace_end = len(full_text) - suffix_len
     replacement_mid = new_text[prefix_len : len(new_text) - suffix_len if suffix_len else len(new_text)]
 
-    res = replace_range_in_paragraph(paragraph, replace_start, replace_end, replacement_mid)
+    res: Dict[str, Any] = dict(replace_range_in_paragraph(paragraph, replace_start, replace_end, replacement_mid))
     res["old_text"] = full_text
     res["new_text"] = new_text
     res["changed"] = True
@@ -630,7 +665,7 @@ def format_range_in_paragraph(
     start: int,
     end: int,
     properties: Dict[str, Any],
-) -> Dict[str, Any]:
+) -> FormatRangeResult:
     """Apply run-level formatting strictly to character range ``[start, end)``."""
     _check_unsupported_direct_children(paragraph._p, "format_text_range")
     full_text, segments = collect_text_segments(paragraph._p)

@@ -7,7 +7,7 @@ execute child tools, create workflows, or modify project files.
 
 import re
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .catalog import search_tools as catalog_search_tools
 from .discovery import discover_available_servers
@@ -123,7 +123,7 @@ _STOP_WORDS = frozenset({
 })
 
 
-def _tokenize_keywords(text: Any) -> set[str]:
+def _tokenize_keywords(text: object) -> set[str]:
     """Extract lowercase alphanumeric tokens, dropping short/stop words."""
     return {
         tok
@@ -136,7 +136,7 @@ def _is_external_server_eligible_for_stage(
     task_tokens: set[str],
     stage_id: str,
     server_name: str,
-    server_meta: Dict[str, Any],
+    server_meta: Mapping[str, object],
 ) -> bool:
     """Gate external/plugin servers so unrelated remote services are skipped on local-only stages."""
     server_tokens = _tokenize_keywords(f"{server_name} {server_meta.get('description', '')}")
@@ -156,7 +156,7 @@ def _is_external_server_eligible_for_stage(
 def _is_external_match_relevant(
     task_tokens: set[str],
     purpose_tokens: set[str],
-    match: Dict[str, Any],
+    match: Mapping[str, object],
 ) -> bool:
     """Require external tool matches to share meaningful domain tokens with the task or stage purpose."""
     match_tokens = _tokenize_keywords(
@@ -165,7 +165,7 @@ def _is_external_match_relevant(
     return bool(match_tokens & (task_tokens | purpose_tokens))
 
 
-def _sanitize_metadata_text(value: Any, max_length: int = 240) -> str:
+def _sanitize_metadata_text(value: object, max_length: int = 240) -> str:
     """Bound and normalize server-supplied metadata before including it in a plan."""
     cleaned = "".join(char if char >= " " else " " for char in str(value or ""))
     collapsed = " ".join(cleaned.split())

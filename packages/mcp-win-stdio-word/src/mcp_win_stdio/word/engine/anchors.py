@@ -25,10 +25,27 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 
 from docx.text.paragraph import Paragraph
 from mcp_win_stdio.word.engine.ooxml import W14_PARA_ID
+
+
+class ParagraphRecord(TypedDict):
+    part: str
+    paragraph_index: int
+    paragraph_id: str
+    raw_para_id: Optional[str]
+    id_source: str
+    id_type: str
+    is_persistent: bool
+    is_duplicate: bool
+    paragraph: Paragraph
+
+
+class ParagraphRecordsResult(TypedDict):
+    records: List[ParagraphRecord]
+    duplicate_ids: List[str]
 
 
 def get_paragraph_id(paragraph: Paragraph) -> Optional[str]:
@@ -52,7 +69,7 @@ def compute_temporary_selector(part_key: str, ordinal: int, text: str) -> str:
 compute_synthetic_id = compute_temporary_selector
 
 
-def build_paragraph_records(doc: Any, *, include_tables: bool = True, include_hf: bool = True) -> Dict[str, Any]:
+def build_paragraph_records(doc: Any, *, include_tables: bool = True, include_hf: bool = True) -> ParagraphRecordsResult:
     """Collect part-aware identity records for body, tables (recursive), and headers/footers
     (including tables inside headers/footers when ``include_tables=True``).
 
@@ -117,7 +134,7 @@ def build_paragraph_records(doc: Any, *, include_tables: bool = True, include_hf
     duplicate_ids = sorted(pid for pid, count in raw_id_counts.items() if count > 1)
     dup_set = set(duplicate_ids)
 
-    records: List[Dict[str, Any]] = []
+    records: List[ParagraphRecord] = []
     for part_key, p_idx, p in raw_items:
         raw_pid = get_paragraph_id(p)
         if raw_pid:
@@ -212,7 +229,7 @@ def resolve_paragraph_record(
     paragraph_id: Optional[str] = None,
     paragraph_index: Optional[int] = None,
     part: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> ParagraphRecord:
     """Resolve a target paragraph record across ALL supported document parts:
     body, tables (including nested tables), headers, and footers.
 
@@ -224,7 +241,7 @@ def resolve_paragraph_record(
     - 1-based ``paragraph_index`` within ``part`` (defaults to ``"body"`` when ``part`` is omitted)
     """
     identity = build_paragraph_records(doc, include_tables=True, include_hf=True)
-    all_records: List[Dict[str, Any]] = identity["records"]
+    all_records: List[ParagraphRecord] = identity["records"]
     part_filter = part.strip().lower() if part else None
 
     if part_filter:
@@ -269,7 +286,7 @@ def resolve_paragraph_record(
                     return r
 
             # 2b. "<part>:<id>" (without ordinal)
-            pq_matches: List[Dict[str, Any]] = []
+            pq_matches: List[ParagraphRecord] = []
             for r in scoped_records:
                 r_part = r["part"].lower()
                 if target_lower.startswith(r_part + ":"):

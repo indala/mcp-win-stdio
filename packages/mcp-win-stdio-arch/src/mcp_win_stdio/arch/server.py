@@ -138,7 +138,7 @@ def blueprint_impact(
     Calculates the architectural blast radius before refactoring a table, column, or service.
     """
     graph, _ = _ensure_graph(workspace_root)
-    return graph.compute_blast_radius(node_id, direction=direction)
+    return dict(graph.compute_blast_radius(node_id, direction=direction))
 
 
 @mcp.tool()

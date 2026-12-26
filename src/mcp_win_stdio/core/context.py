@@ -8,7 +8,24 @@ workspaces, workbooks, and terminal configuration) without cross-agent pollution
 import copy
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
+
+
+class ContextSnapshotEntry(TypedDict):
+    """Snapshot entry for a single context type in a session."""
+
+    active: Any
+    depth: int
+    description: str
+
+
+class SessionSummary(TypedDict):
+    """Summary metadata for an active or idle session in ContextRegistry."""
+
+    session_id: str
+    is_active: bool
+    idle_seconds: float
+    created_seconds_ago: float
 
 SUPPORTED_CONTEXT_TYPES = {
     "db_connection": "Active database connection alias (e.g. 'postgres_prod', 'app_db')",
@@ -139,10 +156,10 @@ class SessionContext:
                     s.clear()
                 self._terminal_aliases.clear()
 
-    def snapshot(self) -> Dict[str, Dict[str, Any]]:
+    def snapshot(self) -> Dict[str, ContextSnapshotEntry]:
         with self._lock:
             self._touch()
-            result = {}
+            result: Dict[str, ContextSnapshotEntry] = {}
             for ctype, desc in SUPPORTED_CONTEXT_TYPES.items():
                 stack = self._stacks.get(ctype, [])
                 active_val = copy.deepcopy(stack[-1]) if stack else None
@@ -370,11 +387,11 @@ class ContextRegistry:
         with self._lock:
             return self._sessions.pop(sid, None) is not None
 
-    def list_sessions(self) -> List[Dict[str, Any]]:
+    def list_sessions(self) -> List[SessionSummary]:
         with self._lock:
             now = time.time()
             self._prune_expired(now)
-            results = []
+            results: List[SessionSummary] = []
             for sid, s in self._sessions.items():
                 idle = max(0.0, now - s.last_accessed_at)
                 created_ago = max(0.0, now - s.created_at)
@@ -409,7 +426,7 @@ class ContextRegistry:
                 for session in list(self._sessions.values()):
                     session.clear(context_type)
 
-    def snapshot(self, session_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    def snapshot(self, session_id: Optional[str] = None) -> Dict[str, ContextSnapshotEntry]:
         return self.get_session(session_id).snapshot()
 
     def resolve_arguments(

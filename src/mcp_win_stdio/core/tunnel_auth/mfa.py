@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, TypedDict
 
 from mcp_win_stdio.core.audit import log_audit_event
 from mcp_win_stdio.core.config import USER_DIR
@@ -31,6 +31,15 @@ from mcp_win_stdio.core.hub.security import (
     read_secure_text_file,
     write_secure_json_file,
 )
+
+
+class RecoveryCodeRecord(TypedDict):
+    """Persisted record for a single-use salted PBKDF2 recovery code."""
+
+    salt_b64: str
+    hash_b64: str
+    used: bool
+    used_at: Optional[float]
 
 TUNNEL_MFA_STATE_FILE = USER_DIR / "tunnel_mfa_state.json"
 MFA_STATE_SCHEMA_VERSION = 1
@@ -293,10 +302,10 @@ def _hash_recovery_code(normalized_code: str, salt: bytes) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def generate_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> Tuple[List[str], List[Dict[str, Any]]]:
+def generate_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> Tuple[List[str], List[RecoveryCodeRecord]]:
     """Generate single-use recovery codes and their salted PBKDF2-HMAC-SHA256 storage records."""
     plaintext_codes: List[str] = []
-    records: List[Dict[str, Any]] = []
+    records: List[RecoveryCodeRecord] = []
     for _ in range(count):
         raw = "".join(secrets.choice(RECOVERY_CODE_ALPHABET) for _ in range(RECOVERY_CODE_LENGTH))
         formatted = f"{raw[:4]}-{raw[4:]}"
@@ -373,7 +382,7 @@ class TOTPManager:
             raise MFAStateError(f"Unable to access MFA state file: {exc}") from exc
 
     @staticmethod
-    def _validate_optional_finite_timestamp(value: Any, field_name: str) -> None:
+    def _validate_optional_finite_timestamp(value: object, field_name: str) -> None:
         if value is None:
             return
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -763,7 +772,7 @@ class TOTPManager:
                 self._record_recovery_failed_attempt_unlocked(state, now, reason="malformed_recovery_code")
                 return False
 
-            matched_record: Optional[Dict[str, Any]] = None
+            matched_record: Optional[RecoveryCodeRecord] = None
             for rec in state.get("recovery_codes", []):
                 if rec.get("used"):
                     continue

@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Generator, List, Mapping, NotRequired, Optional, Tuple, TypedDict, Union
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -64,6 +64,25 @@ from .mfa import (
 )
 
 logger = logging.getLogger("mcp_win_stdio.tunnel.oauth")
+
+
+class RefreshTokenRecord(TypedDict):
+    """Persisted refresh-token metadata record validated by `_validate_refresh_token_record`."""
+
+    token_hash: str
+    client_id: str
+    aud: str
+    iss: NotRequired[Optional[str]]
+    scope: str
+    mode: str
+    policy: str
+    family_id: str
+    issued_at: float
+    expires_at: float
+    max_expires_at: float
+    last_used_at: Optional[float]
+    status: str
+    replaced_by: Optional[str]
 
 # Standard MCP and OAuth Scopes
 SCOPE_READ = "mcp:read"
@@ -412,7 +431,7 @@ class OAuthProvider(AuthProvider):
         self._signing_key: bytes = b""
         self._clients: Dict[str, Dict[str, Any]] = {}
         self._revoked_tokens: Dict[str, float] = {}
-        self._refresh_tokens: Dict[str, Dict[str, Any]] = {}
+        self._refresh_tokens: Dict[str, RefreshTokenRecord] = {}
         self._used_assertion_jtis: Dict[str, float] = {}
         self._init_or_load_state()
 
@@ -476,7 +495,7 @@ class OAuthProvider(AuthProvider):
                 raise OAuthStateError("Timed out acquiring OAuth state lock.") from exc
 
     @staticmethod
-    def _validate_client_record(cid: Any, record: Any) -> Optional[Dict[str, Any]]:
+    def _validate_client_record(cid: object, record: object) -> Optional[Dict[str, Any]]:
         """Validate a persisted client registration record without trusting disk data."""
         if not isinstance(cid, str) or not cid or cid == "mws-default-client":
             return None
@@ -559,7 +578,7 @@ class OAuthProvider(AuthProvider):
         return validated_rec
 
     @staticmethod
-    def _validate_refresh_token_record(jti: Any, record: Any) -> Dict[str, Any]:
+    def _validate_refresh_token_record(jti: object, record: object) -> RefreshTokenRecord:
         """Strictly validate a persisted refresh-token metadata record; raise OAuthStateError on corruption."""
         if not isinstance(jti, str) or not jti:
             raise OAuthStateError("Persisted refresh_tokens contains an invalid token identifier.")
@@ -635,7 +654,7 @@ class OAuthProvider(AuthProvider):
 
     def _read_and_validate_state_unlocked(
         self,
-    ) -> Tuple[bytes, Dict[str, Dict[str, Any]], Dict[str, float], Dict[str, Dict[str, Any]]]:
+    ) -> Tuple[bytes, Dict[str, Dict[str, Any]], Dict[str, float], Dict[str, RefreshTokenRecord]]:
         """Read, permission-check, and validate persisted OAuth state via handle-safe open."""
         if _has_symlink_or_junction_ancestor(self._state_path):
             raise OAuthStateError("OAuth state file must not be a symlink or junction.")
@@ -697,7 +716,7 @@ class OAuthProvider(AuthProvider):
         raw_refresh = data.get("refresh_tokens", {})
         if not isinstance(raw_refresh, dict):
             raise OAuthStateError("Persisted refresh_tokens must be a JSON object.")
-        refresh_tokens: Dict[str, Dict[str, Any]] = {}
+        refresh_tokens: Dict[str, RefreshTokenRecord] = {}
         for r_jti, r_record in raw_refresh.items():
             refresh_tokens[r_jti] = self._validate_refresh_token_record(r_jti, r_record)
 
@@ -724,7 +743,7 @@ class OAuthProvider(AuthProvider):
         signing_key: bytes,
         clients: Dict[str, Dict[str, Any]],
         revoked_tokens: Dict[str, float],
-        refresh_tokens: Optional[Dict[str, Dict[str, Any]]] = None,
+        refresh_tokens: Optional[Dict[str, RefreshTokenRecord]] = None,
         used_assertion_jtis: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Build serializable schema_version=1 OAuth state payload."""
@@ -746,11 +765,11 @@ class OAuthProvider(AuthProvider):
 
     @staticmethod
     def _prune_refresh_tokens_unlocked(
-        refresh_tokens: Dict[str, Dict[str, Any]],
+        refresh_tokens: Dict[str, RefreshTokenRecord],
         now: float,
-    ) -> Dict[str, Dict[str, Any]]:
+    ) -> Dict[str, RefreshTokenRecord]:
         """Prune only expired refresh-token records; never evict active or unexpired rotated/revoked entries."""
-        pruned: Dict[str, Dict[str, Any]] = {}
+        pruned: Dict[str, RefreshTokenRecord] = {}
         for jti, rec in refresh_tokens.items():
             if now > rec["expires_at"] or now > rec["max_expires_at"]:
                 continue
@@ -894,7 +913,7 @@ class OAuthProvider(AuthProvider):
         """Return the canonical RFC 8707 / RFC 9728 MCP resource URI for this server."""
         return f"{self._get_resource_base_url(request)}/mcp"
 
-    def _is_issuer_match(self, token_iss: Any, expected_issuer: str) -> bool:
+    def _is_issuer_match(self, token_iss: object, expected_issuer: str) -> bool:
         """
         Validate a token's `iss` claim against `expected_issuer`.
         Legacy tokens without `iss` are accepted only in default single-domain mode.
@@ -905,7 +924,7 @@ class OAuthProvider(AuthProvider):
             return True
         return isinstance(token_iss, str) and token_iss == expected_issuer
 
-    def _is_refresh_issuer_match(self, jwt_iss: Any, rec_iss: Any, expected_issuer: str) -> bool:
+    def _is_refresh_issuer_match(self, jwt_iss: object, rec_iss: object, expected_issuer: str) -> bool:
         """
         Validate both the refresh JWT `iss` claim and persisted `refresh_tokens[jti].iss`
         against `expected_issuer`.
@@ -2006,7 +2025,7 @@ class OAuthProvider(AuthProvider):
 
     def _revoke_refresh_family_unlocked(
         self,
-        refresh_tokens: Dict[str, Dict[str, Any]],
+        refresh_tokens: Dict[str, RefreshTokenRecord],
         revoked_tokens: Dict[str, float],
         family_id: str,
     ) -> bool:

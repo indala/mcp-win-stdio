@@ -13,7 +13,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, NotRequired, Optional, Set, TypedDict, Union
 
 try:
     import numpy as np
@@ -27,6 +27,28 @@ try:
     _HAS_SKLEARN = True
 except Exception:
     _HAS_SKLEARN = False
+
+
+class QueryCoverage(TypedDict):
+    matched: List[str]
+    missing: List[str]
+    coverage_ratio: float
+
+
+class ChunkContextResult(TypedDict):
+    chunk_id: int
+    collection: Optional[str]
+    file_path: Optional[str]
+    citation_url: Optional[str]
+    section_title: Optional[str]
+    line_start: Optional[int]
+    line_end: Optional[int]
+    chunk_index: Optional[int]
+    window: int
+    text: NotRequired[Optional[str]]
+    total_chunks_in_window: NotRequired[int]
+    full_text: NotRequired[str]
+    collection_name: NotRequired[str]
 
 
 def extract_code_subwords(text: str) -> List[str]:
@@ -143,7 +165,7 @@ def _stem_token(word: str) -> str:
     return w
 
 
-def analyze_query_coverage(query: str, text: str, section_title: str) -> Dict[str, Any]:
+def analyze_query_coverage(query: str, text: str, section_title: str) -> QueryCoverage:
     """Analyze significant query-term overlap without accepting accidental substring matches."""
     raw_words = [w.lower() for w in re.findall(r"[a-zA-Z0-9_]+", query)]
     sig_terms = [w for w in raw_words if len(w) > 2 and w not in COMMON_STOPWORDS]
@@ -738,7 +760,7 @@ class RAGVectorStore:
             if fts_query:
                 try:
                     where_clauses = ["chunks_fts MATCH ?"]
-                    params: List[Any] = [fts_query]
+                    params: List[Union[str, int]] = [fts_query]
 
                     if collection:
                         where_clauses.append("c.collection = ?")
@@ -959,7 +981,7 @@ class RAGVectorStore:
         """Find chunks semantically and topical related to a given chunk ID."""
         with self._get_connection() as conn:
             sql = "SELECT section_title, text FROM chunks WHERE id = ?"
-            params: List[Any] = [chunk_id]
+            params: List[Union[str, int]] = [chunk_id]
             if collection:
                 sql += " AND collection = ?"
                 params.append(collection)
@@ -974,7 +996,7 @@ class RAGVectorStore:
 
     def get_chunk_context(
         self, chunk_id: int, window: int = 0, collection: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[ChunkContextResult]:
         """
         Fetch full content for a chunk by ID, optionally expanding with adjacent chunks.
         """
@@ -984,7 +1006,7 @@ class RAGVectorStore:
                        anchor_id, line_start, line_end, chunk_index, text
                 FROM chunks WHERE id = ?
             """
-            params: List[Any] = [chunk_id]
+            params: List[Union[str, int]] = [chunk_id]
             if collection:
                 query += " AND collection = ?"
                 params.append(collection)
@@ -1016,7 +1038,7 @@ class RAGVectorStore:
                 WHERE collection = ? AND file_path = ?
                   AND chunk_index BETWEEN ? AND ?
             """
-            context_params: List[Any] = [col, fp or url, max(0, cidx - window), cidx + window]
+            context_params: List[Union[str, int, None]] = [col, fp or url, max(0, cidx - window), cidx + window]
             if ls <= 0 and le <= 0:
                 context_query += " AND anchor_id = ? AND section_title = ?"
                 context_params.extend([anchor_id, st])

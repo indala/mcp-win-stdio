@@ -137,7 +137,7 @@ def db_to_excel_stream(
         table_style=table_style,
         autofit_columns=autofit_columns,
     )
-    return res
+    return dict(res)
 
 
 @mcp.tool()
@@ -169,7 +169,7 @@ def excel_to_db_upsert(
         if_table_exists=if_table_exists,
         chunk_size=chunk_size,
     )
-    return res
+    return dict(res)
 
 
 @mcp.tool()
@@ -492,7 +492,7 @@ def py_template_pipeline(
         targets=targets,
         db_resolver_func=_get_db_config,
     )
-    return res
+    return dict(res)
 
 
 @mcp.tool()
@@ -524,4 +524,4 @@ def db_to_excel_template(
         sheet_name=sheet_name,
         start_cell=start_cell,
     )
-    return res
+    return dict(res)

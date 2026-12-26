@@ -12,9 +12,20 @@ import os
 import secrets
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Optional, Set, Tuple, TypedDict
 
 logger = logging.getLogger(__name__)
+
+
+class SessionEntry(TypedDict):
+    """Server-controlled session entry managed by `SessionManager`."""
+
+    session_id: str
+    client_ip: Optional[str]
+    correlation_hint: Optional[str]
+    created_at: float
+    last_active: float
+    data: Dict[str, Any]
 
 # Standard health / status endpoints
 DEFAULT_HEALTH_ROUTES: frozenset[str] = frozenset({"/health", "/status"})
@@ -29,7 +40,7 @@ class SessionManager:
 
     def __init__(self, ttl_seconds: float = 3600.0):
         self.ttl_seconds = ttl_seconds
-        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._sessions: Dict[str, SessionEntry] = {}
         self._lock = threading.RLock()
 
     def create_session(

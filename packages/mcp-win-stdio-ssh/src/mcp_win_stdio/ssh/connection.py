@@ -9,12 +9,19 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict
 
 import paramiko
 from paramiko.config import SSHConfig
 
 from mcp_win_stdio.core.config import USER_DIR, ensure_workspace_dirs
+
+
+class PoolStatusEntry(TypedDict):
+    name: str
+    isActive: bool
+    remoteAddress: str
+    isCurrentDefault: bool
 
 SSH_CONFIG_DIR = USER_DIR
 HOSTS_CONFIG_FILE = SSH_CONFIG_DIR / "ssh_hosts.json"
@@ -26,7 +33,7 @@ _CLIENT_POOL: Dict[str, paramiko.SSHClient] = {}
 _POOL_LOCK = threading.RLock()
 
 
-def _normalize_host_param(host: Any) -> Optional[str]:
+def _normalize_host_param(host: object) -> Optional[str]:
     """Normalize host parameter from LLM tool call, filtering out null/empty strings."""
     if host is None:
         return None
@@ -344,9 +351,9 @@ def close_all_connections() -> int:
     return closed
 
 
-def get_pool_status() -> List[Dict[str, Any]]:
+def get_pool_status() -> List[PoolStatusEntry]:
     """Return status of all live connections in the pool."""
-    status = []
+    status: List[PoolStatusEntry] = []
     with _POOL_LOCK:
         for name, client in _CLIENT_POOL.items():
             transport = client.get_transport()

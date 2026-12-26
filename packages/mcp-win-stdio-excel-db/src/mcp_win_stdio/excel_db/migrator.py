@@ -9,7 +9,7 @@ import math
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, TypedDict, Union
 
 import pandas as pd
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
@@ -18,6 +18,54 @@ from sqlalchemy.dialects import mysql as mysql_dialect
 from sqlalchemy.dialects import postgresql as pg_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.engine.interfaces import Dialect
+
+
+class FkError(TypedDict):
+    target_table: str
+    excel_row: int
+    column: Optional[str]
+    unresolved_value: str
+    lookup_table: Optional[str]
+
+
+class TableMigrationSummary(TypedDict):
+    sheet_name: Union[str, int]
+    target_table: str
+    total_excel_rows: int
+    valid_migratable_rows: int
+    fk_unresolved_errors_count: int
+
+
+class MasterMigrationPlan(TypedDict):
+    status: str
+    target_table: str
+    dialect: str
+    total_excel_rows: int
+    valid_migratable_rows: int
+    fk_unresolved_errors_count: int
+    fk_errors_sample: List[FkError]
+    generated_statements_count: int
+    output_sql_file: Optional[str]
+    sql_preview: List[str]
+    dialect_warnings: List[str]
+    duration_seconds: float
+
+
+class MultiTableMigrationPlan(TypedDict):
+    status: str
+    dialect: str
+    tables_count: int
+    total_excel_rows: int
+    valid_migratable_rows: int
+    fk_unresolved_errors_count: int
+    fk_errors_sample: List[FkError]
+    generated_statements_count: int
+    output_sql_file: Optional[str]
+    sql_preview: List[str]
+    tables: List[TableMigrationSummary]
+    dialect_warnings: List[str]
+    duration_seconds: float
+
 
 _SQL_IDENT_PART_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_$]*\Z")
 
@@ -154,7 +202,7 @@ def _generate_table_operations(
     engine: Any = None,
     on_conflict_action: str = "update",
     fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
-) -> Tuple[List[str], List[Tuple[str, Dict[str, Any]]], List[Dict[str, Any]], int]:
+) -> Tuple[List[str], List[Tuple[str, Dict[str, Any]]], List[FkError], int]:
     """
     Build both standalone dialect-rendered SQL statements and parameterized SQLAlchemy
     (template, params) operations for a single DataFrame -> table mapping.
@@ -202,7 +250,7 @@ def _generate_table_operations(
 
     statements: List[str] = []
     param_ops: List[Tuple[str, Dict[str, Any]]] = []
-    fk_errors: List[Dict[str, Any]] = []
+    fk_errors: List[FkError] = []
 
     for idx, row in df.iterrows():
         row_num = int(idx) + 2 if isinstance(idx, (int, float)) else 2
@@ -260,7 +308,7 @@ def _generate_table_statements(
     engine: Any = None,
     on_conflict_action: str = "update",
     fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
-) -> Tuple[List[str], List[Dict[str, Any]], int]:
+) -> Tuple[List[str], List[FkError], int]:
     """
     Build INSERT/UPSERT SQL statements and FK errors for a single DataFrame -> table mapping.
 
@@ -294,7 +342,7 @@ def _build_master_migration_plan(
     fk_lookups: Optional[Dict[str, Dict[str, str]]] = None,
     price_history_table: Optional[str] = None,
     db_resolver_func=None,
-) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]]]:
+) -> Tuple[MasterMigrationPlan, List[Tuple[str, Dict[str, Any]]]]:
     t_start = datetime.now()
     xl_file = Path(excel_path).resolve()
     if not xl_file.exists():
@@ -343,7 +391,7 @@ def _build_master_migration_plan(
         else []
     )
 
-    plan = {
+    plan: MasterMigrationPlan = {
         "status": "success",
         "target_table": target_table,
         "dialect": dialect_name,
@@ -390,7 +438,7 @@ def generate_master_migration_plan(
         price_history_table=price_history_table,
         db_resolver_func=db_resolver_func,
     )
-    return plan
+    return dict(plan)
 
 
 def sync_master_to_db(
@@ -483,7 +531,7 @@ def _build_multi_table_migration_plan(
     output_sql_path: Optional[str] = None,
     on_conflict_action: str = "update",
     db_resolver_func=None,
-) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]]]:
+) -> Tuple[MultiTableMigrationPlan, List[Tuple[str, Dict[str, Any]]]]:
     t_start = datetime.now()
     xl_file = Path(excel_path).resolve()
     if not xl_file.exists():
@@ -501,8 +549,8 @@ def _build_multi_table_migration_plan(
     sql_chunks: List[str] = [
         f"-- Multi-Table Migration Script\n-- Generated from {xl_file.name} at {datetime.now().isoformat()}\nBEGIN;\n"
     ]
-    all_fk_errors: List[Dict[str, Any]] = []
-    table_summaries: List[Dict[str, Any]] = []
+    all_fk_errors: List[FkError] = []
+    table_summaries: List[TableMigrationSummary] = []
     total_rows_read = 0
     uses_mysql_update = False
     uses_mysql_ignore = False
@@ -581,7 +629,7 @@ def _build_multi_table_migration_plan(
         if is_mysql
         else []
     )
-    plan = {
+    plan: MultiTableMigrationPlan = {
         "status": "success",
         "dialect": dialect_name,
         "tables_count": len(table_summaries),
@@ -616,7 +664,7 @@ def generate_multi_table_migration_plan(
         on_conflict_action=on_conflict_action,
         db_resolver_func=db_resolver_func,
     )
-    return plan
+    return dict(plan)
 
 
 def sync_multi_table_to_db(

@@ -9,7 +9,7 @@ commit atomically through ``document_transaction``.
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NotRequired, Optional, TypedDict
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml import OxmlElement
@@ -37,6 +37,8 @@ from mcp_win_stdio.word.engine.ooxml import (
     set_xml_space_preserve,
 )
 from mcp_win_stdio.word.engine.text_mapping import (
+    ParagraphStructureFlags,
+    TextMatch,
     collect_text_segments,
     find_matches_in_paragraph,
     format_range_in_paragraph,
@@ -45,6 +47,42 @@ from mcp_win_stdio.word.engine.text_mapping import (
     replace_range_in_paragraph,
 )
 from mcp_win_stdio.word.engine.transaction import compute_file_hash, document_transaction
+
+
+class TableSummary(TypedDict):
+    table_index: int
+    rows: int
+    columns: int
+
+
+class DocumentElementEntry(ParagraphStructureFlags):
+    element_type: str
+    part: str
+    paragraph_index: int
+    paragraph_id: str
+    raw_para_id: Optional[str]
+    id_source: str
+    id_type: str
+    is_persistent: bool
+    is_duplicate: bool
+    style: Optional[str]
+    text_length: int
+    text_preview: str
+    segment_count: int
+
+
+class TextMatchLocation(TextMatch):
+    location: str
+    paragraph_id: Optional[str]
+    paragraph_index: NotRequired[int]
+
+
+class HyperlinkEditResult(TypedDict):
+    hyperlink_index: int
+    old_text: str
+    new_text: str
+    old_url: Optional[str]
+    new_url: Optional[str]
 
 _ALIGN_MAP = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -248,7 +286,7 @@ def inspect_document_op(
         include_hf=include_headers_footers,
     )
     records = identity["records"]
-    elements: List[Dict[str, Any]] = []
+    elements: List[DocumentElementEntry] = []
     for rec in records[:safe_max]:
         p = rec["paragraph"]
         full_text, segments = collect_text_segments(p._p)
@@ -272,7 +310,7 @@ def inspect_document_op(
             }
         )
 
-    tables_summary: List[Dict[str, Any]] = []
+    tables_summary: List[TableSummary] = []
     if include_tables:
         for t_idx, table in enumerate(iter_all_tables_recursive(doc), 1):
             tables_summary.append(
@@ -308,7 +346,7 @@ def find_text_op(
     abs_path = os.path.abspath(file_path.strip("\"'"))
     doc = loader(abs_path)
     safe_max = min(max(1, max_matches), 200)
-    matches: List[Dict[str, Any]] = []
+    matches: List[TextMatchLocation] = []
 
     for idx, p in enumerate(doc.paragraphs, 1):
         for m in find_matches_in_paragraph(p, search_text, match_case=match_case):
@@ -434,7 +472,7 @@ def _edit_hyperlink_in_paragraph(
     hyperlink_index: int = 1,
     new_text: Optional[str] = None,
     new_url: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> HyperlinkEditResult:
     hyperlinks = paragraph._p.findall(W_HYPERLINK)
     if not hyperlinks:
         raise ValueError("Target paragraph contains no hyperlinks.")

@@ -18,7 +18,7 @@ _ALLOWED_FINDING_STATUSES = {"confirmed", "suspected", "resolved", "false_positi
 _ALLOWED_TEST_STATUSES = {"passed", "failed", "skipped", "not_run"}
 
 
-def _clean_text(value: Any, field: str, limit: int = 2000, required: bool = False) -> str:
+def _clean_text(value: object, field: str, limit: int = 2000, required: bool = False) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a string.")
     cleaned = " ".join("".join(ch if ch >= " " else " " for ch in value).split())
@@ -29,7 +29,7 @@ def _clean_text(value: Any, field: str, limit: int = 2000, required: bool = Fals
     return cleaned
 
 
-def _clean_list(value: Any, field: str, limit: int, item_limit: int = 1000) -> List[str]:
+def _clean_list(value: object, field: str, limit: int, item_limit: int = 1000) -> List[str]:
     if value is None:
         return []
     if not isinstance(value, list) or len(value) > limit:
@@ -72,7 +72,7 @@ def _ensure_report_directory(root: Path) -> Path:
     return current
 
 
-def _validate_source_refs(raw_refs: Any, root: Path, field: str) -> List[Dict[str, Any]]:
+def _validate_source_refs(raw_refs: object, root: Path, field: str) -> List[Dict[str, Any]]:
     if raw_refs is None:
         return []
     if not isinstance(raw_refs, list) or len(raw_refs) > 20:
@@ -119,7 +119,7 @@ def _validate_source_refs(raw_refs: Any, root: Path, field: str) -> List[Dict[st
     return refs
 
 
-def _normalize_evidence(items: Any, root: Path, planned_stage_ids: Optional[set] = None) -> List[Dict[str, Any]]:
+def _normalize_evidence(items: object, root: Path, planned_stage_ids: Optional[set] = None) -> List[Dict[str, Any]]:
     if items is None:
         return []
     if not isinstance(items, list) or len(items) > _MAX_EVIDENCE:
@@ -146,7 +146,7 @@ def _normalize_evidence(items: Any, root: Path, planned_stage_ids: Optional[set]
     return normalized
 
 
-def _normalize_findings(items: Any, evidence_ids: set) -> List[Dict[str, Any]]:
+def _normalize_findings(items: object, evidence_ids: set) -> List[Dict[str, Any]]:
     if items is None:
         return []
     if not isinstance(items, list) or len(items) > _MAX_FINDINGS:
@@ -176,7 +176,7 @@ def _normalize_findings(items: Any, evidence_ids: set) -> List[Dict[str, Any]]:
     return normalized
 
 
-def _normalize_tests(items: Any) -> List[Dict[str, Any]]:
+def _normalize_tests(items: object) -> List[Dict[str, Any]]:
     if items is None:
         return []
     if not isinstance(items, list) or len(items) > _MAX_TEST_RESULTS:
@@ -203,7 +203,7 @@ def _normalize_tests(items: Any) -> List[Dict[str, Any]]:
     return normalized
 
 
-def _markdown_text(value: Any) -> str:
+def _markdown_text(value: object) -> str:
     """Escape untrusted submitted text before rendering it into Markdown."""
     return escape(str(value), quote=False).replace("`", "&#96;")
 

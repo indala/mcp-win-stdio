@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -48,6 +48,22 @@ from mcp_win_stdio.core.tunnel_auth.mfa import TOTPManager
 from mcp_win_stdio.server.server import mcp
 
 logger = logging.getLogger("mcp_win_stdio.tunnel")
+
+
+class _ReadableStream(Protocol):
+    """Readable text or byte stream used for provider stdout/stderr draining."""
+
+    def readline(self, size: int = -1, /) -> str | bytes: ...
+    def read(self) -> str | bytes: ...
+
+
+class _ProcessWithPipes(Protocol):
+    """Process-like object exposing optional stdout and stderr streams."""
+
+    @property
+    def stdout(self) -> Optional[_ReadableStream]: ...
+    @property
+    def stderr(self) -> Optional[_ReadableStream]: ...
 
 
 def get_stored_direct_certs(certs_dir: Optional[Path] = None) -> Optional[Tuple[Path, Path]]:
@@ -556,7 +572,7 @@ class MwsTunnelManager:
 
     def _start_provider_drainers(
         self,
-        proc: Any,
+        proc: _ProcessWithPipes,
         line_queue: Optional["queue.Queue[Tuple[str, str]]"] = None,
         stop_queue_event: Optional[threading.Event] = None,
     ) -> None:
@@ -568,7 +584,7 @@ class MwsTunnelManager:
             self._proc_stdout_buffer.clear()
             self._proc_stderr_buffer.clear()
 
-        def _drain_stream(stream: Any, stream_name: str) -> None:
+        def _drain_stream(stream: Optional[_ReadableStream], stream_name: str) -> None:
             if not stream:
                 return
             try:
@@ -615,7 +631,7 @@ class MwsTunnelManager:
         self._stdout_thread.start()
         self._stderr_thread.start()
 
-    def _collect_provider_logs(self, proc: Any) -> str:
+    def _collect_provider_logs(self, proc: _ProcessWithPipes) -> str:
         """Collect buffered/remaining stdout & stderr logs safely when a provider exits or times out."""
         with self._proc_log_lock:
             lines = [l.strip() for l in list(self._proc_stdout_buffer) + list(self._proc_stderr_buffer) if l.strip()]

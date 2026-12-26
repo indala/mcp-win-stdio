@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 from mcp_win_stdio.core.config import EXPORTS_DIR, ensure_workspace_dirs, get_effective_mode
 from mcp_win_stdio.core.permissions import (
@@ -23,6 +23,14 @@ from mcp_win_stdio.core.permissions import (
 )
 
 logger = logging.getLogger("mcp_win_stdio.artifacts")
+
+
+class ArtifactOwner(TypedDict):
+    """Validated ownership metadata bound to a spilled artifact file."""
+
+    principal_id: Optional[str]
+    session_id: str
+    authenticated: bool
 
 ARTIFACTS_DIR = EXPORTS_DIR / "artifacts"
 _ARTIFACT_LOCK = threading.RLock()
@@ -70,7 +78,7 @@ def _resolve_artifact_owner(
     owner_principal_id: Optional[str] = None,
     owner_session_id: Optional[str] = None,
     authenticated: Optional[bool] = None,
-) -> Dict[str, Any]:
+) -> ArtifactOwner:
     principal_id = (
         owner_principal_id if owner_principal_id is not None else CURRENT_PRINCIPAL_ID.get()
     )
