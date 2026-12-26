@@ -274,6 +274,21 @@ MWS supports **Client ID Metadata Documents (`draft-ietf-oauth-client-id-metadat
   * **`rotating` (Default for Public Clients, RFC 9700):** Each `grant_type=refresh_token` request atomically issues a new refresh token, marks the previous token `rotated`, and persists the replacement before responding. Reusing a rotated token fails with `invalid_grant` and revokes all active tokens in the token family. Note: if a network response is lost after successful persistence, the client will need a new authorization grant.
   * **`sliding` (Gemini Connected Apps Persistent Linking):** Configured explicitly server-side—either scoped per client via `OAuthProvider(client_refresh_policies={"<client_id>": "sliding"})` (keeping all other public clients on `rotating`) or server-wide for a dedicated instance via `OAuthProvider(refresh_policy="sliding")`. Returns the same refresh token on refresh and extends its backend `expires_at` up to `refresh_token_max_lifetime_seconds` (90 days by default). **Security note:** Because MWS public clients use `token_endpoint_auth_method: "none"` without sender-constraining, `sliding` trades RFC 9700 replay detection for Google's documented Persistent Linking compatibility. Policy selection is never inferred from redirect URI domains or untrusted DCR metadata.
 
+The normal `mws tunnel` startup path exposes these server-owned settings in `config.json` under `tunnel`: `refresh_policy` (default `"rotating"`) and `client_refresh_policies` (trusted OAuth `client_id` values mapped to `"rotating"` or `"sliding"`). Example:
+
+```json
+{
+  "tunnel": {
+    "refresh_policy": "rotating",
+    "client_refresh_policies": {
+      "https://trusted-client.example/oauth/client.json": "sliding"
+    }
+  }
+}
+```
+
+Per-client settings override the global policy. Only add independently verified client IDs. These settings govern refresh-token lifecycle only; a refresh token is issued only when the authorization request includes `offline_access` and the client declares the `refresh_token` grant.
+
 ### Persistent OAuth State & Operations
 
 To keep registered clients, token verification, and token revocations intact across tunnel restarts, `OAuthProvider` persists security-critical state under `~/.mcp-win-stdio/`:

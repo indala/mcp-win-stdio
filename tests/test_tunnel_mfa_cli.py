@@ -1214,3 +1214,32 @@ def test_startup_non_interactive_mandatory_exits_safely_before_bridge(
     assert "interactive terminal" in err
     mock_mgr.start_local_bridge.assert_not_called()
     mock_mgr.start_tunnel.assert_not_called()
+
+
+def test_tunnel_refresh_policy_config_defaults_and_per_client_override():
+    assert cli._resolve_tunnel_refresh_settings(None, None, {}) == ("rotating", {})
+    assert cli._resolve_tunnel_refresh_settings(
+        None,
+        None,
+        {
+            "refresh_policy": "rotating",
+            "client_refresh_policies": {"https://trusted.example/client.json": "sliding"},
+        },
+    ) == ("rotating", {"https://trusted.example/client.json": "sliding"})
+    assert cli._resolve_tunnel_refresh_settings(
+        "sliding", None, {"refresh_policy": "rotating"}
+    ) == ("sliding", {})
+
+
+@pytest.mark.parametrize(
+    "config,match",
+    [
+        ({"refresh_policy": "unknown"}, "refresh_policy"),
+        ({"client_refresh_policies": []}, "client_refresh_policies"),
+        ({"client_refresh_policies": {"https://trusted.example/client.json": "unknown"}}, "refresh policy"),
+        ({"client_refresh_policies": {"": "sliding"}}, "client IDs"),
+    ],
+)
+def test_tunnel_refresh_policy_config_rejects_invalid_values(config, match):
+    with pytest.raises(ValueError, match=match):
+        cli._resolve_tunnel_refresh_settings(None, None, config)

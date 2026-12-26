@@ -52,6 +52,8 @@ DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
         "public_url": None,            # optional explicit public URL for direct mode
         "oauth_issuer": None,          # optional custom OAuth issuer URL (e.g. https://auth.example.com)
         "mfa_policy": "pin_only",      # "pin_only" | "pin_or_totp" | "totp_required" | "pin_and_totp"
+        "refresh_policy": "rotating", # "rotating" | "sliding"
+        "client_refresh_policies": {}, # trusted client_id -> "rotating" | "sliding"
         "ssl_certfile": None,          # optional TLS cert file for direct HTTPS mode
         "ssl_keyfile": None,           # optional TLS key file for direct HTTPS mode
     },

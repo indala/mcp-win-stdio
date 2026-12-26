@@ -347,6 +347,8 @@ class MwsTunnelManager:
         oauth_issuer: Optional[str] = None,
         mfa_policy: Optional[str] = None,
         mfa_manager: Optional[TOTPManager] = None,
+        refresh_policy: str = "rotating",
+        client_refresh_policies: Optional[Dict[str, str]] = None,
     ):
         self.port = port
         self.mode = mode.lower().strip()
@@ -381,6 +383,8 @@ class MwsTunnelManager:
             oauth_issuer=self.oauth_issuer,
             mfa_policy=mfa_policy,
             mfa_manager=mfa_manager,
+            refresh_policy=refresh_policy,
+            client_refresh_policies=client_refresh_policies,
         )
 
         # Enforce read_only if auth provider requires it (e.g. unauthenticated 'none' mode)

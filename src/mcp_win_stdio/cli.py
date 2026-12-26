@@ -2869,6 +2869,36 @@ def _resolve_tunnel_mfa_policy(cli_policy: Optional[str], tunnel_cfg: Dict[str, 
     return MFA_POLICY_PIN_ONLY
 
 
+def _resolve_tunnel_refresh_settings(
+    cli_policy: Optional[str],
+    cli_client_policies: Optional[Dict[str, str]],
+    tunnel_cfg: Dict[str, Any],
+) -> tuple[str, Dict[str, str]]:
+    """Resolve and validate server-owned OAuth refresh policies."""
+    from mcp_win_stdio.core.tunnel_auth.oauth import SUPPORTED_REFRESH_POLICIES
+
+    raw_policy = cli_policy if cli_policy is not None else tunnel_cfg.get("refresh_policy", "rotating")
+    if not isinstance(raw_policy, str) or raw_policy.strip().lower() not in SUPPORTED_REFRESH_POLICIES:
+        allowed = ", ".join(sorted(SUPPORTED_REFRESH_POLICIES))
+        raise ValueError(f"Invalid tunnel.refresh_policy. Expected one of: {allowed}.")
+    policy = raw_policy.strip().lower()
+
+    raw_client_policies = cli_client_policies if cli_client_policies is not None else tunnel_cfg.get("client_refresh_policies", {})
+    if not isinstance(raw_client_policies, dict):
+        raise ValueError("Invalid tunnel.client_refresh_policies. Expected a client_id-to-policy mapping.")
+
+    client_policies: Dict[str, str] = {}
+    for client_id, client_policy in raw_client_policies.items():
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise ValueError("Invalid tunnel.client_refresh_policies: client IDs must be non-empty strings.")
+        if not isinstance(client_policy, str) or client_policy.strip().lower() not in SUPPORTED_REFRESH_POLICIES:
+            allowed = ", ".join(sorted(SUPPORTED_REFRESH_POLICIES))
+            raise ValueError(f"Invalid refresh policy for client {client_id!r}. Expected one of: {allowed}.")
+        client_policies[client_id.strip()] = client_policy.strip().lower()
+
+    return policy, client_policies
+
+
 def _validate_mfa_policy_with_auth_mode(mfa_policy: str, auth_mode: str) -> None:
     """Fail closed when a non-pin_only MFA policy is paired with a non-OAuth auth mode."""
     from mcp_win_stdio.core.tunnel_auth.mfa import MFA_POLICY_PIN_ONLY
@@ -3056,6 +3086,11 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
     try:
         mfa_policy = _resolve_tunnel_mfa_policy(getattr(args, "mfa_policy", None), tunnel_cfg)
         _validate_mfa_policy_with_auth_mode(mfa_policy, auth_mode)
+        refresh_policy, client_refresh_policies = _resolve_tunnel_refresh_settings(
+            getattr(args, "refresh_policy", None),
+            getattr(args, "client_refresh_policies", None),
+            tunnel_cfg,
+        )
     except ValueError as mfa_cfg_err:
         print(f"❌ Tunnel MFA configuration error: {mfa_cfg_err}", file=sys.stderr)
         sys.exit(1)
@@ -3355,6 +3390,8 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             public_url=public_url_arg,
             oauth_issuer=oauth_issuer,
             mfa_policy=mfa_policy,
+            refresh_policy=refresh_policy,
+            client_refresh_policies=client_refresh_policies,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -4696,6 +4733,19 @@ def main() -> None:
         choices=["pin_only", "pin_or_totp", "totp_required", "pin_and_totp"],
         default=None,
         help="OAuth approval MFA policy; TOTP policies enroll during interactive startup when needed",
+    )
+    sub_tunnel.add_argument(
+        "--refresh-policy",
+        choices=["rotating", "sliding"],
+        default=None,
+        help="OAuth refresh-token lifecycle policy (default: rotating; sliding is for explicitly trusted persistent-linking clients)",
+    )
+    sub_tunnel.add_argument(
+        "--client-refresh-policies",
+        type=json.loads,
+        default=None,
+        metavar="JSON",
+        help='JSON mapping of trusted OAuth client IDs to "rotating" or "sliding"; overrides tunnel.client_refresh_policies',
     )
     tunnel_subparsers = sub_tunnel.add_subparsers(
         dest="tunnel_action",

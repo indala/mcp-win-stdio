@@ -737,3 +737,16 @@ def test_tunnel_bridge_disables_session_idle_timeout():
     assert len(captured_kwargs) == 1
     assert captured_kwargs[0]["session_idle_timeout"] is None
 
+
+def test_tunnel_manager_passes_oauth_refresh_policies_to_provider():
+    manager = MwsTunnelManager(
+        port=8998,
+        auth_mode="oauth",
+        refresh_policy="sliding",
+        client_refresh_policies={"https://trusted.example/client.json": "rotating"},
+    )
+
+    assert manager.auth_provider.refresh_policy == "sliding"
+    assert manager.auth_provider.client_refresh_policies == {
+        "https://trusted.example/client.json": "rotating"
+    }
