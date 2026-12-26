@@ -2078,5 +2078,116 @@ def write_file(
         return {"error": f"Failed to write file: {str(e)}"}
 
 
+@mcp.tool()
+def replace_text(
+    search_path: str,
+    find: str,
+    replace: str,
+    file_patterns: Optional[List[str]] = None,
+    exclude_patterns: Optional[List[str]] = None,
+    case_sensitive: bool = True,
+    whole_word: bool = False,
+    flexible_whitespace: bool = True,
+    dry_run: bool = True,
+    expected_count: Optional[int] = None,
+    max_files: int = 50,
+) -> Dict[str, Any]:
+    """
+    Search and replace text or multi-line sentences across a file or directory.
+    Maps matches back to exact original source offsets so surrounding formatting,
+    indentation, and line endings are preserved. Preview (dry_run=True) is the default.
+    Writes are atomic per file (not transactional across multiple files; if a later
+    file write fails, earlier succeeded writes are not automatically rolled back).
+
+    Args:
+        search_path: File or directory path to search within.
+        find: Text or sentence to find.
+        replace: Literal replacement text (backslashes are preserved verbatim).
+        file_patterns: Optional glob patterns to include (e.g. ["*.py", "*.md"]).
+        exclude_patterns: Optional glob patterns to exclude (e.g. ["dist", "*.gen.ts"]).
+        case_sensitive: Perform case-sensitive matching (default True).
+        whole_word: Apply word boundaries on word-character edges (default False).
+        flexible_whitespace: Match whitespace runs across spaces, tabs, and line breaks (default True).
+        dry_run: Preview diffs without modifying files (default True).
+        expected_count: Optional expected total matches across all eligible files; aborts if mismatched.
+        max_files: Maximum number of eligible files to scan (default 50).
+    """
+    from mcp_win_stdio.explorer.text_replace import execute_replace_text
+
+    return execute_replace_text(
+        search_path=search_path,
+        find=find,
+        replace=replace,
+        file_patterns=file_patterns,
+        exclude_patterns=exclude_patterns,
+        case_sensitive=case_sensitive,
+        whole_word=whole_word,
+        flexible_whitespace=flexible_whitespace,
+        dry_run=dry_run,
+        expected_count=expected_count,
+        max_files=max_files,
+    )
+
+
+@mcp.tool()
+def replace_symbol(
+    search_path: str,
+    symbol_name: str,
+    new_code: str,
+    symbol_type: Literal[
+        "any",
+        "function",
+        "class",
+        "method",
+        "variable",
+        "property",
+        "interface",
+        "type_alias",
+    ] = "any",
+    parent: Optional[str] = None,
+    file_patterns: Optional[List[str]] = None,
+    exclude_patterns: Optional[List[str]] = None,
+    include_decorators: bool = True,
+    dry_run: bool = True,
+    expected_count: Optional[int] = 1,
+    max_files: int = 200,
+) -> Dict[str, Any]:
+    """
+    Locate and safely replace a symbol declaration (Python or TypeScript/JavaScript)
+    using AST/structural source ranges. Re-validates syntax before writing and defaults
+    to dry_run=True and expected_count=1 to prevent ambiguous edits.
+    Writes are atomic per file (not transactional across multiple files; if a later
+    file write fails, earlier succeeded writes are not automatically rolled back).
+
+    Args:
+        search_path: File or directory path to search within.
+        symbol_name: Exact symbol name to replace.
+        new_code: Replacement declaration code.
+        symbol_type: Filter by kind: 'any', 'function', 'class', 'method', 'variable', 'property', 'interface', 'type_alias'.
+        parent: Optional enclosing class/interface/namespace name (e.g. 'User' or 'Outer.Inner').
+        file_patterns: Optional glob patterns to include (e.g. ["*.py", "*.ts"]).
+        exclude_patterns: Optional glob patterns to exclude.
+        include_decorators: Include stacked decorators in the replaced source range (default True).
+        dry_run: Preview diffs without modifying files (default True).
+        expected_count: Expected total matching symbols across all eligible files (default 1).
+        max_files: Maximum number of supported source files to scan (default 200).
+    """
+    from mcp_win_stdio.explorer.symbol_replace import execute_replace_symbol
+
+    return execute_replace_symbol(
+        search_path=search_path,
+        symbol_name=symbol_name,
+        new_code=new_code,
+        symbol_type=symbol_type,
+        parent=parent,
+        file_patterns=file_patterns,
+        exclude_patterns=exclude_patterns,
+        include_decorators=include_decorators,
+        dry_run=dry_run,
+        expected_count=expected_count,
+        max_files=max_files,
+    )
+
+
 if __name__ == "__main__":
     mcp.run()

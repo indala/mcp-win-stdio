@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-win-stdio-word"
-version = "0.6.1"
+version = "0.6.2"
 description = "Windows-optimized Model Context Protocol (MCP) server for Word documents: 30 tools for multi-unit margins, multi-column layout, paragraph spacing/indentation, typography, images, tables, stable w14:paraId anchors, run-preserving edits, and atomic batch transactions."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ classifiers = [
 
 
 dependencies = [
-    "mcp-win-stdio>=0.6.1",
+    "mcp-win-stdio>=0.6.2",
     "mcp>=2.0.0",
     "python-docx>=1.1.0",
     "lxml>=5.0.0",
