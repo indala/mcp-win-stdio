@@ -143,23 +143,23 @@ def test_tsc_safety(mock_get_active):
 
     try:
         # Test get_tsc_errors pagination
-        page1 = get_tsc_errors(limit=20, offset=0)
+        page1 = get_tsc_errors(project_path="E:/project", limit=20, offset=0)
         assert page1["total_errors"] == 59
         assert page1["returned_errors"] == 20
         assert page1["has_more"] is True
         assert "TRUNCATED" in page1["notice"]
 
-        page2 = get_tsc_errors(limit=20, offset=20)
+        page2 = get_tsc_errors(project_path="E:/project", limit=20, offset=20)
         assert page2["returned_errors"] == 20
         assert page2["offset"] == 20
 
         # Test error code filter
-        filtered = get_tsc_errors(error_code="TS2010")
+        filtered = get_tsc_errors(project_path="E:/project", error_code="TS2010")
         assert filtered["total_errors"] == 1
         assert filtered["errors"][0]["code"] == "TS2010"
 
         # Test get_file_errors pagination
-        file_res = get_file_errors("src/file.tsx", limit=15, offset=0)
+        file_res = get_file_errors("E:/project/src/file.tsx", limit=15, offset=0)
         assert file_res["total_errors"] == 59
         assert file_res["returned_errors"] == 15
         assert file_res["has_more"] is True
@@ -836,7 +836,7 @@ def test_tsc_filter_improvements():
         assert len(res_fix["recommended_resolutions"]) > 0
 
         # 5. Test get_error_category_breakdown
-        res_cat = get_error_category_breakdown()
+        res_cat = get_error_category_breakdown(project="E:/repos/my-app")
         assert res_cat["success"] is True
         assert "type_mismatches" in res_cat["category_summary"]
         assert res_cat["category_summary"]["type_mismatches"] == 1
