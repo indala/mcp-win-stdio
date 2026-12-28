@@ -750,3 +750,304 @@ def test_tunnel_manager_passes_oauth_refresh_policies_to_provider():
     assert manager.auth_provider.client_refresh_policies == {
         "https://trusted.example/client.json": "rotating"
     }
+
+
+def test_tunnel_default_stateless_http_is_false():
+    """Verify default tunnel config and manager keep stateful mode enabled."""
+    from mcp_win_stdio.core.config import DEFAULT_SYSTEM_CONFIG
+
+    assert DEFAULT_SYSTEM_CONFIG["tunnel"]["stateless_http"] is False
+    mgr = MwsTunnelManager(port=8999, auth_mode="bearer", token="tok")
+    assert mgr.stateless_http is False
+
+
+def test_tunnel_manager_rejects_non_bool_stateless_http():
+    """Verify non-boolean stateless_http fails closed with ValueError."""
+    with pytest.raises(ValueError, match="stateless_http must be a boolean"):
+        MwsTunnelManager(port=8999, auth_mode="bearer", token="tok", stateless_http="true")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("stateless_flag", [False, True])
+def test_tunnel_bridge_passes_stateless_http_when_supported(stateless_flag, caplog):
+    """Verify stateless_http is forwarded only when True and supported by the SDK."""
+    captured_kwargs = []
+
+    class _DummyUvicornServer:
+        def __init__(self, _config):
+            self.started = True
+
+        def run(self):
+            return None
+
+    def _fake_streamable_app(transport_security=None, session_idle_timeout=1800, stateless_http=False):
+        captured_kwargs.append({
+            "transport_security": transport_security,
+            "session_idle_timeout": session_idle_timeout,
+            "stateless_http": stateless_http,
+        })
+        app = MagicMock()
+        app.add_middleware = MagicMock()
+        return app
+
+    mgr = MwsTunnelManager(
+        port=8080,
+        mode="read_only",
+        auth_mode="bearer",
+        token="test-token",
+        provider="ngrok",
+        stateless_http=stateless_flag,
+    )
+
+    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_fake_streamable_app), \
+         patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer):
+        mgr.start_local_bridge()
+
+    assert len(captured_kwargs) == 1
+    assert captured_kwargs[0]["session_idle_timeout"] is None
+    assert captured_kwargs[0]["stateless_http"] is stateless_flag
+    if stateless_flag:
+        assert "stateless_http=True" in caplog.text
+        assert "manage_context" in caplog.text
+
+
+def test_tunnel_bridge_fails_closed_when_sdk_lacks_stateless_http():
+    """Verify stateless_http=True fails startup instead of silently falling back to stateful mode."""
+    class _DummyUvicornServer:
+        def __init__(self, _config):
+            self.started = True
+
+        def run(self):
+            return None
+
+    def _legacy_streamable_app(transport_security=None, session_idle_timeout=1800):
+        app = MagicMock()
+        app.add_middleware = MagicMock()
+        return app
+
+    mgr = MwsTunnelManager(
+        port=8080,
+        mode="read_only",
+        auth_mode="bearer",
+        token="test-token",
+        provider="ngrok",
+        stateless_http=True,
+    )
+
+    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_legacy_streamable_app), \
+         patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer), \
+         pytest.raises(RuntimeError, match="does not support the stateless_http parameter"):
+        mgr.start_local_bridge()
+
+
+@pytest.mark.parametrize("stateless_flag", [False, True])
+def test_tunnel_auth_middleware_identical_in_both_modes(stateless_flag):
+    """Verify authentication middleware rejects unauthenticated POST/DELETE identically in both modes."""
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth.bearer import BearerAuthProvider
+
+    captured_app = {}
+
+    class _DummyUvicornServer:
+        def __init__(self, config):
+            captured_app["app"] = config.app
+            self.started = True
+
+        def run(self):
+            return None
+
+    def _echo_app(transport_security=None, session_idle_timeout=1800, stateless_http=False):
+        async def _mcp(request):
+            return JSONResponse({"ok": True, "stateless": stateless_http})
+
+        return Starlette(routes=[Route("/mcp", _mcp, methods=["POST", "DELETE"])])
+
+    mgr = MwsTunnelManager(
+        port=8080,
+        mode="read_only",
+        auth_mode="bearer",
+        token="secret-mode-tok",
+        provider="ngrok",
+        stateless_http=stateless_flag,
+    )
+    with patch("mcp_win_stdio.server.server.mcp.streamable_http_app", new=_echo_app), \
+         patch("mcp_win_stdio.core.tunnel.uvicorn.Server", _DummyUvicornServer):
+        mgr.start_local_bridge()
+
+    client = TestClient(captured_app["app"])
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "method": "initialize", "id": 1}).status_code == 401
+    assert client.delete("/mcp").status_code == 401
+
+    ok = client.post("/mcp", headers={"Authorization": "Bearer secret-mode-tok"}, json={})
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "stateless": stateless_flag}
+
+
+def test_tunnel_concurrent_requests_isolate_principal_and_session():
+    """Verify concurrent requests do not leak principal_id or permission mode across tasks."""
+    import asyncio
+
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.permissions import CURRENT_PRINCIPAL_ID
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth.base import AuthProvider
+
+    class _MultiPrincipalProvider(AuthProvider):
+        def __init__(self):
+            super().__init__(auth_mode="oauth")
+
+        async def authenticate(self, request):
+            auth = request.headers.get("authorization", "")
+            if not auth.startswith("Bearer "):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            tok = auth[7:].strip()
+            request.state.oauth_claims = {"sub": tok, "iss": "https://issuer.test"}
+            return None
+
+        def get_client_config(self, public_url: str):
+            return {}
+
+    async def _handler(request):
+        pid = CURRENT_PRINCIPAL_ID.get()
+        await asyncio.sleep(0.02 if request.headers.get("x-delay") == "1" else 0.001)
+        return JSONResponse({"principal": pid, "after": CURRENT_PRINCIPAL_ID.get()})
+
+    app = Starlette(routes=[Route("/mcp", _handler, methods=["POST"])])
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=_MultiPrincipalProvider(), permission_mode="read_only")
+
+    async def _run():
+        import httpx
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r1, r2 = await asyncio.gather(
+                client.post("/mcp", headers={"Authorization": "Bearer client-a", "x-delay": "1"}),
+                client.post("/mcp", headers={"Authorization": "Bearer client-b", "x-delay": "0"}),
+            )
+            return r1.json(), r2.json()
+
+    a, b = asyncio.run(_run())
+    assert a["principal"] == a["after"]
+    assert b["principal"] == b["after"]
+    assert a["principal"] != b["principal"]
+    assert a["principal"].startswith("oauth:")
+    assert b["principal"].startswith("oauth:")
+
+
+def test_session_id_and_context_isolation_across_concurrent_requests():
+    """Verify CURRENT_SESSION_ID, manage_context, workspace, and db/excel-db profiles stay isolated per session."""
+    import asyncio
+    import uuid
+
+    from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+    from mcp_win_stdio.core.hub.models import ProfileConfig, ServerProfileManifest
+    from mcp_win_stdio.core.hub.profiles import ProfileManager
+    from mcp_win_stdio.core.permissions import CURRENT_SESSION_ID
+
+    sid_a = f"test_sess_a_{uuid.uuid4().hex[:8]}"
+    sid_b = f"test_sess_b_{uuid.uuid4().hex[:8]}"
+
+    pm = ProfileManager()
+    pm.register_manifest(
+        "db",
+        ServerProfileManifest(
+            default_profile="default_ro",
+            profiles={
+                "default_ro": ProfileConfig(name="default_ro"),
+                "alpha_db": ProfileConfig(name="alpha_db"),
+                "beta_db": ProfileConfig(name="beta_db"),
+            },
+        ),
+    )
+
+    try:
+        GLOBAL_CONTEXT.get_session(sid_a).set("workspace", r"E:\proj\alpha")
+        GLOBAL_CONTEXT.get_session(sid_a).set("db_connection", "alpha_db")
+        GLOBAL_CONTEXT.get_session(sid_b).set("workspace", r"E:\proj\beta")
+        GLOBAL_CONTEXT.get_session(sid_b).set("db_connection", "beta_db")
+
+        async def _worker(sid: str, delay: float):
+            tok = CURRENT_SESSION_ID.set(sid)
+            try:
+                before = CURRENT_SESSION_ID.get()
+                await asyncio.sleep(delay)
+                after = CURRENT_SESSION_ID.get()
+                ws = GLOBAL_CONTEXT.get_session(after).get("workspace")
+                prof, _ = pm.resolve_profile("db", session_id=after)
+                return before, after, ws, prof.name
+            finally:
+                CURRENT_SESSION_ID.reset(tok)
+
+        async def _run():
+            return await asyncio.gather(
+                _worker(sid_a, 0.02),
+                _worker(sid_b, 0.001),
+            )
+
+        res_a, res_b = asyncio.run(_run())
+        assert res_a == (sid_a, sid_a, r"E:\proj\alpha", "alpha_db")
+        assert res_b == (sid_b, sid_b, r"E:\proj\beta", "beta_db")
+    finally:
+        GLOBAL_CONTEXT.release_session(sid_a)
+        GLOBAL_CONTEXT.release_session(sid_b)
+
+
+def test_installed_sdk_stateful_vs_stateless_http_integration():
+    """Verify real MCP SDK behavior for both stateful (default) and stateless HTTP modes."""
+    import asyncio
+    import inspect
+
+    import httpx
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from mcp_win_stdio.server.server import mcp
+
+    if "stateless_http" not in inspect.signature(mcp.streamable_http_app).parameters:
+        pytest.skip("Installed MCP SDK does not expose stateless_http.")
+
+    sec = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    init_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "mws-test", "version": "0.1.0"},
+        },
+    }
+
+    async def _probe(stateless: bool):
+        app = mcp.streamable_http_app(transport_security=sec, stateless_http=stateless)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                init_resp = await client.post("/mcp", headers=headers, json=init_body)
+                stale_resp = await client.post(
+                    "/mcp",
+                    headers={**headers, "Mcp-Session-Id": "dead-session-id-after-restart"},
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                )
+                return init_resp, stale_resp
+
+    stateful_init, stateful_stale = asyncio.run(_probe(False))
+    assert stateful_init.status_code == 200
+    assert stateful_init.headers.get("mcp-session-id")
+    assert stateful_stale.status_code == 404
+
+    stateless_init, stateless_stale = asyncio.run(_probe(True))
+    assert stateless_init.status_code == 200
+    assert stateless_stale.status_code == 200
+    assert "tools" in stateless_stale.text
