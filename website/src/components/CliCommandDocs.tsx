@@ -38,7 +38,7 @@ const AGENT_EXAMPLES: Record<
     label: "Non-interactive foreign server management",
     code: "mws mcp view\nmws mcp disable my-server\nmws mcp enable my-server",
     warning: {
-      condition: "`mws mcp edit` is interactive-only in 0.6.2",
+      condition: "`mws mcp edit` is interactive-only",
       detail:
         "There is no non-interactive JSON replacement flag on `mws mcp edit`. Agents should update `~/.mcp-win-stdio/foreign_mcp.json` or remove and re-add explicitly.",
     },
@@ -56,7 +56,7 @@ const AGENT_EXAMPLES: Record<
     label: "Non-interactive package uninstall",
     code: "mws uninstall word\nmws uninstall all\nmws uninstall terminal",
     warning: {
-      condition: "Current 0.6.2 menu omits `terminal` (cli.py:685-698)",
+      condition: "Interactive menu omits `terminal`",
       detail:
         "The interactive `mws uninstall` menu lists 9 standalone servers (`excel` through `excel-db`) and omits `terminal`. Run `pip uninstall mcp-win-stdio-terminal` if needed.",
     },

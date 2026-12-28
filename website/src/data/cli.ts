@@ -290,7 +290,7 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     terminalFlowId: "uninstall",
     conditionalNotes: [
       {
-        condition: "0.6.2 menu omits `terminal` (cli.py:685-698)",
+        condition: "Interactive menu omits `terminal`",
         detail: "The interactive menu lists 9 standalone servers (default 10 = all, 11 = self, 12 = Exit). To uninstall terminal directly, run `pip uninstall mcp-win-stdio-terminal`.",
       },
     ],
@@ -426,7 +426,7 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Remote tunnels default to read_only mode. Enabling read_write requires authentication.",
       "TOTP secrets are protected with Windows DPAPI on Windows.",
       "Requires the corresponding tunnel provider binary (e.g., cloudflared or ngrok).",
-      "--stateless-http is one-way in 0.6.2 (no --no-stateless-http negating flag); omit it or set tunnel.stateless_http=false in config to stay stateful.",
+      "--stateless-http is one-way (no --no-stateless-http negating flag); omit it or set tunnel.stateless_http=false in config to stay stateful.",
     ],
     hasInteractiveMenu: true,
     terminalFlowId: "tunnel",
@@ -482,7 +482,7 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     terminalFlowId: "mcp",
     conditionalNotes: [
       {
-        condition: "`mws mcp edit` is interactive-only in 0.6.2",
+        condition: "`mws mcp edit` is interactive-only",
         detail: "Use the interactive menu [3] to edit and re-test an existing foreign server definition.",
       },
     ],

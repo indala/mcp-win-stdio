@@ -89,7 +89,7 @@ export default function CliIndexPage() {
         id="runtime-entrypoints"
         className="mt-20 scroll-mt-24 rounded-2xl border border-border bg-card p-6 sm:p-8"
       >
-        <div className="flex items-center gap-2" style={{ color: "var(--signal)" }}>
+        <div className="flex items-center gap-2" style={{ color: "var(--amber-text)" }}>
           <Cpu className="h-5 w-5" />
           <span className="font-mono text-xs uppercase tracking-wider">
             Separate from Interactive Commands

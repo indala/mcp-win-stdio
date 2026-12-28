@@ -101,13 +101,40 @@ export function InteractiveTerminal<S>({
         </div>
       )}
 
-      <div className="terminal-dark overflow-hidden rounded-xl border border-slate-800 shadow-sm">
+      <div
+        className="terminal-dark overflow-hidden rounded-xl border shadow-sm"
+        style={{
+          backgroundColor: "var(--surface-terminal)",
+          borderColor: "var(--border-strong)",
+          color: "var(--text)",
+        }}
+      >
         {/* Terminal chrome bar */}
-        <div className="terminal-bar flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2 sm:px-4">
-          <div className="flex items-center gap-2 font-mono text-xs text-slate-300">
-            <Terminal className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+        <div
+          className="terminal-bar flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-4"
+          style={{
+            backgroundColor: "var(--surface-terminal-bar)",
+            borderColor: "var(--border)",
+          }}
+        >
+          <div
+            className="flex items-center gap-2 font-mono text-xs"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <Terminal
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--accent-text)" }}
+              aria-hidden="true"
+            />
             <span>{flow.command}</span>
-            <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
+            <span
+              className="rounded border px-1.5 py-0.5 text-[10px]"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--border)",
+                color: "var(--text-secondary)",
+              }}
+            >
               interactive simulator
             </span>
           </div>
@@ -115,7 +142,12 @@ export function InteractiveTerminal<S>({
             <button
               type="button"
               onClick={handleReset}
-              className="terminal-btn inline-flex items-center gap-1 rounded-md border border-slate-700/80 px-2 py-1 font-mono text-[11px] text-slate-200 transition hover:bg-slate-800"
+              className="terminal-btn inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition hover:opacity-90"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--border-strong)",
+                color: "var(--text)",
+              }}
               aria-label="Reset terminal simulator"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -125,20 +157,33 @@ export function InteractiveTerminal<S>({
         </div>
 
         {/* Terminal body — no min-w-[600px], wraps cleanly on 390px mobile */}
-        <div className="max-h-[540px] overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-slate-200 sm:p-4 sm:text-xs">
-          <div className="text-slate-400">
+        <div
+          className="max-h-[540px] overflow-y-auto p-3 font-mono text-[11px] leading-relaxed sm:p-4 sm:text-xs"
+          style={{ color: "var(--text)" }}
+        >
+          <div style={{ color: "var(--text-muted)" }}>
             C:\Users\&lt;your-profile&gt;&gt;{flow.command}
           </div>
 
           {/* Menu banner */}
-          <div className="mt-2 whitespace-pre-wrap break-words border-y border-slate-700/70 py-1.5 text-center font-semibold text-sky-300">
+          <div
+            className="mt-2 whitespace-pre-wrap break-words border-y py-1.5 text-center font-semibold"
+            style={{
+              borderColor: "var(--border-strong)",
+              color: "var(--accent-text)",
+            }}
+          >
             {flow.title}
           </div>
 
           {/* Live state header */}
           <div className="mt-2 space-y-0.5">
             {headerLines.map((line, i) => (
-              <div key={i} className="whitespace-pre-wrap break-words text-slate-200">
+              <div
+                key={i}
+                className="whitespace-pre-wrap break-words"
+                style={{ color: "var(--text)" }}
+              >
                 {line}
               </div>
             ))}
@@ -146,7 +191,10 @@ export function InteractiveTerminal<S>({
 
           {/* Clickable menu options */}
           {!session.exited && !session.activePrompt && (
-            <div className="mt-3 border-t border-slate-700/70 pt-2">
+            <div
+              className="mt-3 border-t pt-2"
+              style={{ borderColor: "var(--border-strong)" }}
+            >
               <div className="space-y-1">
                 {visibleOptions.map((opt) => {
                   const note = opt.note?.(session.state);
@@ -155,16 +203,25 @@ export function InteractiveTerminal<S>({
                       key={opt.key}
                       type="button"
                       onClick={() => submitInput(opt.key)}
-                      className="group flex w-full flex-wrap items-baseline gap-x-2 rounded px-1.5 py-1 text-left transition hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-sky-400"
+                      className="group flex w-full flex-wrap items-baseline gap-x-2 rounded px-1.5 py-1 text-left transition hover:bg-[var(--accent-soft)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     >
-                      <span className="shrink-0 font-semibold text-amber-300">
+                      <span
+                        className="shrink-0 font-semibold"
+                        style={{ color: "var(--amber-text)" }}
+                      >
                         [{opt.key}]
                       </span>
-                      <span className="min-w-0 flex-1 break-words text-slate-100 group-hover:text-white">
+                      <span
+                        className="min-w-0 flex-1 break-words"
+                        style={{ color: "var(--text)" }}
+                      >
                         {opt.label(session.state)}
                       </span>
                       {note && (
-                        <span className="text-[10px] text-slate-400">
+                        <span
+                          className="text-[10px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
                           {note}
                         </span>
                       )}
@@ -178,24 +235,26 @@ export function InteractiveTerminal<S>({
           {/* Output / guard history log */}
           {session.history.length > 0 && (
             <div
-              className="mt-3 space-y-1 border-t border-slate-700/70 pt-2"
+              className="mt-3 space-y-1 border-t pt-2"
+              style={{ borderColor: "var(--border-strong)" }}
               aria-live="polite"
             >
               {session.history.map((entry) => {
-                const colorClass =
+                const entryColor =
                   entry.kind === "input"
-                    ? "text-emerald-300"
+                    ? "var(--emerald-text)"
                     : entry.kind === "error"
-                      ? "text-rose-400"
+                      ? "var(--rose-text)"
                       : entry.kind === "warning"
-                        ? "text-amber-300"
+                        ? "var(--amber-text)"
                         : entry.kind === "info"
-                          ? "text-sky-300"
-                          : "text-slate-200";
+                          ? "var(--accent-text)"
+                          : "var(--text)";
                 return (
                   <div
                     key={entry.id}
-                    className={`whitespace-pre-wrap break-words ${colorClass}`}
+                    className="whitespace-pre-wrap break-words"
+                    style={{ color: entryColor }}
                   >
                     {entry.kind === "input" ? `> ${entry.text}` : entry.text}
                   </div>
@@ -212,11 +271,13 @@ export function InteractiveTerminal<S>({
                 e.preventDefault();
                 submitInput(inputValue);
               }}
-              className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-700/70 pt-2.5"
+              className="mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5"
+              style={{ borderColor: "var(--border-strong)" }}
             >
               <label
                 htmlFor={`${flow.id}-prompt-input`}
-                className="shrink-0 text-sky-300"
+                className="shrink-0"
+                style={{ color: "var(--accent-text)" }}
               >
                 {session.activePrompt ? session.activePrompt.prompt : flow.promptText}
               </label>
@@ -231,22 +292,43 @@ export function InteractiveTerminal<S>({
                 }
                 autoComplete="off"
                 spellCheck={false}
-                className="min-w-[120px] flex-1 rounded border border-slate-700 bg-slate-900/70 px-2 py-1 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                className="min-w-[120px] flex-1 rounded border px-2 py-1 font-mono text-xs placeholder:opacity-60 focus:outline-none focus:ring-1 focus:ring-[var(--focus-ring)]"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text)",
+                }}
               />
               <button
                 type="submit"
-                className="terminal-btn rounded border border-slate-700 px-2.5 py-1 font-mono text-[11px] font-medium text-slate-100 transition hover:bg-slate-800"
+                className="terminal-btn rounded border px-2.5 py-1 font-mono text-[11px] font-medium transition hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text)",
+                }}
               >
                 Enter
               </button>
             </form>
           ) : (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-700/70 pt-2.5 text-slate-400">
+            <div
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+              style={{
+                borderColor: "var(--border-strong)",
+                color: "var(--text-muted)",
+              }}
+            >
               <span>Session ended.</span>
               <button
                 type="button"
                 onClick={handleReset}
-                className="terminal-btn inline-flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 font-mono text-[11px] text-slate-100 transition hover:bg-slate-800"
+                className="terminal-btn inline-flex items-center gap-1 rounded border px-2.5 py-1 font-mono text-[11px] transition hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text)",
+                }}
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 Restart simulator
