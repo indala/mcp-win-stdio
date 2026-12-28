@@ -572,24 +572,23 @@ def test_db_pii_masking():
 
 
 def test_db_schema_tools():
-    """Test compare_schemas migration_sql structure and audit_database_health non-postgres guard."""
+    """Test compare_schemas migration_sql structure and audit_database_health unsupported-engine guard."""
     from mcp_win_stdio.db.server import _CONNECTION_REGISTRY, audit_database_health
 
-    # audit_database_health should reject MySQL connections
-    # We temporarily register a fake MySQL connection
-    _CONNECTION_REGISTRY["_test_mysql_fake"] = {
-        "name": "_test_mysql_fake",
-        "engine": "mysql",
+    # audit_database_health supports PostgreSQL and MySQL/MariaDB; unsupported engines must return an error.
+    _CONNECTION_REGISTRY["_test_unsupported_fake"] = {
+        "name": "_test_unsupported_fake",
+        "engine": "oracle",
         "database": "testdb",
-        "url": "mysql://user:pass@localhost/testdb",
+        "url": "oracle://user:pass@localhost/testdb",
     }
     try:
-        result = audit_database_health(connection="_test_mysql_fake")
-        assert "error" in result, f"Expected error for MySQL, got: {result}"
-        assert "PostgreSQL" in result["error"]
-        print("[PASS] audit_database_health MySQL guard test passed.")
+        result = audit_database_health(connection="_test_unsupported_fake")
+        assert "error" in result, f"Expected error for unsupported engine, got: {result}"
+        assert "does not support engine" in result["error"]
+        print("[PASS] audit_database_health unsupported-engine guard test passed.")
     finally:
-        _CONNECTION_REGISTRY.pop("_test_mysql_fake", None)
+        _CONNECTION_REGISTRY.pop("_test_unsupported_fake", None)
 
     # Verify compare_schemas migration_sql key is always present when the module imports
     # (structural check only — no live DB needed)
