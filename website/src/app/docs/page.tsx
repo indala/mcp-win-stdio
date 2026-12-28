@@ -1,607 +1,692 @@
-"use client";
-
+﻿import type { Metadata } from "next";
 import Link from "next/link";
-import { useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, CheckCircle2, FolderTree } from "lucide-react";
-import { CodeBlock } from "@/components/CodeBlock";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Blocks,
+  Code2,
+  ExternalLink,
+  EyeOff,
+  FileSpreadsheet,
+  Layers,
+  Lock,
+  Plug,
+  Server,
+  ShieldCheck,
+  Terminal,
+  Workflow,
+  Zap,
+} from "lucide-react";
 import { InstallTabs } from "@/components/InstallTabs";
+import { InteractiveRequestFlow } from "@/components/InteractiveRequestFlow";
+import { MwsTerminalBanner } from "@/components/MwsTerminalBanner";
+import {
+  HeroEntrance,
+  SectionReveal,
+  StaggerGrid,
+  StaggerItem,
+} from "@/components/MotionPrimitives";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { SITE_INFO } from "@/data/mws";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { GATEWAY_META_TOOLS, SITE_INFO } from "@/data/mws";
+import { SERVER_META } from "@/data/servers";
 import { cn } from "@/lib/utils";
 
-type ClientConfig = {
-  id: string;
-  label: string;
-  format: "json" | "toml";
-  cmd: string;
-  paths: string[];
-  snippet: string;
-  instructions: string[];
+const SUPPORTED_CLIENTS = [
+  "Claude Desktop & Code",
+  "ChatGPT / Codex",
+  "Gemini / Antigravity",
+  "Cursor",
+  "Windsurf",
+  "GitHub Copilot",
+  "Kiro",
+  "OpenCode",
+];
+
+const PROBLEM_SOLUTION = [
+  {
+    icon: Zap,
+    problem: "Schema bloat",
+    solution: "On-demand discovery",
+    desc: "Instead of loading hundreds of tool schemas into every prompt, search_tools and describe_tool pull only what the current task needs.",
+    accent: "text-sky-600 dark:text-sky-400",
+  },
+  {
+    icon: Layers,
+    problem: "Fragmented configs & hung processes",
+    solution: "Single hub & lazy pool",
+    desc: "One local config under ~/.mcp-win-stdio/. Target servers start only when used and shut down cleanly via Windows Job Objects.",
+    accent: "text-emerald-600 dark:text-emerald-400",
+  },
+  {
+    icon: ShieldCheck,
+    problem: "Unbounded agent access",
+    solution: "Gateway policy ceiling",
+    desc: "Enforce read_only / read_write ceilings, server/tool scope filters, session-scoped context, and secret redaction at invocation time.",
+    accent: "text-violet-600 dark:text-violet-400",
+  },
+];
+
+const CAPABILITY_GROUPS = [
+  {
+    icon: Code2,
+    title: "Code & Git",
+    desc: "Explore large repos, manage Git & GitHub PRs, catch TypeScript errors, and run isolated terminal sessions.",
+    servers: ["git", "explorer", "tsc", "terminal"],
+  },
+  {
+    icon: FileSpreadsheet,
+    title: "Office & Data",
+    desc: "Query Excel workbooks, edit Word docs & export PDFs, run safe SQL, and stream database tables without context overflow.",
+    servers: ["excel", "word", "db", "excel-db"],
+  },
+  {
+    icon: Server,
+    title: "Infra & Knowledge",
+    desc: "Manage Linux hosts over SSH, index docs and repos for search, and generate architecture blueprints.",
+    servers: ["ssh", "rag", "arch"],
+  },
+  {
+    icon: Workflow,
+    title: "Gateway Infrastructure",
+    desc: "Meta-tools for discovery, parallel execution (up to 32 calls), session context, planning, reports, and reusable workflows.",
+    servers: [],
+    metaTools: [
+      "search_tools",
+      "describe_tool",
+      "parallel_execute",
+      "manage_context",
+      "plan_engineering_task",
+      "run_workflow",
+    ],
+  },
+];
+
+const TRUST_ITEMS = [
+  {
+    icon: Lock,
+    title: "Local-first stdio",
+    desc: "Zero open network ports by default. Remote access only runs when you explicitly start mws tunnel.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Fail-closed permissions",
+    desc: "Remote tunnels default to read_only. Unverified third-party foreign MCP tools are blocked unless allowed in read_write.",
+  },
+  {
+    icon: EyeOff,
+    title: "Structured secret redaction",
+    desc: "Configured secret-named env values and common token patterns are masked before results reach your AI client.",
+  },
+  {
+    icon: Blocks,
+    title: "Verifiable release surface",
+    desc: `v${SITE_INFO.version} (MIT), Python ${SITE_INFO.pythonVersion}, 11 modular servers, and up to ${SITE_INFO.maxParallelCalls} parallel calls per batch.`,
+  },
+];
+
+const ONBOARDING_STEPS = [
+  {
+    step: "01",
+    title: "Install MWS",
+    cmd: "pip install mcp-win-stdio",
+    desc: "Install the CLI and gateway with pip or uv on Windows 10/11 (Python 3.11+).",
+    href: "/docs/getting-started",
+    cta: "Install guide",
+  },
+  {
+    step: "02",
+    title: "Configure once",
+    cmd: "mws config",
+    desc: "Set up DB profiles, SSH hosts, watched TypeScript projects, and gateway mode in one hub.",
+    href: "/docs/cli/config",
+    cta: "Config docs",
+  },
+  {
+    step: "03",
+    title: "Verify & connect",
+    cmd: "mws doctor",
+    desc: "Check installed servers and wire one stdio entry into your preferred AI client.",
+    href: "/docs/cli/doctor",
+    cta: "Doctor docs",
+  },
+];
+
+const WORKFLOW_EXAMPLES = [
+  {
+    title: "AI Coding Agent",
+    stack: "Git ┬╖ Explorer ┬╖ TSC",
+    request: "Find why the build fails, trace the affected files, and verify the fix.",
+    detail:
+      "Discovers explorer, git, and tsc tools on demand, checks compiler errors in the watched project, and confirms clean diffs before finishing.",
+    boundary: "Scoped to workspace paths and local stdio.",
+  },
+  {
+    title: "Database Engineering",
+    stack: "DB ┬╖ Excel DB",
+    request: "Compare dev and staging schemas and export the differences to Excel.",
+    detail:
+      "Uses saved connection profiles via manage_context, runs read-only schema queries, and streams table outputs without blowing up prompt context.",
+    boundary: "Respects read_only / read_write mode and secret redaction.",
+  },
+  {
+    title: "Engineering Workspace",
+    stack: "Explorer ┬╖ Git ┬╖ RAG ┬╖ Arch",
+    request: "Explore this repository, search its docs, and draft an architecture overview.",
+    detail:
+      "Indexes docs and source files incrementally, combines git history with semantic lookup, and outputs structured diagrams and paired reports.",
+    boundary: "Artifacts bound to creating session and principal.",
+  },
+  {
+    title: "Remote Infrastructure",
+    stack: "SSH ┬╖ Tunnel",
+    request: "Check service health on a configured Linux host over an authenticated tunnel.",
+    detail:
+      "Routes through explicit SSH host profiles in ~/.mcp-win-stdio/ with OAuth 2.0 PKCE + TOTP MFA when remote access is enabled.",
+    boundary: "Tunnels default to read_only; unverified foreign MCPs fail closed.",
+  },
+];
+
+const HEALTH_LINKS = [
+  { label: `Release v${SITE_INFO.version}`, href: SITE_INFO.releasesUrl },
+  { label: "GitHub Actions CI", href: `${SITE_INFO.githubUrl}/actions` },
+  { label: "PyPI Package", href: SITE_INFO.pypiUrl },
+  { label: "Changelog", href: `${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md` },
+  { label: "GitHub Issues", href: `${SITE_INFO.githubUrl}/issues` },
+  { label: "MIT License", href: `${SITE_INFO.githubUrl}/blob/main/LICENSE` },
+];
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/docs",
+  },
 };
 
-const JSON_MCP_SERVERS_SNIPPET = `{
-  "mcpServers": {
-    "mws": {
-      "command": "mws",
-      "args": [
-        "server"
-      ]
-    }
-  }
-}`;
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: SITE_INFO.name,
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "Windows 10, Windows 11",
+  softwareVersion: SITE_INFO.version,
+  license: "https://opensource.org/licenses/MIT",
+  url: SITE_INFO.url,
+  description: SITE_INFO.description,
+  author: {
+    "@type": "Person",
+    name: SITE_INFO.author,
+  },
+};
 
-const CLIENT_TABS: ClientConfig[] = [
-  {
-    id: "vscode",
-    label: "VS Code",
-    format: "json",
-    cmd: "mws guide vscode",
-    paths: [
-      "%APPDATA%\\Code\\User\\mcp.json (global)",
-      "<workspace>\\.vscode\\mcp.json (project)",
-    ],
-    snippet: `{
-  "servers": {
-    "mws": {
-      "type": "stdio",
-      "command": "mws",
-      "args": [
-        "server"
-      ]
-    }
-  }
-}`,
-    instructions: [
-      "Open %APPDATA%\\Code\\User\\mcp.json (global) or <workspace>\\.vscode\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If the file already exists, merge only the "mws" entry inside its existing "servers" object—never nest a second "servers" key.',
-      "Reload the VS Code window or restart MCP servers from the Command Palette.",
-    ],
-  },
-  {
-    id: "copilot",
-    label: "GitHub Copilot CLI",
-    format: "json",
-    cmd: "mws guide copilot",
-    paths: [
-      "%USERPROFILE%\\.copilot\\mcp-config.json (global)",
-      "<workspace>\\.mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Create or edit %USERPROFILE%\\.copilot\\mcp-config.json (or <workspace>\\.mcp.json).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Start a new GitHub Copilot CLI session to load MWS.",
-    ],
-  },
-  {
-    id: "claude",
-    label: "Claude Desktop",
-    format: "json",
-    cmd: "mws guide claude",
-    paths: ["%APPDATA%\\Claude\\claude_desktop_config.json"],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open Claude Desktop → Settings → Developer → Edit Config (or open %APPDATA%\\Claude\\claude_desktop_config.json).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Fully quit and restart Claude Desktop.",
-    ],
-  },
-  {
-    id: "claude-code",
-    label: "Claude Code",
-    format: "json",
-    cmd: "mws guide claude-code",
-    paths: ["%USERPROFILE%\\.claude.json"],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.claude.json in your editor.",
-      'Merge only the "mws" entry into your existing "mcpServers" object (never nest a second "mcpServers" key), or run: claude mcp add mws mws server.',
-      "Restart your Claude Code CLI session.",
-    ],
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    format: "toml",
-    cmd: "mws guide codex",
-    paths: [
-      "%USERPROFILE%\\.codex\\config.toml (global)",
-      "<workspace>\\.codex\\config.toml (trusted project)",
-    ],
-    snippet: `[mcp_servers.mws]
-command = "mws"
-args = ["server"]`,
-    instructions: [
-      "Open %USERPROFILE%\\.codex\\config.toml (or <workspace>\\.codex\\config.toml for a trusted project).",
-      "Append the TOML [mcp_servers.mws] table—Codex uses TOML, not JSON.",
-      "Verify with: codex mcp list",
-    ],
-  },
-  {
-    id: "chatgpt-desktop",
-    label: "ChatGPT Desktop",
-    format: "toml",
-    cmd: "mws guide codex",
-    paths: [
-      "Settings → MCP servers → Add server (UI)",
-      "%USERPROFILE%\\.codex\\config.toml (shared Codex host config)",
-    ],
-    snippet: `[mcp_servers.mws]
-command = "mws"
-args = ["server"]`,
-    instructions: [
-      "Open ChatGPT Desktop → Settings → MCP servers → Add server and choose STDIO.",
-      "Enter command: mws and args: server, then save and restart ChatGPT.",
-      "ChatGPT Desktop shares %USERPROFILE%\\.codex\\config.toml on the same Codex host if you prefer editing TOML directly.",
-    ],
-  },
-  {
-    id: "gemini",
-    label: "Gemini / Antigravity",
-    format: "json",
-    cmd: "mws guide gemini",
-    paths: [
-      "%USERPROFILE%\\.gemini\\config\\mcp_config.json (global)",
-      "<workspace>\\.agents\\mcp_config.json (project)",
-      "<workspace>\\.mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open or create %USERPROFILE%\\.gemini\\config\\mcp_config.json (or .agents\\mcp_config.json in your workspace).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart Gemini / Antigravity or reload MCP servers.",
-    ],
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    format: "json",
-    cmd: "mws guide cursor",
-    paths: [
-      "%APPDATA%\\Cursor\\User\\mcp.json (global)",
-      "<workspace>\\.cursor\\mcp.json (project)",
-      "<workspace>\\.mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open Cursor Settings → Features → MCP, or edit %APPDATA%\\Cursor\\User\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Reload Cursor or toggle the server on in MCP settings.",
-    ],
-  },
-  {
-    id: "windsurf",
-    label: "Windsurf",
-    format: "json",
-    cmd: "mws guide windsurf",
-    paths: [
-      "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json (global)",
-      "<workspace>\\.mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json in your editor.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Reload Windsurf to discover MWS.",
-    ],
-  },
-  {
-    id: "kiro",
-    label: "Kiro",
-    format: "json",
-    cmd: "mws guide kiro",
-    paths: [
-      "%APPDATA%\\Kiro\\mcp.json (global)",
-      "<workspace>\\.kiro\\mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %APPDATA%\\Kiro\\mcp.json or your project's .kiro\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart Kiro.",
-    ],
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    format: "json",
-    cmd: "mws guide opencode",
-    paths: [
-      "%USERPROFILE%\\.opencode\\mcp.json (global)",
-      "<workspace>\\.opencode\\mcp.json (project)",
-    ],
-    snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.opencode\\mcp.json or your project's .opencode\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart your OpenCode session.",
-    ],
-  },
-];
-
-const FIRST_FIVE_MINUTES = [
-  {
-    step: "1",
-    title: "Install",
-    code: "pip install mcp-win-stdio",
-    note: "Adds the mws CLI and unified stdio gateway.",
-  },
-  {
-    step: "2",
-    title: "Check readiness",
-    code: "mws doctor",
-    note: "Confirms PATH, Python version, and installed components.",
-  },
-  {
-    step: "3",
-    title: "Inspect servers",
-    code: "mws list",
-    note: "Shows which of the 11 built-in servers are installed.",
-  },
-  {
-    step: "4",
-    title: "Connect your AI client",
-    code: "mws guide <client>",
-    note: "Prints the exact config file path and snippet for your client.",
-  },
-];
-
-export default function DocsPage() {
-  const [activeTab, setActiveTab] = useState(CLIENT_TABS[0].id);
-  const current = CLIENT_TABS.find((t) => t.id === activeTab) ?? CLIENT_TABS[0];
-
+export default function HomePage() {
   return (
-    <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
-      <div className="max-w-3xl">
-        <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-          Get Started
-        </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
-          Up and running in 3 simple steps
-        </h1>
-        <p className="mt-4 text-base leading-relaxed text-muted-foreground">
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-foreground">
-            mws
-          </code>{" "}
-          never edits your AI app&apos;s config files behind your back. Install once, check your
-          environment, and paste the verified snippet for the client you already use.
-        </p>
-      </div>
+    <div className="relative">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
 
-      {/* Step 1: Install */}
-      <section className="mt-12 space-y-5">
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          1. Install{" "}
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xl text-sky-600 dark:text-sky-400">
-            mcp-win-stdio
-          </code>
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          You need <strong className="text-foreground">Windows 10 or 11</strong> (some servers like
-          Terminal also work on macOS/Linux) and{" "}
-          <strong className="text-foreground">Python 3.11+</strong>.
-        </p>
-        <InstallTabs />
+      {/* 01 ┬╖ Hero */}
+      <section className="relative overflow-hidden border-b border-border">
+        <div className="glow-top pointer-events-none absolute inset-0" />
+        <div className="bg-grid pointer-events-none absolute inset-0 opacity-35" />
+
+        <div className="relative mx-auto max-w-6xl px-4 pb-16 pt-12 sm:px-6 sm:pb-20 sm:pt-16 lg:px-8">
+          <HeroEntrance className="mx-auto max-w-3xl text-center">
+            <Badge
+              variant="outline"
+              className="gap-2 rounded-full border-sky-500/30 bg-sky-500/10 px-3.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-300"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="font-mono tabular-nums">v{SITE_INFO.version}</span>
+              <span className="opacity-50">┬╖</span>
+              <span>MIT</span>
+              <span className="opacity-50">┬╖</span>
+              <span>Windows 10/11</span>
+              <span className="opacity-50">┬╖</span>
+              <span>Python {SITE_INFO.pythonVersion}</span>
+            </Badge>
+
+            <h1 className="mt-6 text-4xl font-bold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+              Give your AI agents a complete{" "}
+              <span className="text-gradient-brand">developer workspace</span>
+            </h1>
+
+            <p className="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
+              Connect Claude, Cursor, Gemini, Copilot, and ChatGPT to code, Git, databases, Office
+              docs, SSH, and custom MCP servers through one intelligent gatewayΓÇöbuilt for Windows.
+            </p>
+          </HeroEntrance>
+
+          <HeroEntrance delay={0.1} className="mt-8">
+            <InstallTabs />
+          </HeroEntrance>
+
+          <HeroEntrance
+            delay={0.18}
+            className="mt-7 flex flex-wrap items-center justify-center gap-3"
+          >
+            <Link
+              href="/docs/getting-started"
+              className={cn(
+                buttonVariants({ size: "lg" }),
+                "gap-2 bg-sky-600 text-white hover:bg-sky-500"
+              )}
+            >
+              Get Started
+              <ArrowRight aria-hidden="true" className="h-4 w-4" />
+            </Link>
+            <Link
+              href="/docs/architecture"
+              className={cn(buttonVariants({ variant: "outline", size: "lg" }), "gap-2")}
+            >
+              Explore Architecture
+            </Link>
+            <a
+              href={SITE_INFO.releasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "gap-1.5 text-muted-foreground"
+              )}
+            >
+              Releases
+              <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+            </a>
+          </HeroEntrance>
+
+          <HeroEntrance
+            delay={0.24}
+            className="mx-auto mt-10 flex max-w-4xl flex-wrap items-center justify-center gap-2"
+          >
+            {SUPPORTED_CLIENTS.map((client) => (
+              <Badge key={client} variant="secondary" className="rounded-full font-normal">
+                {client}
+              </Badge>
+            ))}
+          </HeroEntrance>
+        </div>
       </section>
 
-      {/* Step 2: Check */}
-      <section className="mt-14 space-y-4">
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          2. Check your environment
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Run a quick health check to make sure{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
-            mws
-          </code>{" "}
-          is on your PATH and see which built-in servers are ready.
-        </p>
-        <CodeBlock
-          label="Run Diagnostics"
-          language="powershell"
-          code={`mws doctor
-mws doctor --fix-path
-mws list`}
-        />
-      </section>
+      {/* 02 ┬╖ Problem & Solution */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="max-w-2xl">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+            Why MWS exists
+          </p>
+          <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            Stop juggling fragmented MCP servers
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+            Connecting an AI client directly to 10+ separate stdio servers breaks down fast. MWS
+            puts the missing infrastructure layer between your client and your tools.
+          </p>
+        </SectionReveal>
 
-      {/* Step 3: Connect client */}
-      <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          3. Connect your AI assistant
-        </h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Select your client below—each snippet matches{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
-            mws guide &lt;client&gt;
-          </code>{" "}
-          with the exact file format (including TOML for ChatGPT / Codex and separate configs for VS
-          Code vs GitHub Copilot CLI).
-        </p>
-
-        <div
-          className="mt-6 flex flex-wrap gap-2"
-          role="tablist"
-          aria-label="AI client configuration"
-        >
-          {CLIENT_TABS.map((tab) => {
-            const isActive = activeTab === tab.id;
+        <StaggerGrid className="mt-8 grid gap-4 md:grid-cols-3">
+          {PROBLEM_SOLUTION.map((item) => {
+            const Icon = item.icon;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  "relative rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
-                  isActive
-                    ? "text-white"
-                    : "border border-border bg-card text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
-                )}
-              >
-                {isActive && (
-                  <motion.span
-                    layoutId="docs-client-pill"
-                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className="absolute inset-0 rounded-lg bg-sky-600 shadow-sm"
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-1.5">
-                  {tab.label}
-                  {tab.format === "toml" && (
-                    <span
-                      className={cn(
-                        "rounded px-1 font-mono text-[9px] uppercase",
-                        isActive ? "bg-white/20 text-white" : "bg-muted text-foreground"
-                      )}
-                    >
-                      toml
-                    </span>
-                  )}
-                </span>
-              </button>
+              <StaggerItem key={item.solution}>
+                <Card className="h-full border-border bg-card">
+                  <CardHeader>
+                    <div className="flex items-center gap-2.5">
+                      <Icon aria-hidden="true" className={cn("h-4 w-4 shrink-0", item.accent)} />
+                      <span className="text-xs font-medium text-muted-foreground line-through">
+                        {item.problem}
+                      </span>
+                    </div>
+                    <CardTitle className="pt-2 text-base font-semibold text-foreground">
+                      {item.solution}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-sm leading-relaxed text-muted-foreground">{item.desc}</p>
+                  </CardContent>
+                </Card>
+              </StaggerItem>
             );
           })}
-        </div>
+        </StaggerGrid>
+      </section>
 
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={current.id}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.16 }}
-            className="mt-4 grid gap-4 md:grid-cols-2"
+      <Separator />
+
+      {/* 03 ┬╖ Capabilities */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Capabilities
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              Built for real engineering workflows
+            </h2>
+            <p className="mt-1.5 text-sm text-muted-foreground">
+              11 modular built-in servers plus gateway orchestrationΓÇöall discoverable on demand.
+            </p>
+          </div>
+          <Link
+            href="/docs/servers"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
           >
-            <div className="space-y-4">
-              <CodeBlock
-                label={`Generate Guide (${current.label})`}
-                language="powershell"
-                code={current.cmd}
-              />
-              <Card className="border-border bg-card">
-                <CardHeader className="pb-2">
-                  <CardTitle className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Config File Locations (Windows)
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <ul className="space-y-1.5 font-mono text-[11px] text-foreground">
-                    {current.paths.map((p) => (
-                      <li key={p} className="break-all">
-                        • {p}
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="border-t border-border pt-3">
-                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Setup &amp; Restart
-                    </p>
-                    <ol className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
-                      {current.instructions.map((line, i) => (
-                        <li key={line}>
-                          {i + 1}. {line}
-                        </li>
+            Browse all 11 servers
+            <ArrowRight aria-hidden="true" className="h-4 w-4" />
+          </Link>
+        </SectionReveal>
+
+        <StaggerGrid className="mt-8 grid gap-4 md:grid-cols-2">
+          {CAPABILITY_GROUPS.map((group) => {
+            const Icon = group.icon;
+            return (
+              <StaggerItem key={group.title}>
+                <Card className="flex h-full flex-col justify-between border-border bg-card">
+                  <CardHeader>
+                    <div className="flex items-center gap-2.5">
+                      <div className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted text-foreground">
+                        <Icon aria-hidden="true" className="h-4 w-4" />
+                      </div>
+                      <CardTitle className="text-base font-semibold text-foreground">
+                        {group.title}
+                      </CardTitle>
+                    </div>
+                    <CardDescription className="pt-2 text-sm leading-relaxed text-muted-foreground">
+                      {group.desc}
+                    </CardDescription>
+                  </CardHeader>
+
+                  <CardContent>
+                    <div className="flex flex-wrap gap-2 border-t border-border pt-3.5">
+                      {group.servers.map((slug) => {
+                        const meta = SERVER_META[slug];
+                        if (!meta) return null;
+                        return (
+                          <Link
+                            key={slug}
+                            href={`/docs/servers/${slug}`}
+                            className="inline-flex items-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition hover:border-sky-500/60 hover:text-sky-600 dark:hover:text-sky-400"
+                          >
+                            {meta.name}
+                          </Link>
+                        );
+                      })}
+                      {group.metaTools?.map((tool) => (
+                        <code
+                          key={tool}
+                          className="rounded-md border border-border bg-muted px-2 py-1 font-mono text-[11px] text-foreground"
+                        >
+                          {tool}
+                        </code>
                       ))}
-                    </ol>
+                    </div>
+                  </CardContent>
+                </Card>
+              </StaggerItem>
+            );
+          })}
+        </StaggerGrid>
+
+        <SectionReveal
+          delay={0.08}
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-5 py-3.5"
+        >
+          <div className="flex items-center gap-2.5 text-sm text-foreground">
+            <Plug aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              Bring your own stdio MCP servers (
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">npx</code>,{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">uvx</code>,{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">python</code>) with{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs font-semibold">
+                mws mcp add
+              </code>
+              .
+            </span>
+          </div>
+          <Link
+            href="/docs/cli/mcp"
+            className="text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+          >
+            Docs ΓåÆ
+          </Link>
+        </SectionReveal>
+      </section>
+
+      <Separator />
+
+      {/* 04 ┬╖ Interactive MWS Walkthrough */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="mb-6 max-w-2xl">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+            Interactive MWS walkthrough
+          </p>
+          <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            How a request flows through MWS
+          </h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Explore how MWS discovers tools, applies authorization, executes requests, and returns
+            results.
+          </p>
+        </SectionReveal>
+
+        <SectionReveal delay={0.05}>
+          <Tabs defaultValue="flow" className="w-full">
+            <TabsList className="mb-4">
+              <TabsTrigger value="flow">Request Lifecycle</TabsTrigger>
+              <TabsTrigger value="cli">Example mws Output</TabsTrigger>
+            </TabsList>
+            <TabsContent value="flow">
+              <InteractiveRequestFlow />
+            </TabsContent>
+            <TabsContent value="cli">
+              <MwsTerminalBanner />
+            </TabsContent>
+          </Tabs>
+        </SectionReveal>
+      </section>
+
+      <Separator />
+
+      {/* 04b ┬╖ Real-World Engineering Workflows */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="max-w-2xl">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            Illustrative workflow patterns
+          </p>
+          <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            What agents can run with MWS
+          </h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Illustrative examples showing how agents combine multiple MCP servers in one
+            conversation under explicit policy boundaries (not live recorded runs).
+          </p>
+        </SectionReveal>
+
+        <StaggerGrid className="mt-8 grid gap-4 md:grid-cols-2">
+          {WORKFLOW_EXAMPLES.map((wf) => (
+            <StaggerItem key={wf.title}>
+              <Card className="h-full border-border bg-card">
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="text-base font-semibold text-foreground">
+                      {wf.title}
+                    </CardTitle>
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      {wf.stack}
+                    </Badge>
                   </div>
+                  <p className="pt-1 text-xs font-medium italic text-foreground">
+                    &ldquo;{wf.request}&rdquo;
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  <p className="text-xs leading-relaxed text-muted-foreground">{wf.detail}</p>
+                  <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
+                    <strong className="text-foreground">Boundary:</strong> {wf.boundary}
+                  </p>
                 </CardContent>
               </Card>
-            </div>
-            <CodeBlock
-              label={`Client Config (${current.label} · ${current.format.toUpperCase()})`}
-              language={current.format}
-              code={current.snippet}
-            />
-          </motion.div>
-        </AnimatePresence>
-        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-          If your desktop AI app can&apos;t find{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">mws</code> on
-          PATH, run{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-sky-600 dark:text-sky-400">
-            {current.cmd}
-          </code>{" "}
-          to print a copy-paste snippet with your exact full{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">python.exe</code>{" "}
-          path.
-        </p>
-      </section>
-
-      {/* First 5 minutes milestone */}
-      <section className="mt-16">
-        <Badge
-          variant="outline"
-          className="mb-2 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-        >
-          First milestone
-        </Badge>
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Your first five minutes with MWS
-        </h2>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {FIRST_FIVE_MINUTES.map((item) => (
-            <Card key={item.step} className="border-border bg-card">
-              <CardHeader className="pb-2">
-                <span className="font-mono text-[11px] font-semibold text-muted-foreground">
-                  {item.step}. {item.title}
-                </span>
-                <code className="mt-1.5 block rounded border border-border bg-muted px-2 py-1 font-mono text-xs text-foreground">
-                  {item.code}
-                </code>
-              </CardHeader>
-              <CardContent>
-                <p className="text-xs leading-relaxed text-muted-foreground">{item.note}</p>
-              </CardContent>
-            </Card>
+            </StaggerItem>
           ))}
-        </div>
-        <Card className="mt-4 border-sky-500/30 bg-sky-500/5">
-          <CardContent className="flex items-start gap-3 pt-5 text-sm">
-            <CheckCircle2
-              aria-hidden="true"
-              className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
-            />
-            <div className="space-y-1">
-              <p className="font-semibold text-foreground">Try your first request</p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Ask your connected AI assistant:{" "}
-                <em className="font-medium text-foreground">
-                  &ldquo;Use MWS to list the available MCP servers and explain what each one can
-                  do.&rdquo;
-                </em>
-              </p>
-            </div>
-          </CardContent>
-        </Card>
+        </StaggerGrid>
+          <div className="mt-6">
+            <Link
+              href="/docs/demos"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+            >
+              Inspect real captured MWS outputs (Git, Explorer, TSC, DB &amp; guardrails)
+              <ArrowRight aria-hidden="true" className="h-4 w-4" />
+            </Link>
+          </div>
       </section>
 
-      {/* Configuration Layout */}
-      <section className="mt-14">
-        <div className="flex items-center gap-2">
-          <FolderTree className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-          <h2 className="text-2xl font-bold tracking-tight text-foreground">
-            Configuration &amp; State Layout
-          </h2>
-        </div>
-        <div className="mt-5">
-          <CodeBlock
-            label="User & Project Directories"
-            language="text"
-            code={`%USERPROFILE%\\.mcp-win-stdio\\
-├── config.json            # Global user preferences & settings
-├── foreign_mcp.json       # External stdio MCP server definitions
-├── plugins\\               # Custom standalone Python MCP scripts
-└── logs\\
-    └── audit.jsonl        # Gateway audit logs
+      <Separator />
 
-<project-root>\\.mws\\
-├── config.json            # Workspace-scoped overrides
-└── reports\\
-    └── engineering\\       # Paired Markdown & JSON evidence reports`}
+      {/* 05 ┬╖ Trust & Boundaries */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div className="max-w-2xl">
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Trust &amp; boundaries
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              Clear security controlsΓÇöand honest limits
+            </h2>
+          </div>
+          <Link
+            href="/docs/security"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+          >
+            Security model
+            <ArrowRight aria-hidden="true" className="h-4 w-4" />
+          </Link>
+        </SectionReveal>
+
+        <StaggerGrid className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {TRUST_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <StaggerItem key={item.title}>
+                <Card className="h-full border-border bg-card">
+                  <CardHeader>
+                    <Icon
+                      aria-hidden="true"
+                      className="h-4 w-4 text-sky-600 dark:text-sky-400"
+                    />
+                    <CardTitle className="pt-2 text-sm font-semibold text-foreground">
+                      {item.title}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{item.desc}</p>
+                  </CardContent>
+                </Card>
+              </StaggerItem>
+            );
+          })}
+        </StaggerGrid>
+
+        <SectionReveal
+          delay={0.08}
+          className="mt-4 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-5 py-4 text-sm"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
           />
-        </div>
+          <p className="leading-relaxed text-foreground">
+            <strong className="font-semibold">Honest boundary:</strong> Separate child processes
+            and session-scoped contexts improve safety and cleanup, but do{" "}
+            <strong>not</strong> provide OS-level tenant isolation or kernel sandboxing. Treat
+            remote <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">read_write</code>{" "}
+            access accordingly.{" "}
+            <Link
+              href="/docs/architecture"
+              className="font-medium text-sky-600 hover:underline dark:text-sky-400"
+            >
+              Read architecture details ΓåÆ
+            </Link>
+          </p>
+        </SectionReveal>
+        <SectionReveal
+          delay={0.1}
+          className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-xs"
+        >
+          <span className="mr-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Project health
+          </span>
+          {HEALTH_LINKS.map((link) => (
+            <a
+              key={link.label}
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 font-medium text-foreground transition hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400"
+            >
+              {link.label}
+              <ExternalLink aria-hidden="true" className="h-3 w-3 opacity-60" />
+            </a>
+          ))}
+        </SectionReveal>
       </section>
 
-      {/* Troubleshooting */}
-      <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">Troubleshooting</h2>
-        <div className="mt-5 grid gap-4 md:grid-cols-3">
-          <Card className="border-border bg-card">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold text-foreground">
-                &quot;mws&quot; is not recognized
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Run{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
-                  python -m mcp_win_stdio doctor --fix-path
-                </code>{" "}
-                and restart your terminal or IDE so Windows User PATH refreshes.
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-border bg-card">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold text-foreground">
-                Server shows [Not installed]
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Built-in servers are independently packaged. Install only what you need with{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
-                  mws install &lt;server&gt;
-                </code>
-                .
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-border bg-card">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold text-foreground">
-                Third-party server blocked remotely
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Remote tunnels default to safe{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
-                  read_only
-                </code>{" "}
-                mode, so unverified third-party capabilities stay blocked unless you explicitly opt
-                in.
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      </section>
+      <Separator />
 
-      <div className="mt-14 flex flex-wrap items-center gap-3 border-t border-border pt-8">
-        <Link
-          href="/cli"
-          className={cn(
-            buttonVariants({ size: "default" }),
-            "gap-2 bg-sky-600 text-white hover:bg-sky-500"
-          )}
-        >
-          Explore mws Commands
-          <ArrowRight className="h-4 w-4" />
-        </Link>
-        <Link href="/servers" className={buttonVariants({ variant: "outline" })}>
-          Browse Built-in Servers
-        </Link>
-        <a
-          href={`${SITE_INFO.githubUrl}/blob/main/docs/tunnel-and-remote-access.md`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          Remote Tunnel Guide
-        </a>
-        <a
-          href={`${SITE_INFO.githubUrl}/blob/main/docs/project_auto_config_guide.md`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          Auto-Config Guide
-        </a>
-        <a
-          href={`${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          Changelog
-        </a>
-      </div>
+      {/* 06 ┬╖ Developer Onboarding */}
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+              Quick onboarding
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              From install to first task in three steps
+            </h2>
+          </div>
+          <Link
+            href="/docs/cli"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+          >
+            Full CLI reference
+            <ArrowRight aria-hidden="true" className="h-4 w-4" />
+          </Link>
+        </SectionReveal>
+
+        <StaggerGrid className="mt-8 grid gap-4 md:grid-cols-3">
+          {ONBOARDING_STEPS.map((item) => (
+            <StaggerItem key={item.step}>
+              <Card className="flex h-full flex-col justify-between border-border bg-card">
+                <CardHeader>
+                  <span className="font-mono text-xs font-semibold text-muted-foreground">
+                    STEP {item.step}
+                  </span>
+                  <CardTitle className="pt-1 text-base font-semibold text-foreground">
+                    {item.title}
+                  </CardTitle>
+                  <code className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs font-medium text-foreground">
+                    <Terminal aria-hidden="true" className="h-3.5 w-3.5 opacity-70" />
+                    {item.cmd}
+                  </code>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground">{item.desc}</p>
+                  <Link
+                    href={item.href}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {item.cta}
+                    <ArrowRight aria-hidden="true" className="h-3 w-3" />
+                  </Link>
+                </CardContent>
+              </Card>
+            </StaggerItem>
+          ))}
+        </StaggerGrid>
+      </section>
     </div>
   );
 }

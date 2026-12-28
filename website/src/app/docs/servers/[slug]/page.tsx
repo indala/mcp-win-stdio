@@ -36,7 +36,7 @@ export async function generateMetadata({
     title: `${data.meta.name} MCP Server`,
     description: `${data.meta.shortDesc} Package: ${data.generated.pkg}. Full capability & parameter reference.`,
     alternates: {
-      canonical: `/servers/${slug}`,
+      canonical: `/docs/servers/${slug}`,
     },
   };
 }
@@ -57,7 +57,7 @@ export default async function ServerDetailPage({
   return (
     <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
       <Link
-        href="/servers"
+        href="/docs/servers"
         className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-sky-300"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
@@ -81,7 +81,7 @@ export default async function ServerDetailPage({
         </div>
 
         <Link
-          href="/cli/guide"
+          href="/docs/cli/guide"
           className="inline-flex w-fit items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/70 px-4 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/50"
         >
           Connect via mws guide
@@ -189,7 +189,7 @@ export default async function ServerDetailPage({
               return (
                 <Link
                   key={relSlug}
-                  href={`/servers/${relSlug}`}
+                  href={`/docs/servers/${relSlug}`}
                   className="card card-hover flex items-center justify-between p-4"
                 >
                   <div>

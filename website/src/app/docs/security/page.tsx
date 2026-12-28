@@ -20,7 +20,7 @@ export const metadata: Metadata = {
   description:
     "Security model, permission ceilings, tool scope filters, session isolation, secret redaction, explicit limitations, and mws tunnel OAuth 2.0 PKCE + TOTP MFA.",
   alternates: {
-    canonical: "/security",
+    canonical: "/docs/security",
   },
 };
 

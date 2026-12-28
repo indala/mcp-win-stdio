@@ -47,7 +47,7 @@ export default function ServersPage() {
       </div>
 
       {/* Unified Gateway (12th server) callout */}
-      <div className="mt-10 flex flex-col items-start justify-between gap-4 rounded-2xl border border-sky-500/25 bg-sky-500/[0.05] p-5 sm:flex-row sm:items-center">
+      <div className="mt-10 flex flex-col items-start justify-between gap-4 rounded-2xl border border-sky-500/25 bg-sky-500/5 p-5 sm:flex-row sm:items-center">
         <div>
           <div className="flex items-center gap-2">
             <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-sky-300">
@@ -63,7 +63,7 @@ export default function ServersPage() {
           </p>
         </div>
         <Link
-          href="/architecture#meta-tools"
+          href="/docs/architecture#meta-tools"
           className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20"
         >
           View meta-tools
@@ -125,7 +125,7 @@ export default function ServersPage() {
           return (
             <Link
               key={srv.slug}
-              href={`/servers/${srv.slug}`}
+              href={`/docs/servers/${srv.slug}`}
               className="card card-hover group flex flex-col justify-between p-6"
             >
               <div>
@@ -184,14 +184,14 @@ export default function ServersPage() {
             </p>
             <div className="mt-4 flex flex-wrap gap-3">
               <Link
-                href="/cli/mcp"
+                href="/docs/cli/mcp"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
               >
                 Read mws mcp reference
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
               <Link
-                href="/architecture"
+                href="/docs/architecture"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-400/50"
               >
                 How the Gateway Works

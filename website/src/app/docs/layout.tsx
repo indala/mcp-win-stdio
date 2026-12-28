@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Get Started & Client Setup",
+  title: "Documentation",
   description:
-    "Install mcp-win-stdio on Windows, run mws doctor, configure VS Code, GitHub Copilot CLI, Claude, Codex (TOML), Gemini, Cursor, Windsurf, Kiro, or OpenCode, and run your first task.",
+    "Overview, setup guides, built-in MCP servers, CLI commands, architecture, security model, and real captured demos for mcp-win-stdio.",
   alternates: {
     canonical: "/docs",
   },

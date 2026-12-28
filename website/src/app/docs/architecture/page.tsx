@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   description:
     "How mcp-win-stdio (MWS) works: single-gateway orchestration, on-demand discovery, separate child processes, session-scoped context, workflows, and engineering reports.",
   alternates: {
-    canonical: "/architecture",
+    canonical: "/docs/architecture",
   },
 };
 
@@ -214,7 +214,7 @@ export default function ArchitecturePage() {
             </p>
           </div>
           <Link
-            href="/cli#runtime-entrypoints"
+            href="/docs/cli#runtime-entrypoints"
             className="inline-flex items-center gap-1 text-sm font-medium text-sky-400 hover:text-sky-300"
           >
             Gateway entrypoints
@@ -275,14 +275,14 @@ export default function ArchitecturePage() {
       {/* Next links */}
       <div className="mt-16 flex flex-wrap gap-3 border-t border-slate-800 pt-8">
         <Link
-          href="/servers"
+          href="/docs/servers"
           className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
         >
           Browse Built-in Servers
           <ArrowRight className="h-4 w-4" />
         </Link>
         <Link
-          href="/security"
+          href="/docs/security"
           className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-sky-400/60"
         >
           Security &amp; Remote Access

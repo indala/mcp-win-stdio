@@ -1,18 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, JetBrains_Mono, Space_Grotesk, Geist } from "next/font/google";
+import { JetBrains_Mono, Space_Grotesk, Geist } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 import { MotionProvider, ScrollProgressBar } from "@/components/MotionPrimitives";
 import { SITE_INFO } from "@/data/mws";
 import { cn } from "@/lib/utils";
 
-const geist = Geist({subsets:['latin'],variable:'--font-sans'});
-
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-});
+const geist = Geist({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
@@ -81,7 +75,7 @@ export default function RootLayout({
       data-theme="light"
       data-scroll-behavior="smooth"
       suppressHydrationWarning
-      className={cn(inter.variable, spaceGrotesk.variable, jetbrainsMono.variable, "font-sans", geist.variable)}
+      className={cn(geist.variable, spaceGrotesk.variable, jetbrainsMono.variable, "font-sans")}
     >
       <head>
         <script
