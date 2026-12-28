@@ -2,8 +2,8 @@
   "generatedFrom": "docs/tools-reference.md",
   "version": "0.6.2",
   "totalServers": 11,
-  "totalDeclaredTools": 253,
-  "totalParsedTools": 253,
+  "totalDeclaredTools": 255,
+  "totalParsedTools": 255,
   "servers": [
     {
       "slug": "git",
@@ -953,7 +953,7 @@
       "slug": "explorer",
       "pkg": "mcp-win-stdio-explorer",
       "title": "Workspace Explorer MCP",
-      "declaredTools": 16,
+      "declaredTools": 18,
       "categories": [
         {
           "name": "Token-Safe Directory Navigation",
@@ -1048,12 +1048,26 @@
               "note": "file creation, overwrite, or append at the supplied host path"
             }
           ]
+        },
+        {
+          "name": "Structured Replacement (Mutating)",
+          "summary": "`replace_text` (find and replace text or multi-line sentences across files, with preview diffs by default), `replace_symbol` (AST-aware replacement of Python and TypeScript/JavaScript declarations, with syntax validation and preview diffs by default).",
+          "tools": [
+            {
+              "name": "replace_text",
+              "note": "find and replace text or multi-line sentences across files, with preview diffs by default"
+            },
+            {
+              "name": "replace_symbol",
+              "note": "AST-aware replacement of Python and TypeScript/JavaScript declarations, with syntax validation and preview diffs by default"
+            }
+          ]
         }
       ],
       "notes": [
         "Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox."
       ],
-      "parsedTools": 16
+      "parsedTools": 18
     },
     {
       "slug": "tsc",

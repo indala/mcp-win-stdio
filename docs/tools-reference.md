@@ -1,8 +1,8 @@
 # Complete MCP Servers & Tools Reference
 
-The 11 built-in child servers provide **253 tools** across independently published PyPI packages. The Unified Gateway (`mws server`) exposes 18 meta-tools separately, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside them.
+This file is the canonical inventory of built-in child servers and their tools. The website catalog and generated tool counts are derived from this reference. The Unified Gateway (`mws server`) exposes a separate discovery and execution interface, and user-configured foreign MCP proxies (`~/.mcp-win-stdio/foreign_mcp.json`) are proxied on demand alongside the built-in servers.
 
-You do not need to load all 253 child-tool schemas at once. Start with `list_servers` or `search_tools`, inspect a matching tool with `describe_tool`, then call it through `call_tool`. The gateway count describes its own meta-tools; it does not include child-server tools or tools from foreign MCPs.
+You do not need to load every child-tool schema at once. Start with `list_servers` or `search_tools`, inspect a matching tool with `describe_tool`, then call it through `call_tool`. Gateway tools are separate from child-server tools and tools provided by foreign MCPs.
 
 ---
 
@@ -69,12 +69,13 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 * **Precision Editing & Transactions (v2)**: `inspect_document`, `find_text`, `format_paragraph`, `format_text_range`, `replace_text_range`, `insert_paragraph_at`, `delete_paragraph`, `move_paragraphs`, `edit_hyperlink`, `apply_document_edits`.
 * **Inspection & Conversion**: `read_word_document`, `search_word_document`, `get_document_outline`, `get_document_metadata`, `get_headers_and_footers`, `inspect_revisions_and_comments`, `export_to_pdf` (Word COM automation).
 
-### 6. Workspace Explorer MCP (`mcp-win-stdio-explorer`) — 16 Tools
+### 6. Workspace Explorer MCP (`mcp-win-stdio-explorer`) — 18 Tools
 * **Token-Safe Directory Navigation**: `list_dir`, `get_directory_tree` (collapses heavy dependencies like `node_modules`, `.next`, `dist`, `.git`), `workspace_summary`, `export_tree_to_file`.
 * **Fast Search**: `find_files` (glob matching), `fuzzy_find` (RapidFuzz typo-tolerant filename searching), `grep_search` (in-file regex grep with context windows).
 * **Code Intelligence**: `get_code_outline` (AST extraction of Python classes/functions and JS/TS signatures), `get_file_info`, `find_symbol`, `get_code_stats`, `find_duplicate_files`.
 * **Content Access**: `read_file` (windowed line slicing with binary protection), `read_head_tail`.
 * **File Authoring (Mutating)**: `replace_in_file` (exact contiguous text replacement), `write_file` (file creation, overwrite, or append at the supplied host path).
+* **Structured Replacement (Mutating)**: `replace_text` (find and replace text or multi-line sentences across files, with preview diffs by default), `replace_symbol` (AST-aware replacement of Python and TypeScript/JavaScript declarations, with syntax validation and preview diffs by default).
 
 Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox.
 

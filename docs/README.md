@@ -6,7 +6,7 @@ New to MWS? Start with the [main README](../README.md) for the quick install, or
 
 - [Getting Started & Client Setup](https://mcp-win-stdio.vercel.app/docs/getting-started)
 - [CLI Reference & Interactive Simulators](https://mcp-win-stdio.vercel.app/docs/cli) (`mws tunnel`, `config`, `mcp`, `install`, `uninstall`)
-- [Built-in Servers & 253 Tools Catalog](https://mcp-win-stdio.vercel.app/docs/servers)
+- [Built-in Servers & Tools Catalog](https://mcp-win-stdio.vercel.app/docs/servers)
 - [Architecture Overview](https://mcp-win-stdio.vercel.app/docs/architecture) & [Security Guide](https://mcp-win-stdio.vercel.app/docs/security)
 
 ## Deep Repository Guides
@@ -20,7 +20,7 @@ New to MWS? Start with the [main README](../README.md) for the quick install, or
 | Read the deep gateway architecture specification | [Architecture spec](./architecture.md) |
 | Move data between Excel and databases | [Excel-DB guide](./excel_db_mcp.md) |
 
-The 11 built-in child servers provide **253 tools**. The gateway exposes **18 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.
+The built-in server catalog and its tool inventory are maintained in the [complete tools reference](./tools-reference.md). The gateway provides a separate discovery and execution interface, while configured foreign MCP servers can add further tools.
 
 ## Package and Application References
 

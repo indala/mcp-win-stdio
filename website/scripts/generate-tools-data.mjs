@@ -142,8 +142,29 @@ for (const line of lines) {
 
 if (currentServer) servers.push(currentServer);
 
+const seenSlugs = new Set();
+const seenPackages = new Set();
 for (const srv of servers) {
+  if (seenSlugs.has(srv.slug)) {
+    throw new Error(`Duplicate server slug in tools reference: ${srv.slug}`);
+  }
+  if (seenPackages.has(srv.pkg)) {
+    throw new Error(`Duplicate package in tools reference: ${srv.pkg}`);
+  }
+  seenSlugs.add(srv.slug);
+  seenPackages.add(srv.pkg);
+
   srv.parsedTools = srv.categories.reduce((acc, c) => acc + c.tools.length, 0);
+  if (srv.parsedTools !== srv.declaredTools) {
+    throw new Error(
+      `Tool count mismatch for ${srv.pkg}: heading declares ${srv.declaredTools}, ` +
+        `but the reference lists ${srv.parsedTools}. Update docs/tools-reference.md.`,
+    );
+  }
+}
+
+if (servers.length === 0) {
+  throw new Error('No built-in servers were found in docs/tools-reference.md.');
 }
 
 const totalDeclared = servers.reduce((acc, s) => acc + s.declaredTools, 0);

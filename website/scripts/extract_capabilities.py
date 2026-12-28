@@ -14,6 +14,7 @@ PACKAGES_DIR = REPO_ROOT / "packages"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 OUT_DIR = Path(__file__).resolve().parents[1] / "src" / "data" / "generated"
 OUT_CAPABILITIES = OUT_DIR / "capabilities.json"
+OUT_CATALOG = OUT_DIR / "tools-catalog.json"
 OUT_RELEASE = OUT_DIR / "release.json"
 
 
@@ -168,6 +169,37 @@ def main() -> None:
         }
         total_extracted += len(found)
         print(f"  - {slug.ljust(10)} extracted {len(found):2d} documented capabilities")
+
+    if not OUT_CATALOG.exists():
+        raise SystemExit(
+            f"[ERROR] Missing {OUT_CATALOG}; run generate-tools-data.mjs first."
+        )
+
+    catalog = json.loads(OUT_CATALOG.read_text(encoding="utf-8"))
+    catalog_servers = {server["slug"]: server for server in catalog.get("servers", [])}
+    if set(result) != set(catalog_servers):
+        missing_from_source = sorted(set(catalog_servers) - set(result))
+        missing_from_reference = sorted(set(result) - set(catalog_servers))
+        raise SystemExit(
+            "[ERROR] Server inventory mismatch between docs/tools-reference.md "
+            f"and package source. Missing source={missing_from_source}; "
+            f"missing reference={missing_from_reference}."
+        )
+
+    for slug, server in catalog_servers.items():
+        documented = {
+            tool["name"]
+            for category in server.get("categories", [])
+            for tool in category.get("tools", [])
+        }
+        implemented = {item["name"] for item in result[slug]["items"]}
+        if documented != implemented:
+            raise SystemExit(
+                f"[ERROR] Tool inventory mismatch for {slug}: "
+                f"missing from docs={sorted(implemented - documented)}; "
+                f"not found in source={sorted(documented - implemented)}. "
+                "Update docs/tools-reference.md or the package implementation."
+            )
 
     version = read_pyproject_version()
     OUT_DIR.mkdir(parents=True, exist_ok=True)

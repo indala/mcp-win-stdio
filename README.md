@@ -14,7 +14,7 @@ mcp-name: io.github.indala/mcp-win-stdio
 
 ## Why MWS?
 
-- **Eliminate tool bloat:** Expose 18 compact gateway meta-tools so agents search, describe, and invoke only the child tools they need instead of loading all 253+ schemas upfront.
+- **Eliminate tool bloat:** Expose a compact gateway interface so agents search, describe, and invoke only the child tools they need instead of loading every server schema upfront.
 - **Configure once, use everywhere:** Store server registries, database/SSH profiles, and foreign MCP definitions in `~/.mcp-win-stdio/` and `./.mws/` rather than duplicating secrets across client JSON files.
 - **Windows-native process lifecycle:** Spawn child stdio servers lazily, pool active processes, reap idle workers, and terminate process trees cleanly via Windows Job Objects.
 - **Built-in & foreign MCP servers:** Combine 11 modular built-in servers (`terminal`, `git`, `explorer`, `db`, `excel`, `word`, `ssh`, `tsc`, `rag`, `excel-db`, `arch`) with external stdio MCP servers (`npx`, `uvx`, `node`, `python`) and custom Python plugins.
@@ -62,7 +62,7 @@ Interactive dual-view documentation (**User View** interactive terminal menus + 
 | :--- | :--- |
 | Getting Started & Client Setup | [Getting Started Guide](https://mcp-win-stdio.vercel.app/docs/getting-started) |
 | CLI Reference & Interactive Simulators | [CLI Documentation](https://mcp-win-stdio.vercel.app/docs/cli) · [`mws tunnel` Simulator](https://mcp-win-stdio.vercel.app/docs/cli/tunnel) |
-| Built-in Servers & 253 Tools Catalog | [Servers & Tools Catalog](https://mcp-win-stdio.vercel.app/docs/servers) · [Markdown Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md) |
+| Built-in Servers & Tools Catalog | [Servers & Tools Catalog](https://mcp-win-stdio.vercel.app/docs/servers) · [Markdown Tools Reference](https://github.com/indala/mcp-win-stdio/blob/main/docs/tools-reference.md) |
 | Architecture & Gateway Meta-Tools | [Architecture Guide](https://mcp-win-stdio.vercel.app/docs/architecture) · [Deep Spec](https://github.com/indala/mcp-win-stdio/blob/main/docs/architecture.md) |
 | Security, Permissions & Remote Tunnels | [Security Guide](https://mcp-win-stdio.vercel.app/docs/security) · [Threat Model](https://github.com/indala/mcp-win-stdio/blob/main/docs/security-architecture.md) · [Tunnel Guide](https://github.com/indala/mcp-win-stdio/blob/main/docs/tunnel-and-remote-access.md) |
 | Repository Docs Index | [`docs/README.md`](https://github.com/indala/mcp-win-stdio/blob/main/docs/README.md) |
