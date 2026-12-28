@@ -38,9 +38,9 @@ export function InstallTabs() {
   };
 
   return (
-    <div className="terminal-dark mx-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-700/70 bg-[#0b1120] shadow-[0_24px_80px_-24px_rgba(2,132,199,0.22)]">
+    <div className="terminal-dark mx-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-border bg-muted shadow-[0_24px_80px_-24px_rgba(2,132,199,0.22)]">
       {/* Header tabs */}
-      <div className="terminal-bar flex items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-4 py-2">
+      <div className="terminal-bar flex items-center justify-between border-b border-border bg-muted/80 px-4 py-2">
         <div className="flex items-center gap-1" role="tablist" aria-label="Package manager">
           {INSTALL_OPTIONS.map((opt) => {
             const isActive = active === opt.id;
@@ -53,15 +53,15 @@ export function InstallTabs() {
                 onClick={() => setActive(opt.id)}
                 className={`relative rounded-md px-3 py-1 font-mono text-xs font-medium transition-colors ${
                   isActive
-                    ? "text-sky-300"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "text-accent-text"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {isActive && (
                   <motion.span
                     layoutId="install-active-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className="absolute inset-0 rounded-md bg-sky-500/20 ring-1 ring-inset ring-sky-400/40"
+                    className="absolute inset-0 rounded-md bg-accent-text/20 ring-1 ring-inset ring-accent-text/40"
                   />
                 )}
                 <span className="relative z-10">{opt.label}</span>
@@ -69,13 +69,13 @@ export function InstallTabs() {
             );
           })}
         </div>
-        <span className="font-mono text-[11px] text-slate-500">PowerShell · CMD</span>
+        <span className="font-mono text-[11px] text-muted-foreground">PowerShell · CMD</span>
       </div>
 
       {/* Main command */}
       <div className="flex items-center justify-between gap-3 px-4 py-4 sm:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto font-mono text-sm sm:text-[15px]">
-          <span aria-hidden="true" className="select-none font-semibold text-emerald-400">
+          <span aria-hidden="true" className="select-none font-semibold text-success">
             &gt;
           </span>
           <AnimatePresence mode="wait">
@@ -86,7 +86,7 @@ export function InstallTabs() {
               exit={{ opacity: 0, y: -5 }}
               transition={{ duration: 0.16 }}
               translate="no"
-              className="whitespace-nowrap text-slate-100"
+              className="whitespace-nowrap text-foreground"
             >
               {current.cmd}
             </motion.code>
@@ -96,10 +96,10 @@ export function InstallTabs() {
           type="button"
           onClick={() => copy(current.cmd, "main")}
           aria-label={`Copy ${current.cmd}`}
-          className="terminal-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-900 text-slate-400 transition hover:border-sky-400/60 hover:text-sky-300"
+          className="terminal-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground transition hover:border-accent-text/60 hover:text-accent-text"
         >
           {copied === "main" ? (
-            <Check aria-hidden="true" className="h-4 w-4 text-emerald-400" />
+            <Check aria-hidden="true" className="h-4 w-4 text-success" />
           ) : (
             <Copy aria-hidden="true" className="h-4 w-4" />
           )}
@@ -107,17 +107,17 @@ export function InstallTabs() {
       </div>
 
       {/* Secondary / full suite row */}
-      <div className="terminal-footer flex flex-col justify-between gap-2 border-t border-slate-800/80 bg-slate-950/60 px-4 py-2.5 sm:flex-row sm:items-center sm:px-5">
-        <p className="text-[11px] text-slate-400">{current.hint}</p>
+      <div className="terminal-footer flex flex-col justify-between gap-2 border-t border-border bg-muted/60 px-4 py-2.5 sm:flex-row sm:items-center sm:px-5">
+        <p className="text-[11px] text-muted-foreground">{current.hint}</p>
         <button
           type="button"
           onClick={() => copy(current.full, "extra")}
           aria-live="polite"
-          className="terminal-btn inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/90 px-2.5 py-1 font-mono text-[11px] text-slate-300 transition hover:border-sky-400/50 hover:text-sky-300"
+          className="terminal-btn inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted/90 px-2.5 py-1 font-mono text-[11px] text-foreground transition hover:border-accent-text/50 hover:text-accent-text"
         >
           {copied === "extra" ? (
             <>
-              <Check aria-hidden="true" className="h-3 w-3 text-emerald-400" />
+              <Check aria-hidden="true" className="h-3 w-3 text-success" />
               Copied
             </>
           ) : (

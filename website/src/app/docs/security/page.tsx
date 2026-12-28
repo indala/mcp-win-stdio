@@ -28,52 +28,52 @@ export default function SecurityPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
       <div className="max-w-3xl">
-        <p className="font-mono text-xs uppercase tracking-wider text-emerald-400">
+        <p className="font-mono text-xs uppercase tracking-wider text-success">
           Security &amp; Transport
         </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+        <h1 className="mt-2 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
           Defense-in-Depth &amp; Remote Access
         </h1>
-        <p className="mt-4 text-base leading-relaxed text-slate-400">
-          MWS defaults to <strong className="text-slate-200">local-first stdio</strong> with zero
+        <p className="mt-4 text-base leading-relaxed text-muted-foreground">
+          MWS defaults to <strong className="text-foreground">local-first stdio</strong> with zero
           open network ports. When remote access is explicitly enabled via{" "}
-          <code className="text-sky-300">mws tunnel</code>, authentication, permission ceilings,
+          <code className="text-accent-text">mws tunnel</code>, authentication, permission ceilings,
           and request-scoped filters work together at the gateway boundary.
         </p>
       </div>
 
       {/* Permission Modes */}
       <SectionReveal className="mt-12 grid gap-5 md:grid-cols-2">
-        <div className="card border-emerald-500/30 p-6">
-          <div className="flex items-center gap-2 text-emerald-400">
+        <div className="card border-success/30 p-6">
+          <div className="flex items-center gap-2 text-success">
             <ShieldCheck className="h-5 w-5" />
-            <h2 className="text-lg font-semibold text-slate-100">
-              <code className="font-mono text-emerald-300">read_only</code> Mode
+            <h2 className="text-lg font-semibold text-foreground">
+              <code className="font-mono text-success">read_only</code> Mode
             </h2>
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             Default ceiling for remote tunnels. Allows only tools classified by the gateway as safe
             reads.
           </p>
-          <ul className="mt-4 space-y-2 text-xs text-slate-300">
-            <li>• Third-party foreign MCP tools <strong className="text-emerald-300">fail closed</strong> because MWS cannot statically prove they are read-only.</li>
+          <ul className="mt-4 space-y-2 text-xs text-foreground">
+            <li>• Third-party foreign MCP tools <strong className="text-success">fail closed</strong> because MWS cannot statically prove they are read-only.</li>
             <li>• Blocks mutating child operations and write-capable workflows.</li>
           </ul>
         </div>
 
-        <div className="card border-amber-500/30 p-6">
-          <div className="flex items-center gap-2 text-amber-400">
+        <div className="card border-warning/30 p-6">
+          <div className="flex items-center gap-2 text-warning">
             <ShieldAlert className="h-5 w-5" />
-            <h2 className="text-lg font-semibold text-slate-100">
-              <code className="font-mono text-amber-300">read_write</code> Mode
+            <h2 className="text-lg font-semibold text-foreground">
+              <code className="font-mono text-warning">read_write</code> Mode
             </h2>
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             Enables mutating operations where otherwise permitted and allows foreign MCP proxy
             calls.
           </p>
-          <ul className="mt-4 space-y-2 text-xs text-slate-300">
-            <li>• Remote access in <code className="text-amber-200">read_write</code> mode strictly requires authentication.</li>
+          <ul className="mt-4 space-y-2 text-xs text-foreground">
+            <li>• Remote access in <code className="text-warning">read_write</code> mode strictly requires authentication.</li>
             <li>• Still constrained by tool scope filters and invocation-time gateway policies.</li>
           </ul>
         </div>
@@ -81,7 +81,7 @@ export default function SecurityPage() {
 
       {/* Layered Controls */}
       <section className="mt-14">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           Layered Gateway Controls
         </h2>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -153,7 +153,7 @@ export default function SecurityPage() {
               className="mt-3 inline-block font-medium underline underline-offset-4"
               style={{ color: "var(--accent-text)" }}
             >
-              Open interactive mws tunnel simulator (User View &amp; Agent View) →
+              Open interactive mws tunnel simulator →
             </a>
           </div>
         </div>
@@ -169,72 +169,72 @@ export default function SecurityPage() {
         </p>
 
         <div className="mt-6 grid gap-5 md:grid-cols-2">
-          <div className="card border-emerald-500/25 bg-emerald-500/[0.03] p-6">
-            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-emerald-400">
+          <div className="card border-success/25 bg-success/[0.03] p-6">
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-success">
               <CheckCircle2 className="h-4 w-4" />
               What MWS actively enforces
             </h3>
-            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-200">
+            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-foreground">
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                 <span>Local-first stdio transport with zero open network ports by default.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                <span>Invocation-time <code className="text-emerald-300">read_only</code> / <code className="text-emerald-300">read_write</code> ceilings and scope filters.</span>
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                <span>Invocation-time <code className="text-success">read_only</code> / <code className="text-success">read_write</code> ceilings and scope filters.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                 <span>Separate child-server processes with clean shutdown and session-scoped context.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                 <span>Authenticated remote tunnels (Bearer, OAuth 2.0 PKCE, optional DPAPI-protected TOTP MFA).</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                 <span>Secret masking for configured env values and known token formats in responses.</span>
               </li>
             </ul>
           </div>
 
-          <div className="card border-amber-500/25 bg-amber-500/[0.03] p-6">
-            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-amber-300">
+          <div className="card border-warning/25 bg-warning/[0.03] p-6">
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-warning">
               <XCircle className="h-4 w-4" />
               What MWS does not claim to do
             </h3>
-            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-300">
+            <ul className="mt-4 space-y-3 text-xs leading-relaxed text-foreground">
               <li className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 <span>Not an OS-level kernel sandbox, VM, or container boundary.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 <span>Not multi-tenant isolation between untrusted OS users—child processes run as your host user.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 <span>Cannot guarantee catching arbitrary unprefixed secrets inside free-form command output.</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <span>Cannot statically prove third-party MCP servers are read-only (so they fail closed in remote <code className="text-amber-200">read_only</code> mode).</span>
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                <span>Cannot statically prove third-party MCP servers are read-only (so they fail closed in remote <code className="text-warning">read_only</code> mode).</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <span><code className="text-slate-200">MWS_TERMINAL_ALLOWED_ROOTS</code> must be set explicitly when a terminal path allowlist is desired.</span>
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                <span><code className="text-foreground">MWS_TERMINAL_ALLOWED_ROOTS</code> must be set explicitly when a terminal path allowlist is desired.</span>
               </li>
             </ul>
           </div>
         </div>
 
-        <p className="mt-5 text-xs text-slate-400">
+        <p className="mt-5 text-xs text-muted-foreground">
           For the complete threat model and reporting instructions, see{" "}
           <a
             href={`${SITE_INFO.githubUrl}/blob/main/docs/security-architecture.md`}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-sky-300 underline hover:text-sky-200"
+            className="text-accent-text underline hover:text-accent-text"
           >
             docs/security-architecture.md
           </a>{" "}
@@ -243,7 +243,7 @@ export default function SecurityPage() {
             href={`${SITE_INFO.githubUrl}/blob/main/SECURITY.md`}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-sky-300 underline hover:text-sky-200"
+            className="text-accent-text underline hover:text-accent-text"
           >
             SECURITY.md
           </a>

@@ -153,15 +153,15 @@ export function InteractiveCliPreview() {
               onKeyDown={(e) => handleKeyDown(e, idx)}
               className={`relative inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-xs font-medium transition-colors ${
                 isActive
-                  ? "border-sky-500/60 text-sky-700 dark:text-sky-300"
-                  : "border-border bg-muted/50 text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
+                  ? "border-accent-text/60 text-accent-text "
+                  : "border-border bg-muted/50 text-muted-foreground hover:border-accent-text/40 hover:text-foreground"
               }`}
             >
               {isActive && (
                 <motion.span
                   layoutId="cli-preview-tab"
                   transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                  className="absolute inset-0 rounded-xl bg-sky-500/15"
+                  className="absolute inset-0 rounded-xl bg-accent-text/15"
                 />
               )}
               <Terminal aria-hidden="true" className="relative z-10 h-3.5 w-3.5" />
@@ -173,9 +173,9 @@ export function InteractiveCliPreview() {
 
       <p className="text-xs text-muted-foreground">{current.caption}</p>
 
-      <div className="terminal-dark overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b1120]">
-        <div className="terminal-bar flex items-center gap-2 border-b border-slate-800 bg-[#0c1220] px-4 py-2 font-mono text-[11px] text-slate-300">
-          <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-sky-400" />
+      <div className="terminal-dark overflow-hidden rounded-2xl border border-border bg-muted">
+        <div className="terminal-bar flex items-center gap-2 border-b border-border bg-muted px-4 py-2 font-mono text-[11px] text-foreground">
+          <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-accent-text" />
           Command Prompt — {current.cmd}
         </div>
         <div className="p-3 sm:p-5">
@@ -186,7 +186,7 @@ export function InteractiveCliPreview() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-slate-300 sm:text-[11.5px]"
+              className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-foreground sm:text-[11.5px]"
             >
               {current.output}
             </motion.pre>

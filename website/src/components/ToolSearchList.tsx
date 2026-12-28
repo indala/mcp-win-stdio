@@ -41,7 +41,7 @@ function inferAccessBadge(name: string): { label: string; cls: string } {
   ) {
     return {
       label: "Read",
-      cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+      cls: "border-success/30 bg-success/10 text-success",
     };
   }
   if (
@@ -56,12 +56,12 @@ function inferAccessBadge(name: string): { label: string; cls: string } {
   ) {
     return {
       label: "Destructive",
-      cls: "border-rose-500/30 bg-rose-500/10 text-rose-300",
+      cls: "border-danger/30 bg-danger/10 text-danger",
     };
   }
   return {
     label: "Write / Exec",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+    cls: "border-warning/30 bg-warning/10 text-warning",
   };
 }
 
@@ -164,18 +164,18 @@ export function ToolSearchList({
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-xl font-bold text-slate-100">
+          <h2 className="text-xl font-bold text-foreground">
             What This Server Can Do{" "}
-            <span className="font-mono text-sm font-normal text-slate-500">
+            <span className="font-mono text-sm font-normal text-muted-foreground">
               (filtered)
             </span>
           </h2>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-muted-foreground">
             Click any capability to inspect its full description and parameters. Access badges are inferred from tool names; live gateway policy is authoritative.
           </p>
         </div>
         <div className="relative w-full sm:w-72">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
             name="capability-search"
@@ -198,10 +198,10 @@ export function ToolSearchList({
               <a
                 key={cat.name}
                 href={`#${catId}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/50 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-sky-400/50 hover:text-sky-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/50 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:border-accent-text/50 hover:text-accent-text"
               >
                 {cat.name}
-                <span className="font-mono text-[10px] text-slate-500">{cat.items.length}</span>
+                <span className="font-mono text-[10px] text-muted-foreground">{cat.items.length}</span>
               </a>
             );
           })}
@@ -209,7 +209,7 @@ export function ToolSearchList({
       )}
 
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+        <div className="rounded-xl border border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
           No capabilities matched &quot;{query}&quot;.
         </div>
       ) : (
@@ -226,28 +226,28 @@ export function ToolSearchList({
                 <button
                   type="button"
                   onClick={() => toggleCat(cat.name)}
-                  className="flex w-full items-center justify-between gap-3 bg-slate-900/60 px-4 py-3 text-left transition hover:bg-slate-900"
+                  className="flex w-full items-center justify-between gap-3 bg-muted/60 px-4 py-3 text-left transition hover:bg-muted"
                 >
                   <div className="flex items-center gap-2">
                     {isOpen ? (
-                      <ChevronDown className="h-4 w-4 text-sky-400" />
+                      <ChevronDown className="h-4 w-4 text-accent-text" />
                     ) : (
-                      <ChevronRight className="h-4 w-4 text-slate-500" />
+                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
                     )}
-                    <span className="text-sm font-semibold text-slate-100">{cat.name}</span>
+                    <span className="text-sm font-semibold text-foreground">{cat.name}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="rounded-full border border-slate-700/70 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                    <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
                       {cat.items.length}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-500">
+                    <span className="font-mono text-[11px] text-muted-foreground">
                       {isOpen ? "Hide" : "Show"}
                     </span>
                   </div>
                 </button>
 
                 {isOpen && (
-                  <div className="divide-y divide-slate-800/70">
+                  <div className="divide-y divide-border">
                     {cat.items.map((item) => {
                       const badge = inferAccessBadge(item.name);
                       const isExpanded = expandedItem === item.name;
@@ -258,20 +258,20 @@ export function ToolSearchList({
                             onClick={() =>
                               setExpandedItem(isExpanded ? null : item.name)
                             }
-                            className="flex w-full flex-col justify-between gap-2 px-4 py-3.5 text-left transition hover:bg-slate-900/40 sm:flex-row sm:items-start sm:gap-4"
+                            className="flex w-full flex-col justify-between gap-2 px-4 py-3.5 text-left transition hover:bg-muted/40 sm:flex-row sm:items-start sm:gap-4"
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 {isExpanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                                 ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 )}
-                                <code className="font-mono text-xs font-semibold text-sky-300">
+                                <code className="font-mono text-xs font-semibold text-accent-text">
                                   {item.name}
                                 </code>
                               </div>
-                              <p className="mt-1 pl-5 text-xs leading-relaxed text-slate-400">
+                              <p className="mt-1 pl-5 text-xs leading-relaxed text-muted-foreground">
                                 {item.summary}
                               </p>
                             </div>
@@ -291,49 +291,49 @@ export function ToolSearchList({
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={{ opacity: 0, y: -4 }}
                                 transition={{ duration: 0.16 }}
-                                className="space-y-4 border-t border-slate-800/70 bg-slate-950/60 px-6 py-4 sm:px-9"
+                                className="space-y-4 border-t border-border bg-muted/60 px-6 py-4 sm:px-9"
                               >
-                                <p className="text-xs leading-relaxed text-slate-300">
+                                <p className="text-xs leading-relaxed text-foreground">
                                   {item.description || item.summary}
                                 </p>
 
                                 {item.parameters.length > 0 ? (
                                   <div>
-                                    <h4 className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                    <h4 className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                                       Parameters ({item.parameters.length})
                                     </h4>
-                                    <div className="overflow-x-auto rounded-lg border border-slate-800/80">
+                                    <div className="overflow-x-auto rounded-lg border border-border">
                                       <table className="w-full text-left text-xs">
                                         <thead>
-                                          <tr className="border-b border-slate-800/80 bg-slate-900/60 text-[10px] uppercase tracking-wider text-slate-400">
+                                          <tr className="border-b border-border bg-muted/60 text-[10px] uppercase tracking-wider text-muted-foreground">
                                             <th className="px-3 py-2 font-semibold">Name</th>
                                             <th className="px-3 py-2 font-semibold">Type</th>
                                             <th className="px-3 py-2 font-semibold">Default</th>
                                             <th className="px-3 py-2 font-semibold">Description</th>
                                           </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-slate-800/70">
+                                        <tbody className="divide-y divide-border">
                                           {item.parameters.map((param) => (
                                             <tr key={param.name}>
-                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-sky-300">
+                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-accent-text">
                                                 {param.name}
                                                 {param.required && (
-                                                  <span className="ml-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-1 py-0.5 text-[9px] uppercase text-rose-300">
+                                                  <span className="ml-1.5 rounded border border-danger/30 bg-danger/10 px-1 py-0.5 text-[9px] uppercase text-danger">
                                                     req
                                                   </span>
                                                 )}
                                               </td>
-                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-emerald-300">
+                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-success">
                                                 {param.type || "any"}
                                               </td>
-                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-400">
+                                              <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted-foreground">
                                                 {param.default !== undefined && param.default !== null && param.default !== ""
                                                   ? String(param.default)
                                                   : param.required
                                                     ? "—"
                                                     : "none"}
                                               </td>
-                                              <td className="px-3 py-2 leading-relaxed text-slate-300">
+                                              <td className="px-3 py-2 leading-relaxed text-foreground">
                                                 {param.description || "—"}
                                               </td>
                                             </tr>
@@ -343,7 +343,7 @@ export function ToolSearchList({
                                     </div>
                                   </div>
                                 ) : (
-                                  <p className="font-mono text-[11px] text-slate-500">
+                                  <p className="font-mono text-[11px] text-muted-foreground">
                                     No parameters.
                                   </p>
                                 )}

@@ -18,7 +18,6 @@ import {
 import { ALL_SERVERS, SERVER_META } from "@/data/servers";
 import { CLI_COMMANDS } from "@/data/cli";
 import { SITE_INFO } from "@/data/mws";
-import { PerspectiveToggle } from "@/components/PerspectiveToggle";
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -178,15 +177,6 @@ function SidebarContent({
 
   return (
     <nav aria-label="Documentation navigation" className="flex flex-col gap-5 px-3 py-5">
-      {/* Global Documentation Perspective Toggle */}
-      <div className="px-1">
-        <PerspectiveToggle
-          compact
-          layoutId={`${layoutPrefix}-perspective`}
-          label="Documentation view perspective"
-        />
-      </div>
-
       {/* 01: Getting Started */}
       <div className="space-y-1">
         <SidebarSectionHeader
@@ -441,12 +431,12 @@ function SidebarContent({
       >
         <div className="flex items-center justify-between text-[11px]">
           <span className="font-mono font-semibold" style={{ color: "var(--text)" }}>
-            v{SITE_INFO.version}
+            Python {SITE_INFO.pythonVersion}
           </span>
-          <span style={{ color: "var(--text-muted)" }}>Python {SITE_INFO.pythonVersion}</span>
+          <span style={{ color: "var(--text-muted)" }}>Windows 10/11</span>
         </div>
         <p className="mt-1 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-          11 modular servers · Windows 10/11
+          11 modular servers
         </p>
       </div>
     </nav>
@@ -493,7 +483,7 @@ export function Sidebar({ mobileOpen, onClose }: SidebarProps) {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
               onClick={onClose}
-              className="absolute inset-0 bg-slate-950/50 backdrop-blur-xs"
+              className="absolute inset-0 bg-muted/50 backdrop-blur-xs"
             />
             <motion.aside
               initial={{ x: "-100%" }}

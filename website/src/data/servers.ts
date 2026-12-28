@@ -87,7 +87,7 @@ export const SERVER_META: Record<string, ServerMeta> = {
     toolsCount: 46,
     shortDesc: "Local Git lifecycle, repo bookmarks, diffs, and GitHub CLI workflows.",
     purpose:
-      "Gives AI agents reliable local Git operations alongside authenticated GitHub CLI (`gh`) workflows for pull requests, issues, releases, and Actions runs—plus consolidated synergy workflows that combine multiple round-trips into one.",
+      "Gives AI assistants reliable local Git operations alongside authenticated GitHub CLI (`gh`) workflows for pull requests, issues, releases, and Actions runs—plus consolidated synergy workflows that combine multiple round-trips into one.",
     capabilities: [
       "Local repo init, remotes, branches, stashes, tags, worktrees, and conflict resolution",
       "Repo aliases and bookmarks for fast multi-repository switching",
@@ -144,7 +144,7 @@ export const SERVER_META: Record<string, ServerMeta> = {
     toolsCount: 37,
     shortDesc: "PostgreSQL & MySQL pooling, schema diffs, guarded queries, and DBA tools.",
     purpose:
-      "Connects AI agents to PostgreSQL and MySQL safely using named connection profiles managed via `mws config db`. Enforces lexical/token SQL checks on read-only queries, supports transactional DDL/DML with before-image undo, and automates schema diffs and health audits.",
+      "Connects AI assistants to PostgreSQL and MySQL safely using named connection profiles managed via `mws config db`. Enforces lexical/token SQL checks on read-only queries, supports transactional DDL/DML with before-image undo, and automates schema diffs and health audits.",
     capabilities: [
       "Schema exploration with cross-schema resolution, DDLs, samples, and ERD generation",
       "Hardened `read_query` and transactional `execute_query` with destructive-DDL confirmation",
@@ -259,7 +259,7 @@ export const SERVER_META: Record<string, ServerMeta> = {
     toolsCount: 12,
     shortDesc: "0ms in-memory cache, multi-project watchers, and diagnostic fix hints.",
     purpose:
-      "Eliminates slow repeated `tsc --noEmit` loops for AI agents. Maintains background TypeScript compiler watchers across multiple projects and serves cached diagnostics in near-zero time with category breakdowns and actionable fix suggestions.",
+      "Eliminates slow repeated `tsc --noEmit` loops for AI assistants. Maintains background TypeScript compiler watchers across multiple projects and serves cached diagnostics in near-zero time with category breakdowns and actionable fix suggestions.",
     capabilities: [
       "Dynamic multi-project TypeScript registry",
       "0ms in-memory cached diagnostic queries per project or file",

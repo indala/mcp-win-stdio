@@ -69,13 +69,6 @@ export function Navbar({
                 </span>
               </div>
             </Link>
-
-            <span
-              className="hidden rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] font-medium xl:inline-block"
-              style={{ color: "var(--accent-text)" }}
-            >
-              v{SITE_INFO.version}
-            </span>
           </div>
 
           <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
@@ -125,7 +118,7 @@ export function Navbar({
             href={SITE_INFO.githubUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white transition hover:bg-sky-500 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:bg-primary   "
           >
             GitHub
             <ExternalLink className="h-3 w-3" />

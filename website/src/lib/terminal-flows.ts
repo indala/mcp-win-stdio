@@ -165,12 +165,12 @@ export function createTunnelFlow(
             },
             {
               kind: "info",
-              text: `Agent equivalent: ${formatTunnelAgentCommand(s)}`,
+              text: `One-line command: ${formatTunnelAgentCommand(s)}`,
             },
           ],
           exited: true,
           annotation:
-            "Tunnel started (simulated). Copy the Agent View command above to skip this menu with --yes.",
+            "Tunnel started (simulated). Copy the one-line command above to skip this menu with --yes.",
         }),
       },
       {
@@ -601,7 +601,7 @@ export function createConfigFlow(): TerminalFlowDef<ConfigSimState> {
               text: "Opens DB profile wizard (add, test, or switch named connections in ~/.mcp-win-stdio/config.json).",
             },
           ],
-          annotation: "Direct Agent View equivalent: mws config db",
+          annotation: "Direct command: mws config db",
         }),
       },
       {
@@ -615,7 +615,7 @@ export function createConfigFlow(): TerminalFlowDef<ConfigSimState> {
               text: "Opens SSH host manager (hosts, usernames, ports, and PEM key paths).",
             },
           ],
-          annotation: "Direct Agent View equivalent: mws config ssh",
+          annotation: "Direct command: mws config ssh",
         }),
       },
       {
@@ -629,7 +629,7 @@ export function createConfigFlow(): TerminalFlowDef<ConfigSimState> {
               text: "Opens TSC project wizard (project roots and tsconfig.json paths).",
             },
           ],
-          annotation: "Direct Agent View equivalent: mws config tsc",
+          annotation: "Direct command: mws config tsc",
         }),
       },
       {
@@ -643,7 +643,7 @@ export function createConfigFlow(): TerminalFlowDef<ConfigSimState> {
               text: "Opens gateway settings menu (idle worker reaper, permission mode, custom MCPs).",
             },
           ],
-          annotation: "Direct Agent View equivalent: mws config gateway",
+          annotation: "Direct command: mws config gateway",
         }),
       },
       {

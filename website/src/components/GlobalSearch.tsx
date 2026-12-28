@@ -368,7 +368,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
     open && mounted
       ? createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-start justify-center bg-slate-950/60 px-4 pt-16 sm:pt-20 backdrop-blur-sm"
+            className="fixed inset-0 z-[100] flex items-start justify-center bg-muted/60 px-4 pt-16 sm:pt-20 backdrop-blur-sm"
             onClick={() => setOpen(false)}
           >
             <div
@@ -387,7 +387,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
                 className="flex items-center gap-3 border-b px-4 py-3"
                 style={{ borderColor: "var(--border)" }}
               >
-                <Search className="h-4 w-4 shrink-0 text-sky-500" />
+                <Search className="h-4 w-4 shrink-0 text-accent-text" />
                 <input
                   type="text"
                   autoFocus
@@ -426,19 +426,19 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
                         onMouseEnter={() => setActiveIndex(idx)}
                         onClick={() => go(item.href)}
                         className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition ${
-                          isActive ? "bg-sky-500/15" : "hover:bg-sky-500/10"
+                          isActive ? "bg-accent-text/15" : "hover:bg-accent-text/10"
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-3">
                           <span
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-sky-500"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-accent-text"
                             style={{
                               borderColor: "var(--border)",
                               backgroundColor: "var(--surface)",
                             }}
                           >
                             {item.isRelated ? (
-                              <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+                              <Sparkles className="h-3.5 w-3.5 text-success" />
                             ) : item.type === "CLI" ? (
                               <Terminal className="h-3.5 w-3.5" />
                             ) : (
@@ -461,8 +461,8 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${
                               item.isRelated
-                                ? "bg-emerald-500/15 text-emerald-500"
-                                : "bg-sky-500/10 text-sky-500"
+                                ? "bg-success/15 text-success"
+                                : "bg-accent-text/10 text-accent-text"
                             }`}
                           >
                             {item.isRelated ? "Related" : item.type}
@@ -494,7 +494,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="theme-toggle inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-900/70 text-slate-300 transition hover:border-sky-400/50 hover:text-sky-300"
+          className="theme-toggle inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted/70 text-foreground transition hover:border-accent-text/50 hover:text-accent-text"
           aria-label="Open documentation search"
           title="Search documentation"
         >
@@ -504,12 +504,12 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="theme-toggle hidden items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-400 transition hover:border-sky-400/50 hover:text-sky-300 lg:inline-flex"
+          className="theme-toggle hidden items-center gap-2 rounded-lg border border-border bg-muted/70 px-2.5 py-1.5 text-xs text-muted-foreground transition hover:border-accent-text/50 hover:text-accent-text lg:inline-flex"
           aria-label="Open documentation search"
         >
           <Search className="h-3.5 w-3.5" />
           <span>Search</span>
-          <kbd className="inline-flex items-center gap-0.5 rounded border border-slate-600/50 px-1.5 py-0.5 font-mono text-[10px] opacity-80">
+          <kbd className="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 font-mono text-[10px] opacity-80">
             <Command className="h-2.5 w-2.5" />K
           </kbd>
         </button>

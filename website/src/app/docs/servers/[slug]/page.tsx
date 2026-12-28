@@ -58,31 +58,31 @@ export default async function ServerDetailPage({
     <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
       <Link
         href="/docs/servers"
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-sky-300"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition hover:text-accent-text"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         All Servers
       </Link>
 
       {/* Header */}
-      <div className="mt-6 flex flex-col justify-between gap-4 border-b border-slate-800 pb-8 sm:flex-row sm:items-end">
+      <div className="mt-6 flex flex-col justify-between gap-4 border-b border-border pb-8 sm:flex-row sm:items-end">
         <div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 font-mono text-[11px] text-sky-300">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-accent-text/30 bg-accent-text/10 px-2.5 py-0.5 font-mono text-[11px] text-accent-text">
             <Server className="h-3 w-3" />
             {meta.domain}
           </span>
-          <h1 className="mt-3 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+          <h1 className="mt-3 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
             {meta.name}
           </h1>
-          <p className="mt-2 max-w-2xl text-base leading-relaxed text-slate-300">
+          <p className="mt-2 max-w-2xl text-base leading-relaxed text-foreground">
             {meta.shortDesc}
           </p>
-          <p className="mt-2 font-mono text-xs text-slate-500">{generated.pkg}</p>
+          <p className="mt-2 font-mono text-xs text-muted-foreground">{generated.pkg}</p>
         </div>
 
         <Link
           href="/docs/cli/guide"
-          className="inline-flex w-fit items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/70 px-4 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/50"
+          className="inline-flex w-fit items-center gap-1.5 rounded-xl border border-border bg-muted/70 px-4 py-2 text-xs font-medium text-foreground transition hover:border-accent-text/50"
         >
           Connect via mws guide
           <ArrowRight className="h-3.5 w-3.5" />
@@ -90,9 +90,9 @@ export default async function ServerDetailPage({
       </div>
 
       {meta.platformNote && (
-        <div className="mt-6 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <div className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-300">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+        <div className="mt-6 rounded-xl border border-warning/30 bg-warning/5 p-4">
+          <div className="flex items-start gap-2.5 text-xs leading-relaxed text-foreground">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <p>{meta.platformNote}</p>
           </div>
         </div>
@@ -102,26 +102,26 @@ export default async function ServerDetailPage({
       <div className="mt-10 grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           <section className="card p-6">
-            <h2 className="text-lg font-semibold text-slate-100">What it helps you do</h2>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-300">{meta.purpose}</p>
+            <h2 className="text-lg font-semibold text-foreground">What it helps you do</h2>
+            <p className="mt-2.5 text-sm leading-relaxed text-foreground">{meta.purpose}</p>
           </section>
 
           {meta.examples.length > 0 && (
-            <section className="card border-sky-500/20 bg-sky-500/[0.03] p-6">
+            <section className="card border-accent-text/20 bg-primary/[0.03] p-6">
               <div className="flex items-center gap-2">
-                <Lightbulb className="h-4 w-4 text-amber-400" />
-                <h2 className="text-lg font-semibold text-slate-100">Try asking your AI</h2>
+                <Lightbulb className="h-4 w-4 text-warning" />
+                <h2 className="text-lg font-semibold text-foreground">Try asking your AI</h2>
               </div>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {meta.examples.map((ex) => (
                   <div
                     key={ex.task}
-                    className="rounded-xl border border-slate-800/90 bg-[#050811]/70 p-4"
+                    className="rounded-xl border border-border bg-muted/70 p-4"
                   >
-                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-sky-400">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-accent-text">
                       {ex.task}
                     </h3>
-                    <p className="mt-2 text-xs leading-relaxed text-slate-200">
+                    <p className="mt-2 text-xs leading-relaxed text-foreground">
                       &ldquo;{ex.prompt}&rdquo;
                     </p>
                   </div>
@@ -131,17 +131,17 @@ export default async function ServerDetailPage({
           )}
 
           <section className="card p-6">
-            <div className="flex items-center gap-2 text-slate-100">
-              <Wrench className="h-4 w-4 text-sky-400" />
+            <div className="flex items-center gap-2 text-foreground">
+              <Wrench className="h-4 w-4 text-accent-text" />
               <h2 className="text-lg font-semibold">Key Highlights</h2>
             </div>
             <ul className="mt-4 space-y-2.5">
               {meta.capabilities.map((cap) => (
                 <li
                   key={cap}
-                  className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-300"
+                  className="flex items-start gap-2.5 text-xs leading-relaxed text-foreground"
                 >
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                   <span>{cap}</span>
                 </li>
               ))}
@@ -151,7 +151,7 @@ export default async function ServerDetailPage({
 
         <aside className="space-y-4">
           <div className="card p-5">
-            <h2 className="text-sm font-semibold text-slate-100">Install this server</h2>
+            <h2 className="text-sm font-semibold text-foreground">Install this server</h2>
             <div className="mt-3 space-y-2.5">
               <CodeBlock label="mws CLI" language="powershell" code={`mws install ${meta.slug}`} compact />
               <CodeBlock label="pip" language="powershell" code={`pip install ${generated.pkg}`} compact />
@@ -160,8 +160,8 @@ export default async function ServerDetailPage({
           </div>
 
           <div className="card p-5">
-            <h2 className="text-sm font-semibold text-slate-100">Requirements</h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">{meta.requirements}</p>
+            <h2 className="text-sm font-semibold text-foreground">Requirements</h2>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{meta.requirements}</p>
           </div>
         </aside>
       </div>
@@ -178,8 +178,8 @@ export default async function ServerDetailPage({
 
       {/* Related servers */}
       {meta.related.length > 0 && (
-        <section className="mt-14 border-t border-slate-800 pt-8">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
+        <section className="mt-14 border-t border-border pt-8">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
             Related Servers
           </h2>
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -193,10 +193,10 @@ export default async function ServerDetailPage({
                   className="card card-hover flex items-center justify-between p-4"
                 >
                   <div>
-                    <div className="text-sm font-semibold text-slate-100">{rel.name}</div>
-                    <div className="font-mono text-[11px] text-slate-500">{rel.domain}</div>
+                    <div className="text-sm font-semibold text-foreground">{rel.name}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{rel.domain}</div>
                   </div>
-                  <ArrowRight className="h-4 w-4 text-slate-500" />
+                  <ArrowRight className="h-4 w-4 text-muted-foreground" />
                 </Link>
               );
             })}

@@ -49,24 +49,24 @@ const SUPPORTED_CLIENTS = [
 const PROBLEM_SOLUTION = [
   {
     icon: Zap,
-    problem: "Schema bloat",
-    solution: "On-demand discovery",
-    desc: "Instead of loading hundreds of tool schemas into every prompt, search_tools and describe_tool pull only what the current task needs.",
-    accent: "text-sky-600 dark:text-sky-400",
+    problem: "Too many tools fill up the context",
+    solution: "Tools load when needed",
+    desc: "Your assistant searches for a tool and reads its details only when a task calls for it.",
+    accent: "text-accent-text ",
   },
   {
     icon: Layers,
-    problem: "Fragmented configs & hung processes",
-    solution: "Single hub & lazy pool",
-    desc: "One local config under ~/.mcp-win-stdio/. Target servers start only when used and shut down cleanly via Windows Job Objects.",
-    accent: "text-emerald-600 dark:text-emerald-400",
+    problem: "Settings scattered and processes left running",
+    solution: "One place to manage them",
+    desc: "Settings live under ~/.mcp-win-stdio/. Each server starts when first used and is shut down cleanly.",
+    accent: "text-success ",
   },
   {
     icon: ShieldCheck,
-    problem: "Unbounded agent access",
-    solution: "Gateway policy ceiling",
-    desc: "Enforce read_only / read_write ceilings, server/tool scope filters, session-scoped context, and secret redaction at invocation time.",
-    accent: "text-violet-600 dark:text-violet-400",
+    problem: "The assistant can change too much",
+    solution: "You set the limits",
+    desc: "Make it read-only, choose which servers and tools it can use, and have common secrets masked in results.",
+    accent: "text-violet ",
   },
 ];
 
@@ -124,7 +124,7 @@ const TRUST_ITEMS = [
   {
     icon: Blocks,
     title: "Verifiable release surface",
-    desc: `v${SITE_INFO.version} (MIT), Python ${SITE_INFO.pythonVersion}, 11 modular servers, and up to ${SITE_INFO.maxParallelCalls} parallel calls per batch.`,
+    desc: `MIT, Python ${SITE_INFO.pythonVersion}, 11 modular servers, and up to ${SITE_INFO.maxParallelCalls} parallel calls per batch.`,
   },
 ];
 
@@ -191,7 +191,7 @@ const WORKFLOW_EXAMPLES = [
 ];
 
 const HEALTH_LINKS = [
-  { label: `Release v${SITE_INFO.version}`, href: SITE_INFO.releasesUrl },
+  { label: "Releases", href: SITE_INFO.releasesUrl },
   { label: "GitHub Actions CI", href: `${SITE_INFO.githubUrl}/actions` },
   { label: "PyPI Package", href: SITE_INFO.pypiUrl },
   { label: "Changelog", href: `${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md` },
@@ -238,11 +238,9 @@ export default function HomePage() {
           <HeroEntrance className="mx-auto max-w-3xl text-center">
             <Badge
               variant="outline"
-              className="gap-2 rounded-full border-sky-500/30 bg-sky-500/10 px-3.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-300"
+              className="gap-2 rounded-full border-accent-text/30 bg-accent-text/10 px-3.5 py-1 text-xs font-medium text-accent-text "
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              <span className="font-mono tabular-nums">v{SITE_INFO.version}</span>
-              <span className="opacity-50">┬╖</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />
               <span>MIT</span>
               <span className="opacity-50">┬╖</span>
               <span>Windows 10/11</span>
@@ -251,7 +249,7 @@ export default function HomePage() {
             </Badge>
 
             <h1 className="mt-6 text-4xl font-bold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
-              Give your AI agents a complete{" "}
+              Give your AI assistants a complete{" "}
               <span className="text-gradient-brand">developer workspace</span>
             </h1>
 
@@ -273,7 +271,7 @@ export default function HomePage() {
               href="/docs/getting-started"
               className={cn(
                 buttonVariants({ size: "lg" }),
-                "gap-2 bg-sky-600 text-white hover:bg-sky-500"
+                "gap-2 bg-primary text-primary-foreground hover:bg-primary"
               )}
             >
               Get Started
@@ -315,7 +313,7 @@ export default function HomePage() {
       {/* 02 ┬╖ Problem & Solution */}
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="max-w-2xl">
-          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-accent-text ">
             Why MWS exists
           </p>
           <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -360,7 +358,7 @@ export default function HomePage() {
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div>
-            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-success ">
               Capabilities
             </p>
             <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -372,7 +370,7 @@ export default function HomePage() {
           </div>
           <Link
             href="/docs/servers"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-accent-text hover:underline "
           >
             Browse all 11 servers
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -408,7 +406,7 @@ export default function HomePage() {
                           <Link
                             key={slug}
                             href={`/docs/servers/${slug}`}
-                            className="inline-flex items-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition hover:border-sky-500/60 hover:text-sky-600 dark:hover:text-sky-400"
+                            className="inline-flex items-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition hover:border-accent-text/60 hover:text-accent-text "
                           >
                             {meta.name}
                           </Link>
@@ -432,10 +430,10 @@ export default function HomePage() {
 
         <SectionReveal
           delay={0.08}
-          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-5 py-3.5"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-success/30 bg-success/5 px-5 py-3.5"
         >
           <div className="flex items-center gap-2.5 text-sm text-foreground">
-            <Plug aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <Plug aria-hidden="true" className="h-4 w-4 shrink-0 text-success " />
             <span>
               Bring your own stdio MCP servers (
               <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">npx</code>,{" "}
@@ -449,7 +447,7 @@ export default function HomePage() {
           </div>
           <Link
             href="/docs/cli/mcp"
-            className="text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+            className="text-xs font-semibold text-success hover:underline "
           >
             Docs ΓåÆ
           </Link>
@@ -461,7 +459,7 @@ export default function HomePage() {
       {/* 04 ┬╖ Interactive MWS Walkthrough */}
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="mb-6 max-w-2xl">
-          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-accent-text ">
             Interactive MWS walkthrough
           </p>
           <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -494,7 +492,7 @@ export default function HomePage() {
       {/* 04b ┬╖ Real-World Engineering Workflows */}
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="max-w-2xl">
-          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-success ">
             Illustrative workflow patterns
           </p>
           <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -536,7 +534,7 @@ export default function HomePage() {
           <div className="mt-6">
             <Link
               href="/docs/demos"
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-accent-text hover:underline "
             >
               Inspect real captured MWS outputs (Git, Explorer, TSC, DB &amp; guardrails)
               <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -550,7 +548,7 @@ export default function HomePage() {
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div className="max-w-2xl">
-            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-success ">
               Trust &amp; boundaries
             </p>
             <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -559,7 +557,7 @@ export default function HomePage() {
           </div>
           <Link
             href="/docs/security"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-accent-text hover:underline "
           >
             Security model
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -575,7 +573,7 @@ export default function HomePage() {
                   <CardHeader>
                     <Icon
                       aria-hidden="true"
-                      className="h-4 w-4 text-sky-600 dark:text-sky-400"
+                      className="h-4 w-4 text-accent-text "
                     />
                     <CardTitle className="pt-2 text-sm font-semibold text-foreground">
                       {item.title}
@@ -592,11 +590,11 @@ export default function HomePage() {
 
         <SectionReveal
           delay={0.08}
-          className="mt-4 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-5 py-4 text-sm"
+          className="mt-4 flex items-start gap-3 rounded-xl border border-warning/30 bg-warning/5 px-5 py-4 text-sm"
         >
           <AlertTriangle
             aria-hidden="true"
-            className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+            className="mt-0.5 h-4 w-4 shrink-0 text-warning "
           />
           <p className="leading-relaxed text-foreground">
             <strong className="font-semibold">Honest boundary:</strong> Separate child processes
@@ -606,7 +604,7 @@ export default function HomePage() {
             access accordingly.{" "}
             <Link
               href="/docs/architecture"
-              className="font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="font-medium text-accent-text hover:underline "
             >
               Read architecture details ΓåÆ
             </Link>
@@ -625,7 +623,7 @@ export default function HomePage() {
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 font-medium text-foreground transition hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 font-medium text-foreground transition hover:border-accent-text/50 hover:text-accent-text "
             >
               {link.label}
               <ExternalLink aria-hidden="true" className="h-3 w-3 opacity-60" />
@@ -640,7 +638,7 @@ export default function HomePage() {
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
         <SectionReveal className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div>
-            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-accent-text ">
               Quick onboarding
             </p>
             <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -649,7 +647,7 @@ export default function HomePage() {
           </div>
           <Link
             href="/docs/cli"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-sky-600 hover:underline dark:text-sky-400"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-accent-text hover:underline "
           >
             Full CLI reference
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -676,7 +674,7 @@ export default function HomePage() {
                   <p className="text-xs leading-relaxed text-muted-foreground">{item.desc}</p>
                   <Link
                     href={item.href}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text hover:underline "
                   >
                     {item.cta}
                     <ArrowRight aria-hidden="true" className="h-3 w-3" />

@@ -365,7 +365,7 @@ export function InteractiveTerminal<S>({
             className="text-[10px] font-semibold uppercase tracking-wider"
             style={{ color: "var(--text-muted)" }}
           >
-            Equivalent Agent View command
+            One-line command
           </div>
           <code
             className="mt-0.5 block break-all font-mono text-[11px] sm:text-xs"
@@ -382,11 +382,11 @@ export function InteractiveTerminal<S>({
             borderColor: "var(--border)",
             color: "var(--text)",
           }}
-          aria-label="Copy equivalent agent command"
+          aria-label="Copy one-line command"
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+              <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
               <span>Copied</span>
             </>
           ) : (

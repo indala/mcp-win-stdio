@@ -2,7 +2,7 @@ import { ImageResponse } from "next/og";
 import { SITE_INFO } from "@/data/mws";
 
 export const runtime = "nodejs";
-export const alt = "mcp-win-stdio — Developer workspace infrastructure for AI agents";
+export const alt = "mcp-win-stdio — Developer workspace infrastructure for AI assistants";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -52,7 +52,7 @@ export default function OpenGraphImage() {
               color: "#7dd3fc",
             }}
           >
-            v{SITE_INFO.version} · Windows 10/11
+            Windows 10/11
           </span>
         </div>
 
@@ -67,7 +67,7 @@ export default function OpenGraphImage() {
               letterSpacing: "-0.03em",
             }}
           >
-            <span>Give your AI agents a complete&nbsp;</span>
+            <span>Give your AI assistants a complete&nbsp;</span>
             <span style={{ color: "#38bdf8" }}>developer workspace</span>
           </div>
           <div style={{ fontSize: "26px", color: "#cbd5e1", lineHeight: 1.4 }}>

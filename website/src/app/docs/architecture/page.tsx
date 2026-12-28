@@ -36,27 +36,27 @@ export default function ArchitecturePage() {
     <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
       {/* Header */}
       <div className="max-w-3xl">
-        <p className="font-mono text-xs uppercase tracking-wider text-sky-400">
+        <p className="font-mono text-xs uppercase tracking-wider text-accent-text">
           Architecture
         </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+        <h1 className="mt-2 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
           MWS Architecture Guide
         </h1>
-        <p className="mt-4 text-base leading-relaxed text-slate-400">
-          MWS separates <strong className="text-slate-200">client-facing gateway orchestration</strong>{" "}
-          from <strong className="text-slate-200">child-server capability execution</strong>. An MCP
-          client connects to one gateway (<code className="text-sky-300">mws server</code>), which
+        <p className="mt-4 text-base leading-relaxed text-muted-foreground">
+          MWS separates <strong className="text-foreground">client-facing gateway orchestration</strong>{" "}
+          from <strong className="text-foreground">child-server capability execution</strong>. An MCP
+          client connects to one gateway (<code className="text-accent-text">mws server</code>), which
           discovers capabilities, exposes a compact set of meta-tools, and starts the selected built-in or
           foreign MCP server only when needed.
         </p>
       </div>
 
       {/* Important boundary note */}
-      <div className="mt-8 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 sm:p-5">
+      <div className="mt-8 rounded-xl border border-warning/30 bg-warning/5 p-4 sm:p-5">
         <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-          <div className="text-sm leading-relaxed text-slate-300">
-            <strong className="text-amber-200">Orchestration boundary, not a kernel sandbox.</strong>{" "}
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+          <div className="text-sm leading-relaxed text-foreground">
+            <strong className="text-warning">Orchestration boundary, not a kernel sandbox.</strong>{" "}
             When write-capable tools are enabled, child processes operate with the host user&apos;s
             OS privileges. Gateway permission modes and scope filters constrain which MCP operations
             are exposed; they do not virtualize operating-system permissions.
@@ -71,7 +71,7 @@ export default function ArchitecturePage() {
 
       {/* Main Architectural Properties */}
       <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           Core Architectural Properties
         </h2>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -110,9 +110,9 @@ export default function ArchitecturePage() {
             const Icon = prop.icon;
             return (
               <div key={prop.title} className="card p-5">
-                <Icon className="h-5 w-5 text-sky-400" />
-                <h3 className="mt-3 text-sm font-semibold text-slate-100">{prop.title}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-400">{prop.desc}</p>
+                <Icon className="h-5 w-5 text-accent-text" />
+                <h3 className="mt-3 text-sm font-semibold text-foreground">{prop.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{prop.desc}</p>
               </div>
             );
           })}
@@ -122,12 +122,12 @@ export default function ArchitecturePage() {
       {/* Call Lifecycle */}
       <section className="mt-16 space-y-6">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+          <h2 className="text-2xl font-bold tracking-tight text-foreground">
             How a Request Flows Through MWS
           </h2>
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-foreground">
             Every registered gateway operation checks invocation-time policy in{" "}
-            <code className="text-slate-200">core/gateway_authorization.py</code> before running.
+            <code className="text-foreground">core/gateway_authorization.py</code> before running.
             Missing policies, permission modes, or trusted session identity fail closed.
           </p>
         </div>
@@ -138,10 +138,10 @@ export default function ArchitecturePage() {
       {/* Runtime Subsystems */}
       <section className="mt-16 grid gap-6 md:grid-cols-2">
         <div className="card p-6">
-          <h3 className="text-lg font-semibold text-slate-100">
+          <h3 className="text-lg font-semibold text-foreground">
             Child Process Pool &amp; Supervision
           </h3>
-          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-slate-400">
+          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-muted-foreground">
             <li>• Child processes start on demand and are reused across subsequent calls.</li>
             <li>• Active process leases prevent idle reaping while an operation is running.</li>
             <li>• Lifecycle generations prevent late startups from registering after shutdown begins.</li>
@@ -151,50 +151,50 @@ export default function ArchitecturePage() {
         </div>
 
         <div className="card p-6">
-          <h3 className="text-lg font-semibold text-slate-100">
+          <h3 className="text-lg font-semibold text-foreground">
             Parallel Execution &amp; Workflows
           </h3>
-          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-slate-400">
+          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-muted-foreground">
             <li>
-              • <code className="text-sky-300">parallel_execute</code> runs bounded batches of up to{" "}
+              • <code className="text-accent-text">parallel_execute</code> runs bounded batches of up to{" "}
               {SITE_INFO.maxParallelCalls} calls with dependency ordering.
             </li>
             <li>• Independent calls to different servers can overlap concurrently.</li>
             <li>• Same-server calls overlap only for tools explicitly audited as parallel-safe.</li>
-            <li>• Unknown tools stay serialized; soft failures return <code className="text-slate-200">isError: true</code> so dependents halt.</li>
+            <li>• Unknown tools stay serialized; soft failures return <code className="text-foreground">isError: true</code> so dependents halt.</li>
             <li>• Saved workflows preflight-validate and honor active permission and scope rules.</li>
           </ul>
         </div>
 
         <div className="card p-6">
-          <h3 className="text-lg font-semibold text-slate-100">
+          <h3 className="text-lg font-semibold text-foreground">
             Session Context &amp; Artifacts
           </h3>
-          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-slate-400">
+          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-muted-foreground">
             <li>• Identity is derived from trusted transport state—never caller-supplied session IDs.</li>
             <li>• Tracks active DB connection, SSH host, workspace, workbook, and shell environment.</li>
             <li>• Artifacts are atomic JSON files with 128-bit random handles.</li>
-            <li>• <code className="text-sky-300">read_artifact</code> verifies stored principal and session ownership before reading.</li>
+            <li>• <code className="text-accent-text">read_artifact</code> verifies stored principal and session ownership before reading.</li>
           </ul>
         </div>
 
         <div className="card p-6">
-          <h3 className="text-lg font-semibold text-slate-100">
+          <h3 className="text-lg font-semibold text-foreground">
             Engineering Planning &amp; Reports
           </h3>
-          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-slate-400">
+          <ul className="mt-4 space-y-2.5 text-sm leading-relaxed text-muted-foreground">
             <li>
-              • <code className="text-sky-300">plan_engineering_task</code> maps an objective to staged,
+              • <code className="text-accent-text">plan_engineering_task</code> maps an objective to staged,
               capability-aware recommendations. Planning only—never executes tools.
             </li>
             <li>
-              • Returns <code className="text-slate-200">needs_clarification</code> when intent is ambiguous.
+              • Returns <code className="text-foreground">needs_clarification</code> when intent is ambiguous.
             </li>
             <li>
-              • <code className="text-sky-300">create_engineering_report</code> validates project-relative
+              • <code className="text-accent-text">create_engineering_report</code> validates project-relative
               paths and line ranges, linking findings to evidence IDs.
             </li>
-            <li>• Writes paired Markdown and JSON artifacts under <code className="text-slate-200">.mws/reports/engineering/</code>.</li>
+            <li>• Writes paired Markdown and JSON artifacts under <code className="text-foreground">.mws/reports/engineering/</code>.</li>
           </ul>
         </div>
       </section>
@@ -204,18 +204,18 @@ export default function ArchitecturePage() {
         <section id="meta-tools" className="scroll-mt-24">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">
               Gateway API: Meta-Tools
             </h2>
-            <p className="mt-1.5 text-sm text-slate-400">
+            <p className="mt-1.5 text-sm text-muted-foreground">
               A small, stable surface exposed at startup. Child-server tools are invoked through{" "}
-              <code className="text-sky-300">call_tool</code>,{" "}
-              <code className="text-sky-300">parallel_execute</code>, or saved workflows.
+              <code className="text-accent-text">call_tool</code>,{" "}
+              <code className="text-accent-text">parallel_execute</code>, or saved workflows.
             </p>
           </div>
           <Link
             href="/docs/cli#runtime-entrypoints"
-            className="inline-flex items-center gap-1 text-sm font-medium text-sky-400 hover:text-sky-300"
+            className="inline-flex items-center gap-1 text-sm font-medium text-accent-text hover:text-accent-text"
           >
             Gateway entrypoints
             <ArrowRight className="h-4 w-4" />
@@ -225,22 +225,22 @@ export default function ArchitecturePage() {
         <div className="mt-6 overflow-x-auto rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-slate-800 bg-slate-900/60 text-xs uppercase tracking-wider text-slate-400">
+              <tr className="border-b border-border bg-muted/60 text-xs uppercase tracking-wider text-muted-foreground">
                 <th className="px-4 py-3 font-semibold">Tool</th>
                 <th className="px-4 py-3 font-semibold">Category</th>
                 <th className="px-4 py-3 font-semibold">Role</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-border">
               {GATEWAY_META_TOOLS.map((tool) => (
-                <tr key={tool.name} className="transition hover:bg-slate-900/40">
-                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-sky-300">
+                <tr key={tool.name} className="transition hover:bg-muted/40">
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-accent-text">
                     {tool.name}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-400">
+                  <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
                     {tool.category}
                   </td>
-                  <td className="px-4 py-3 text-xs leading-relaxed text-slate-300">
+                  <td className="px-4 py-3 text-xs leading-relaxed text-foreground">
                     {tool.role}
                   </td>
                 </tr>
@@ -253,37 +253,37 @@ export default function ArchitecturePage() {
 
       {/* Architectural Invariants */}
       <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           Architectural Invariants
         </h2>
-        <p className="mt-2 text-sm text-slate-400">
+        <p className="mt-2 text-sm text-muted-foreground">
           Design guarantees that changes to MWS are expected to preserve:
         </p>
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           {ARCHITECTURAL_INVARIANTS.map((inv) => (
             <div
               key={inv}
-              className="flex items-start gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/40 p-4"
+              className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/40 p-4"
             >
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              <p className="text-xs leading-relaxed text-slate-300">{inv}</p>
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+              <p className="text-xs leading-relaxed text-foreground">{inv}</p>
             </div>
           ))}
         </div>
       </section>
 
       {/* Next links */}
-      <div className="mt-16 flex flex-wrap gap-3 border-t border-slate-800 pt-8">
+      <div className="mt-16 flex flex-wrap gap-3 border-t border-border pt-8">
         <Link
           href="/docs/servers"
-          className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary"
         >
           Browse Built-in Servers
           <ArrowRight className="h-4 w-4" />
         </Link>
         <Link
           href="/docs/security"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-sky-400/60"
+          className="inline-flex items-center gap-2 rounded-xl border border-border bg-muted/60 px-4 py-2.5 text-sm font-semibold text-foreground transition hover:border-accent-text/60"
         >
           Security &amp; Remote Access
         </Link>
@@ -291,7 +291,7 @@ export default function ArchitecturePage() {
           href={`${SITE_INFO.githubUrl}/blob/main/docs/architecture.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-xl border border-slate-800 px-4 py-2.5 text-sm font-medium text-slate-400 transition hover:text-slate-200"
+          className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-muted-foreground transition hover:text-foreground"
         >
           View source on GitHub
         </a>

@@ -31,16 +31,16 @@ export function SwitchboardHero() {
       </svg>
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 lg:grid-cols-[1fr_1.05fr] lg:items-center lg:px-8 lg:py-20">
         <div className="min-w-0">
-          <h1 className="text-5xl font-bold leading-[1.02] tracking-tighter sm:text-6xl">One connection. <span className="fx-mark">Your whole workspace.</span></h1>
+          <h1 className="text-5xl font-bold leading-[1.02] tracking-tighter sm:text-6xl">Give your AI client <span className="fx-mark">tools for your Windows PC</span></h1>
           <p className="mt-5 max-w-md text-lg leading-relaxed text-muted-foreground">
-            mws is a local MCP gateway for Windows. Your AI client adds one server and finds the right tools when it needs them.
+            Add one MCP server, mws, and your assistant can work with your code, Git, databases, Excel and Word files, and Linux servers.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link href="/docs/getting-started" className="sb-primary">Install guide</Link>
             <Link href="/docs/servers" className="sb-secondary">Browse servers</Link>
           </div>
           <p className="mt-5 text-xs text-muted-foreground">
-            Version {SITE_INFO.version}, {SITE_INFO.license} license, Python {SITE_INFO.pythonVersion}
+            {SITE_INFO.license} license, Python {SITE_INFO.pythonVersion}
           </p>
         </div>
 

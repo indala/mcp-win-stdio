@@ -928,10 +928,12 @@ def cmd_config(args: argparse.Namespace) -> None:
 
     action = getattr(args, "action", None)
     domain = getattr(args, "domain", None)
+    act_norm = (action or "").lower().strip()
 
-    # 1. Action-based non-interactive subcommands: mws config [view|get|set|enable|disable]
-    if action or (domain in ("view", "status", "list")):
-        act = (action or domain or "view").lower().strip()
+    # 1. Action-based non-interactive subcommands: mws config [view|status|list|get|set|enable|disable]
+    known_actions = ("view", "status", "list", "get", "set", "enable", "disable")
+    if act_norm in known_actions or (domain in ("view", "status", "list")):
+        act = (act_norm or domain or "view").lower().strip()
         scope = "workspace" if getattr(args, "workspace", False) else ("global" if getattr(args, "global_scope", False) else "merged")
 
         if act in ("view", "status", "list"):
@@ -1000,9 +1002,9 @@ def cmd_config(args: argparse.Namespace) -> None:
             print(f"✅ Set {key} = {json.dumps(parsed_val)} in {target_scope} config ({saved_file})")
             return
 
-    # 2. Interactive Wizard fallback for domains (db, ssh, tsc, etc.)
+    # 2. Interactive Wizard fallback for domains (db, ssh, tsc, gateway, etc.)
     from mcp_win_stdio.core.wizard import main_config_interactive
-    main_config_interactive(domain)
+    main_config_interactive(domain or action)
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:

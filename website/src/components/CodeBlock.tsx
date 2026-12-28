@@ -26,21 +26,21 @@ function highlightJsonLine(line: string, lineIdx: number): ReactNode {
     if (strToken) {
       if (colon) {
         tokens.push(
-          <span key={`${lineIdx}-${part++}`} className="text-sky-300">
+          <span key={`${lineIdx}-${part++}`} className="text-accent-text">
             {strToken}
           </span>
         );
         tokens.push(colon);
       } else {
         tokens.push(
-          <span key={`${lineIdx}-${part++}`} className="text-emerald-300">
+          <span key={`${lineIdx}-${part++}`} className="text-success">
             {strToken}
           </span>
         );
       }
     } else if (boolToken || numToken) {
       tokens.push(
-        <span key={`${lineIdx}-${part++}`} className="text-amber-300">
+        <span key={`${lineIdx}-${part++}`} className="text-warning">
           {full}
         </span>
       );
@@ -56,7 +56,7 @@ function highlightJsonLine(line: string, lineIdx: number): ReactNode {
 function highlightShellLine(line: string, lineIdx: number): ReactNode {
   const trimmed = line.trimStart();
   if (trimmed.startsWith("#")) {
-    return <span className="text-slate-500">{line}</span>;
+    return <span className="text-muted-foreground">{line}</span>;
   }
   const tokens: ReactNode[] = [];
   const regex =
@@ -72,19 +72,19 @@ function highlightShellLine(line: string, lineIdx: number): ReactNode {
     const [full, strToken, flagToken, cmdToken] = match;
     if (strToken) {
       tokens.push(
-        <span key={`${lineIdx}-${part++}`} className="text-emerald-300">
+        <span key={`${lineIdx}-${part++}`} className="text-success">
           {strToken}
         </span>
       );
     } else if (flagToken) {
       tokens.push(
-        <span key={`${lineIdx}-${part++}`} className="text-amber-300">
+        <span key={`${lineIdx}-${part++}`} className="text-warning">
           {flagToken}
         </span>
       );
     } else if (cmdToken) {
       tokens.push(
-        <span key={`${lineIdx}-${part++}`} className="font-semibold text-sky-300">
+        <span key={`${lineIdx}-${part++}`} className="font-semibold text-accent-text">
           {cmdToken}
         </span>
       );
@@ -123,7 +123,7 @@ function renderHighlighted(code: string, language: string): ReactNode {
         hashIdx !== -1 ? (
           <>
             {line.slice(0, hashIdx)}
-            <span className="text-slate-500">{line.slice(hashIdx)}</span>
+            <span className="text-muted-foreground">{line.slice(hashIdx)}</span>
           </>
         ) : (
           line
@@ -159,26 +159,26 @@ export function CodeBlock({
   };
 
   return (
-    <div className="terminal-dark group relative overflow-hidden rounded-xl border border-slate-700/60 bg-[#0b1120]">
+    <div className="terminal-dark group relative overflow-hidden rounded-xl border border-border bg-muted">
       {label && (
-        <div className="terminal-bar flex items-center justify-between border-b border-slate-800/80 bg-slate-900/80 px-4 py-2">
-          <span className="font-mono text-xs text-slate-300">{label}</span>
-          <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
+        <div className="terminal-bar flex items-center justify-between border-b border-border bg-muted/80 px-4 py-2">
+          <span className="font-mono text-xs text-foreground">{label}</span>
+          <span className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
             {language}
           </span>
         </div>
       )}
       <div className={`relative flex items-start justify-between ${compact ? "px-4 py-3" : "p-4"}`}>
-        <pre className="w-full overflow-x-auto pr-10 font-mono text-sm leading-relaxed text-slate-200">
+        <pre className="w-full overflow-x-auto pr-10 font-mono text-sm leading-relaxed text-foreground">
           <code>{highlighted}</code>
         </pre>
         <button
           type="button"
           onClick={handleCopy}
           aria-label="Copy code"
-          className="terminal-btn absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/70 bg-slate-900/80 text-slate-400 transition hover:border-sky-400/60 hover:text-sky-300"
+          className="terminal-btn absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted/80 text-muted-foreground transition hover:border-accent-text/60 hover:text-accent-text"
         >
-          {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
+          {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
         </button>
       </div>
     </div>

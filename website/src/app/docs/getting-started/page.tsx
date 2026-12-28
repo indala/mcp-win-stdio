@@ -6,7 +6,6 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, CheckCircle2, FolderTree } from "lucide-react";
 import { CodeBlock } from "@/components/CodeBlock";
 import { InstallTabs } from "@/components/InstallTabs";
-import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { SITE_INFO } from "@/data/mws";
@@ -17,9 +16,10 @@ type ClientConfig = {
   label: string;
   format: "json" | "toml";
   cmd: string;
-  paths: string[];
+  file: string;
+  altFile?: string;
   snippet: string;
-  instructions: string[];
+  tip: string;
 };
 
 const JSON_MCP_SERVERS_SNIPPET = `{
@@ -33,16 +33,18 @@ const JSON_MCP_SERVERS_SNIPPET = `{
   }
 }`;
 
+const TOML_SNIPPET = `[mcp_servers.mws]
+command = "mws"
+args = ["server"]`;
+
 const CLIENT_TABS: ClientConfig[] = [
   {
     id: "vscode",
     label: "VS Code",
     format: "json",
     cmd: "mws guide vscode",
-    paths: [
-      "%APPDATA%\\Code\\User\\mcp.json (global)",
-      "<workspace>\\.vscode\\mcp.json (project)",
-    ],
+    file: "%APPDATA%\\Code\\User\\mcp.json",
+    altFile: "<workspace>\\.vscode\\mcp.json",
     snippet: `{
   "servers": {
     "mws": {
@@ -54,198 +56,104 @@ const CLIENT_TABS: ClientConfig[] = [
     }
   }
 }`,
-    instructions: [
-      "Open %APPDATA%\\Code\\User\\mcp.json (global) or <workspace>\\.vscode\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If the file already exists, merge only the "mws" entry inside its existing "servers" object—never nest a second "servers" key.',
-      "Reload the VS Code window or restart MCP servers from the Command Palette.",
-    ],
+    tip: "Merge the \"mws\" entry into \"servers\", then reload the VS Code window.",
   },
   {
     id: "copilot",
     label: "GitHub Copilot CLI",
     format: "json",
     cmd: "mws guide copilot",
-    paths: [
-      "%USERPROFILE%\\.copilot\\mcp-config.json (global)",
-      "<workspace>\\.mcp.json (project)",
-    ],
+    file: "%USERPROFILE%\\.copilot\\mcp-config.json",
+    altFile: "<workspace>\\.mcp.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Create or edit %USERPROFILE%\\.copilot\\mcp-config.json (or <workspace>\\.mcp.json).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Start a new GitHub Copilot CLI session to load MWS.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then start a new Copilot CLI session.",
   },
   {
     id: "claude",
     label: "Claude Desktop",
     format: "json",
     cmd: "mws guide claude",
-    paths: ["%APPDATA%\\Claude\\claude_desktop_config.json"],
+    file: "%APPDATA%\\Claude\\claude_desktop_config.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open Claude Desktop → Settings → Developer → Edit Config (or open %APPDATA%\\Claude\\claude_desktop_config.json).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Fully quit and restart Claude Desktop.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then fully quit and restart Claude Desktop.",
   },
   {
     id: "claude-code",
     label: "Claude Code",
     format: "json",
     cmd: "mws guide claude-code",
-    paths: ["%USERPROFILE%\\.claude.json"],
+    file: "%USERPROFILE%\\.claude.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.claude.json in your editor.",
-      'Merge only the "mws" entry into your existing "mcpServers" object (never nest a second "mcpServers" key), or run: claude mcp add mws mws server.',
-      "Restart your Claude Code CLI session.",
-    ],
+    tip: "Or run claude mcp add mws mws server, then restart your Claude Code session.",
   },
   {
     id: "codex",
     label: "Codex",
     format: "toml",
     cmd: "mws guide codex",
-    paths: [
-      "%USERPROFILE%\\.codex\\config.toml (global)",
-      "<workspace>\\.codex\\config.toml (trusted project)",
-    ],
-    snippet: `[mcp_servers.mws]
-command = "mws"
-args = ["server"]`,
-    instructions: [
-      "Open %USERPROFILE%\\.codex\\config.toml (or <workspace>\\.codex\\config.toml for a trusted project).",
-      "Append the TOML [mcp_servers.mws] table—Codex uses TOML, not JSON.",
-      "Verify with: codex mcp list",
-    ],
+    file: "%USERPROFILE%\\.codex\\config.toml",
+    altFile: "<workspace>\\.codex\\config.toml",
+    snippet: TOML_SNIPPET,
+    tip: "Append the TOML table (not JSON), then verify with codex mcp list.",
   },
   {
     id: "chatgpt-desktop",
     label: "ChatGPT Desktop",
     format: "toml",
     cmd: "mws guide codex",
-    paths: [
-      "Settings → MCP servers → Add server (UI)",
-      "%USERPROFILE%\\.codex\\config.toml (shared Codex host config)",
-    ],
-    snippet: `[mcp_servers.mws]
-command = "mws"
-args = ["server"]`,
-    instructions: [
-      "Open ChatGPT Desktop → Settings → MCP servers → Add server and choose STDIO.",
-      "Enter command: mws and args: server, then save and restart ChatGPT.",
-      "ChatGPT Desktop shares %USERPROFILE%\\.codex\\config.toml on the same Codex host if you prefer editing TOML directly.",
-    ],
+    file: "%USERPROFILE%\\.codex\\config.toml",
+    snippet: TOML_SNIPPET,
+    tip: "Or add a STDIO server in Settings → MCP servers with command mws and args server, then restart.",
   },
   {
     id: "gemini",
     label: "Gemini / Antigravity",
     format: "json",
     cmd: "mws guide gemini",
-    paths: [
-      "%USERPROFILE%\\.gemini\\config\\mcp_config.json (global)",
-      "<workspace>\\.agents\\mcp_config.json (project)",
-      "<workspace>\\.mcp.json (project)",
-    ],
+    file: "%USERPROFILE%\\.gemini\\config\\mcp_config.json",
+    altFile: "<workspace>\\.agents\\mcp_config.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open or create %USERPROFILE%\\.gemini\\config\\mcp_config.json (or .agents\\mcp_config.json in your workspace).",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart Gemini / Antigravity or reload MCP servers.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then restart Gemini / Antigravity.",
   },
   {
     id: "cursor",
     label: "Cursor",
     format: "json",
     cmd: "mws guide cursor",
-    paths: [
-      "%APPDATA%\\Cursor\\User\\mcp.json (global)",
-      "<workspace>\\.cursor\\mcp.json (project)",
-      "<workspace>\\.mcp.json (project)",
-    ],
+    file: "%APPDATA%\\Cursor\\User\\mcp.json",
+    altFile: "<workspace>\\.cursor\\mcp.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open Cursor Settings → Features → MCP, or edit %APPDATA%\\Cursor\\User\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Reload Cursor or toggle the server on in MCP settings.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then reload Cursor.",
   },
   {
     id: "windsurf",
     label: "Windsurf",
     format: "json",
     cmd: "mws guide windsurf",
-    paths: [
-      "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json (global)",
-      "<workspace>\\.mcp.json (project)",
-    ],
+    file: "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json",
+    altFile: "<workspace>\\.mcp.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json in your editor.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Reload Windsurf to discover MWS.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then reload Windsurf.",
   },
   {
     id: "kiro",
     label: "Kiro",
     format: "json",
     cmd: "mws guide kiro",
-    paths: [
-      "%APPDATA%\\Kiro\\mcp.json (global)",
-      "<workspace>\\.kiro\\mcp.json (project)",
-    ],
+    file: "%APPDATA%\\Kiro\\mcp.json",
+    altFile: "<workspace>\\.kiro\\mcp.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %APPDATA%\\Kiro\\mcp.json or your project's .kiro\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart Kiro.",
-    ],
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then restart Kiro.",
   },
   {
     id: "opencode",
     label: "OpenCode",
     format: "json",
     cmd: "mws guide opencode",
-    paths: [
-      "%USERPROFILE%\\.opencode\\mcp.json (global)",
-      "<workspace>\\.opencode\\mcp.json (project)",
-    ],
+    file: "%USERPROFILE%\\.opencode\\mcp.json",
+    altFile: "<workspace>\\.opencode\\mcp.json",
     snippet: JSON_MCP_SERVERS_SNIPPET,
-    instructions: [
-      "Open %USERPROFILE%\\.opencode\\mcp.json or your project's .opencode\\mcp.json.",
-      'If creating a new file, use the full snippet above as the root object. If it already exists, merge only the "mws" entry into the existing "mcpServers" object—never nest a second "mcpServers" key.',
-      "Restart your OpenCode session.",
-    ],
-  },
-];
-
-const FIRST_FIVE_MINUTES = [
-  {
-    step: "1",
-    title: "Install",
-    code: "pip install mcp-win-stdio",
-    note: "Adds the mws CLI and unified stdio gateway.",
-  },
-  {
-    step: "2",
-    title: "Check readiness",
-    code: "mws doctor",
-    note: "Confirms PATH, Python version, and installed components.",
-  },
-  {
-    step: "3",
-    title: "Inspect servers",
-    code: "mws list",
-    note: "Shows which of the 11 built-in servers are installed.",
-  },
-  {
-    step: "4",
-    title: "Connect your AI client",
-    code: "mws guide <client>",
-    note: "Prints the exact config file path and snippet for your client.",
+    tip: "Merge the \"mws\" entry into \"mcpServers\", then restart your OpenCode session.",
   },
 ];
 
@@ -256,7 +164,7 @@ export default function DocsPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
       <div className="max-w-3xl">
-        <p className="font-mono text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+        <p className="font-mono text-xs font-semibold uppercase tracking-wider text-accent-text ">
           Get Started
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
@@ -275,7 +183,7 @@ export default function DocsPage() {
       <section className="mt-12 space-y-5">
         <h2 className="text-2xl font-bold tracking-tight text-foreground">
           1. Install{" "}
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xl text-sky-600 dark:text-sky-400">
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xl text-accent-text ">
             mcp-win-stdio
           </code>
         </h2>
@@ -329,12 +237,7 @@ db          Installed      37 tools
           3. Connect your AI assistant
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          Select your client below—each snippet matches{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
-            mws guide &lt;client&gt;
-          </code>{" "}
-          with the exact file format (including TOML for ChatGPT / Codex and separate configs for VS
-          Code vs GitHub Copilot CLI).
+          Pick your app, copy the snippet, paste it into the file shown, then restart the app.
         </p>
 
         <div
@@ -354,15 +257,15 @@ db          Installed      37 tools
                 className={cn(
                   "relative rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
                   isActive
-                    ? "text-white"
-                    : "border border-border bg-card text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
+                    ? "text-primary-foreground"
+                    : "border border-border bg-card text-muted-foreground hover:border-accent-text/40 hover:text-foreground"
                 )}
               >
                 {isActive && (
                   <motion.span
                     layoutId="docs-client-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className="absolute inset-0 rounded-lg bg-sky-600 shadow-sm"
+                    className="absolute inset-0 rounded-lg bg-primary shadow-sm"
                   />
                 )}
                 <span className="relative z-10 inline-flex items-center gap-1.5">
@@ -371,7 +274,7 @@ db          Installed      37 tools
                     <span
                       className={cn(
                         "rounded px-1 font-mono text-[9px] uppercase",
-                        isActive ? "bg-white/20 text-white" : "bg-muted text-foreground"
+                        isActive ? "bg-white/20 text-primary-foreground" : "bg-muted text-foreground"
                       )}
                     >
                       toml
@@ -390,96 +293,51 @@ db          Installed      37 tools
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16 }}
-            className="mt-4 grid gap-4 md:grid-cols-2"
+            className="mt-4 space-y-3"
           >
-            <div className="space-y-4">
-              <CodeBlock
-                label={`Generate Guide (${current.label})`}
-                language="powershell"
-                code={current.cmd}
-              />
-              <Card className="border-border bg-card">
-                <CardHeader className="pb-2">
-                  <CardTitle className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Config File Locations (Windows)
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <ul className="space-y-1.5 font-mono text-[11px] text-foreground">
-                    {current.paths.map((p) => (
-                      <li key={p} className="break-all">
-                        • {p}
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="border-t border-border pt-3">
-                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Setup &amp; Restart
-                    </p>
-                    <ol className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
-                      {current.instructions.map((line, i) => (
-                        <li key={line}>
-                          {i + 1}. {line}
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
             <CodeBlock
-              label={`Client Config (${current.label} · ${current.format.toUpperCase()})`}
+              label={`${current.label} · ${current.format.toUpperCase()}`}
               language={current.format}
               code={current.snippet}
             />
+            <Card className="border-border bg-card">
+              <CardContent className="space-y-2 pt-4 text-xs">
+                <p className="text-muted-foreground">
+                  <span className="font-semibold text-foreground">Paste into:</span>{" "}
+                  <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                    {current.file}
+                  </code>
+                  {current.altFile && (
+                    <>
+                      {" "}
+                      <span className="text-muted-foreground">(or project:</span>{" "}
+                      <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                        {current.altFile}
+                      </code>
+                      <span className="text-muted-foreground">)</span>
+                    </>
+                  )}
+                </p>
+                <p className="text-muted-foreground">{current.tip}</p>
+              </CardContent>
+            </Card>
           </motion.div>
         </AnimatePresence>
         <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-          If your desktop AI app can&apos;t find{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">mws</code> on
-          PATH, run{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono text-sky-600 dark:text-sky-400">
+          Not working? Run{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono text-accent-text ">
             {current.cmd}
           </code>{" "}
-          to print a copy-paste snippet with your exact full{" "}
+          to print a snippet with your exact full{" "}
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">python.exe</code>{" "}
           path.
         </p>
-      </section>
 
-      {/* First 5 minutes milestone */}
-      <section className="mt-16">
-        <Badge
-          variant="outline"
-          className="mb-2 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-        >
-          First milestone
-        </Badge>
-        <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Your first five minutes with MWS
-        </h2>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {FIRST_FIVE_MINUTES.map((item) => (
-            <Card key={item.step} className="border-border bg-card">
-              <CardHeader className="pb-2">
-                <span className="font-mono text-[11px] font-semibold text-muted-foreground">
-                  {item.step}. {item.title}
-                </span>
-                <code className="mt-1.5 block rounded border border-border bg-muted px-2 py-1 font-mono text-xs text-foreground">
-                  {item.code}
-                </code>
-              </CardHeader>
-              <CardContent>
-                <p className="text-xs leading-relaxed text-muted-foreground">{item.note}</p>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-        <Card className="mt-4 border-sky-500/30 bg-sky-500/5">
+        <Card className="mt-6 border-accent-text/30 bg-accent-text/5">
           <CardContent className="flex items-start gap-3 pt-5 text-sm">
             <CheckCircle2
               aria-hidden="true"
-              className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
+              className="mt-0.5 h-4 w-4 shrink-0 text-accent-text "
             />
             <div className="space-y-1">
               <p className="font-semibold text-foreground">Try your first request</p>
@@ -498,7 +356,7 @@ db          Installed      37 tools
       {/* Configuration Layout */}
       <section className="mt-14">
         <div className="flex items-center gap-2">
-          <FolderTree className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+          <FolderTree className="h-5 w-5 text-success " />
           <h2 className="text-2xl font-bold tracking-tight text-foreground">
             Configuration &amp; State Layout
           </h2>
@@ -583,7 +441,7 @@ db          Installed      37 tools
           href="/docs/cli"
           className={cn(
             buttonVariants({ size: "default" }),
-            "gap-2 bg-sky-600 text-white hover:bg-sky-500"
+            "gap-2 bg-primary text-primary-foreground hover:bg-primary"
           )}
         >
           Explore mws Commands

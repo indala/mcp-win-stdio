@@ -66,7 +66,7 @@ export function InteractiveRequestFlow() {
     <div className="rounded-2xl border border-border bg-card p-5 sm:p-7">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+          <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-accent-text ">
             Interactive Walkthrough
           </p>
           <h3 className="mt-1 text-lg font-semibold text-foreground">
@@ -90,22 +90,22 @@ export function InteractiveRequestFlow() {
                 onClick={() => setActiveId(step.id)}
                 className={`relative inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
                   active
-                    ? "border-sky-500/60 text-sky-700 dark:text-sky-300"
-                    : "border-border bg-muted/50 text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
+                    ? "border-accent-text/60 text-accent-text "
+                    : "border-border bg-muted/50 text-muted-foreground hover:border-accent-text/40 hover:text-foreground"
                 }`}
               >
                 {active && (
                   <motion.span
                     layoutId="request-flow-pill"
                     transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    className="absolute inset-0 rounded-xl bg-sky-500/15"
+                    className="absolute inset-0 rounded-xl bg-accent-text/15"
                   />
                 )}
                 <Icon aria-hidden="true" className="relative z-10 h-3.5 w-3.5" />
                 <span className="relative z-10">{step.shortLabel}</span>
               </button>
               {i < FLOW_STEPS.length - 1 && (
-                <ArrowRight aria-hidden="true" className="hidden h-3.5 w-3.5 text-slate-600 sm:block" />
+                <ArrowRight aria-hidden="true" className="hidden h-3.5 w-3.5 text-muted-foreground sm:block" />
               )}
             </div>
           );
@@ -123,21 +123,21 @@ export function InteractiveRequestFlow() {
           className="mt-6 rounded-xl border border-border bg-muted/35 p-5"
         >
           <div className="flex items-center gap-2.5 text-foreground">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-text/30 bg-accent-text/10 text-accent-text ">
               <CurrentIcon aria-hidden="true" className="h-4 w-4" />
             </span>
             <h4 className="text-base font-semibold">{current.title}</h4>
           </div>
 
           <div className="mt-5 grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4">
-              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+            <div className="rounded-xl border border-success/25 bg-success/[0.06] p-4">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-success ">
                 Plain English
               </p>
               <p className="mt-2 text-sm leading-relaxed text-foreground">{current.functional}</p>
             </div>
-            <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-4">
-              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+            <div className="rounded-xl border border-accent-text/25 bg-primary/[0.06] p-4">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent-text ">
                 Under the Hood
               </p>
               <p className="mt-2 text-sm leading-relaxed text-foreground">{current.technical}</p>

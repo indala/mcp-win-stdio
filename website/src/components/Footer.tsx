@@ -19,7 +19,7 @@ export function Footer() {
             </span>
           </div>
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-            · v{SITE_INFO.version} · Python {SITE_INFO.pythonVersion} · {SITE_INFO.license} License · © {new Date().getFullYear()} {SITE_INFO.author}
+            · Python {SITE_INFO.pythonVersion} · {SITE_INFO.license} License · © {new Date().getFullYear()} {SITE_INFO.author}
           </span>
         </div>
 

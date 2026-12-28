@@ -30,7 +30,7 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_INFO.url),
   title: {
-    default: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
+    default: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Assistants`,
     template: `%s | ${SITE_INFO.name}`,
   },
   description: SITE_INFO.description,
@@ -50,7 +50,7 @@ export const metadata: Metadata = {
     "GitHub Copilot",
   ],
   openGraph: {
-    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
+    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Assistants`,
     description: SITE_INFO.description,
     type: "website",
     url: SITE_INFO.url,
@@ -59,7 +59,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Agents`,
+    title: `${SITE_INFO.name} — Developer Workspace Infrastructure for AI Assistants`,
     description: SITE_INFO.description,
   },
 };
@@ -88,7 +88,7 @@ export default function RootLayout({
         <MotionProvider>
           <a
             href="#main-content"
-            className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:rounded-lg focus:bg-sky-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+            className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground"
           >
             Skip to content
           </a>
