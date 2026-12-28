@@ -12,6 +12,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: mws-release
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

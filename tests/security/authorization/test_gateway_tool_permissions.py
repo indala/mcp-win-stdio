@@ -24,7 +24,7 @@ from mcp_win_stdio.server.server import (
 
 def test_automated_264_tool_completeness_audit():
     """
-    Automated check of all 273 registered tools across all 11 servers and the gateway
+    Automated check of all 286 registered tools across all 11 servers and the gateway
     against the SAFE_READ_TOOLS allowlist.
     Ensures every tool is accounted for and no new tool silently inherits read-only access.
     """
@@ -55,7 +55,7 @@ def test_automated_264_tool_completeness_audit():
     tools_by_server["gateway"] = sorted(gw_tools)
 
     total_runtime_tools = sum(len(t) for t in tools_by_server.values())
-    assert total_runtime_tools == 273, f"Expected 273 tools, found {total_runtime_tools}"
+    assert total_runtime_tools == 286, f"Expected 286 tools, found {total_runtime_tools}"
 
     safe_count = 0
     mutating_count = 0
@@ -75,8 +75,8 @@ def test_automated_264_tool_completeness_audit():
                 assert "Permission Denied" in err
 
     assert safe_count == 131
-    assert mutating_count == 142
-    assert safe_count + mutating_count == 273
+    assert mutating_count == 155
+    assert safe_count + mutating_count == 286
 
 
 def test_unknown_and_unclassified_tools_fail_closed():
