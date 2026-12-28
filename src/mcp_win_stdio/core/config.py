@@ -54,6 +54,7 @@ DEFAULT_SYSTEM_CONFIG: Dict[str, Any] = {
         "mfa_policy": "pin_only",      # "pin_only" | "pin_or_totp" | "totp_required" | "pin_and_totp"
         "refresh_policy": "rotating", # "rotating" | "sliding"
         "client_refresh_policies": {}, # trusted client_id -> "rotating" | "sliding"
+        "stateless_http": False,       # opt-in stateless Streamable HTTP (no Mcp-Session-Id persistence)
         "ssl_certfile": None,          # optional TLS cert file for direct HTTPS mode
         "ssl_keyfile": None,           # optional TLS key file for direct HTTPS mode
     },

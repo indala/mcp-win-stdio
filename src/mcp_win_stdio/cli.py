@@ -3091,6 +3091,14 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             getattr(args, "client_refresh_policies", None),
             tunnel_cfg,
         )
+        cli_stateless = getattr(args, "stateless_http", None)
+        if cli_stateless is not None:
+            stateless_http = bool(cli_stateless)
+        else:
+            raw_stateless = tunnel_cfg.get("stateless_http", False)
+            if not isinstance(raw_stateless, bool):
+                raise ValueError("Invalid tunnel.stateless_http. Expected a boolean (true or false).")
+            stateless_http = raw_stateless
     except ValueError as mfa_cfg_err:
         print(f"❌ Tunnel MFA configuration error: {mfa_cfg_err}", file=sys.stderr)
         sys.exit(1)
@@ -3392,6 +3400,7 @@ def cmd_tunnel(args: argparse.Namespace) -> None:
             mfa_policy=mfa_policy,
             refresh_policy=refresh_policy,
             client_refresh_policies=client_refresh_policies,
+            stateless_http=stateless_http,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -4746,6 +4755,12 @@ def main() -> None:
         default=None,
         metavar="JSON",
         help='JSON mapping of trusted OAuth client IDs to "rotating" or "sliding"; overrides tunnel.client_refresh_policies',
+    )
+    sub_tunnel.add_argument(
+        "--stateless-http",
+        action="store_true",
+        default=None,
+        help="Opt in to stateless Streamable HTTP mode (experimental; disables cross-request MCP sessions)",
     )
     tunnel_subparsers = sub_tunnel.add_subparsers(
         dest="tunnel_action",

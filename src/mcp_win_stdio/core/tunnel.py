@@ -349,7 +349,10 @@ class MwsTunnelManager:
         mfa_manager: Optional[TOTPManager] = None,
         refresh_policy: str = "rotating",
         client_refresh_policies: Optional[Dict[str, str]] = None,
+        stateless_http: bool = False,
     ):
+        if not isinstance(stateless_http, bool):
+            raise ValueError("stateless_http must be a boolean.")
         self.port = port
         self.mode = mode.lower().strip()
         self.auth_mode = (auth_mode or "bearer").lower().strip()
@@ -357,6 +360,7 @@ class MwsTunnelManager:
         self.workspace_dir = workspace_dir
         self.allow_sensitive_reads = allow_sensitive_reads
         self.provider = (provider or "cloudflare").lower().strip()
+        self.stateless_http = stateless_http
         self.domain = domain.strip() if isinstance(domain, str) and domain.strip() else None
         self.configured_public_url = public_url.rstrip("/") if isinstance(public_url, str) and public_url.strip() else None
         self.oauth_issuer: Optional[str] = (
@@ -695,12 +699,29 @@ class MwsTunnelManager:
 
         app_kwargs: Dict[str, Any] = {"transport_security": sec}
         try:
-            if "session_idle_timeout" in inspect.signature(mcp.streamable_http_app).parameters:
+            http_params = inspect.signature(mcp.streamable_http_app).parameters
+            if "session_idle_timeout" in http_params:
                 # Keep long-lived tunnel sessions (e.g. Gemini Connected Apps) from being
                 # evicted after the 30-minute SDK default idle timeout.
                 app_kwargs["session_idle_timeout"] = None
-        except (TypeError, ValueError):
-            pass
+            if self.stateless_http:
+                if "stateless_http" not in http_params:
+                    raise RuntimeError(
+                        "stateless_http=True was requested, but the installed MCP SDK "
+                        "streamable_http_app() does not support the stateless_http parameter."
+                    )
+                app_kwargs["stateless_http"] = True
+                logger.warning(
+                    "Tunnel bridge started with stateless_http=True. Cross-request session context "
+                    "(manage_context, session-scoped db/excel-db profiles, and terminal workspace defaults) "
+                    "will not persist across HTTP requests; pass explicit tool arguments instead."
+                )
+        except (TypeError, ValueError) as exc:
+            if self.stateless_http:
+                raise RuntimeError(
+                    "stateless_http=True was requested, but MCP SDK streamable_http_app() "
+                    f"capabilities could not be inspected: {exc}"
+                ) from exc
         base_app = mcp.streamable_http_app(**app_kwargs)
         base_app.add_middleware(
             TunnelAuthMiddleware,
