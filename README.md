@@ -37,13 +37,13 @@ Verify your environment and print copy-paste configuration for your AI client (`
 ```powershell
 mws doctor
 mws list
-mws guide copilot
+mws guide
 ```
 
 For remote web clients (such as Claude.ai, ChatGPT, or Gemini), start an authenticated tunnel (defaults to `read_only`):
 
 ```powershell
-mws tunnel --auth oauth
+mws tunnel
 ```
 
 ## Supported AI Clients
