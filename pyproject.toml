@@ -98,6 +98,14 @@ dev = [
 ]
 
 
+[project.urls]
+Homepage = "https://mcp-win-stdio.vercel.app"
+Documentation = "https://mcp-win-stdio.vercel.app/docs"
+Repository = "https://github.com/indala/mcp-win-stdio"
+Issues = "https://github.com/indala/mcp-win-stdio/issues"
+Changelog = "https://github.com/indala/mcp-win-stdio/blob/main/CHANGELOG.md"
+
+
 [project.scripts]
 mcp-win-stdio = "mcp_win_stdio.cli:main"
 mws = "mcp_win_stdio.cli:main"
