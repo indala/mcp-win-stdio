@@ -63,7 +63,7 @@ export function TunnelCommandDocs({ conditionalNotes = [] }: TunnelCommandDocsPr
     <div className="space-y-4">
       <ConditionalNote
         variant="warning"
-        condition="--stateless-http is a one-way flag in 0.6.2"
+        condition="--stateless-http is a one-way flag"
         detail="argparse registers --stateless-http with action='store_true', default=None. There is no --no-stateless-http negating flag — omit it on the CLI or set tunnel.stateless_http=false in config.json to stay stateful."
       />
 

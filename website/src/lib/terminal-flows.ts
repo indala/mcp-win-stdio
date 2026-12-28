@@ -734,10 +734,10 @@ export function createMcpFlow(): TerminalFlowDef<McpSimState> {
           messages: [
             {
               kind: "warning",
-              text: "Note: `mws mcp edit` is interactive-only in 0.6.2 (prompts for fields and re-tests before saving).",
+              text: "Note: `mws mcp edit` is interactive-only (prompts for fields and re-tests before saving).",
             },
           ],
-          annotation: "Agents cannot pass raw replacement JSON flags to `mws mcp edit` in 0.6.2.",
+          annotation: "Agents cannot pass raw replacement JSON flags to `mws mcp edit`.",
         }),
       },
       {
@@ -888,7 +888,7 @@ export function createUninstallFlow(): TerminalFlowDef<PackageSimState> {
     initialState: () => ({ target: "all" }),
     renderHeader: () => [
       "Preserves ~/.mcp-win-stdio/ and ./.mws/ user configurations.",
-      "Note: In 0.6.2, 'terminal' is omitted from this interactive menu (cli.py:685-698).",
+      "Note: 'terminal' is not listed in this interactive menu.",
     ],
     promptText: "Enter choice (1-12) [default: 10]: ",
     toAgentCommand: (s) => `mws uninstall ${s.target}`,
@@ -912,7 +912,7 @@ export function createUninstallFlow(): TerminalFlowDef<PackageSimState> {
           ],
           annotation:
             item.slug === "all"
-              ? "Default selection [10]. Note that 'terminal' is omitted from the 0.6.2 menu."
+              ? "Default selection [10]. Note that 'terminal' is not listed in this interactive menu."
               : `Selected '${item.slug}'. Agent equivalent: mws uninstall ${item.slug}`,
         }),
       })),

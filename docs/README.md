@@ -1,15 +1,23 @@
 # `mcp-win-stdio` Documentation
 
-New to MWS? Start with the [main README](../README.md) for the install and local-client setup flow.
+New to MWS? Start with the [main README](../README.md) for the quick install, or open the interactive dual-view [Documentation Website](https://mcp-win-stdio.vercel.app/docs) (**User View** terminal simulators + **Agent View** CLI flags, JSON schemas, and exit codes).
 
-## Find the Right Guide
+## Interactive Documentation (Primary Guides)
+
+- [Getting Started & Client Setup](https://mcp-win-stdio.vercel.app/docs/getting-started)
+- [CLI Reference & Interactive Simulators](https://mcp-win-stdio.vercel.app/docs/cli) (`mws tunnel`, `config`, `mcp`, `install`, `uninstall`)
+- [Built-in Servers & 253 Tools Catalog](https://mcp-win-stdio.vercel.app/docs/servers)
+- [Architecture Overview](https://mcp-win-stdio.vercel.app/docs/architecture) & [Security Guide](https://mcp-win-stdio.vercel.app/docs/security)
+
+## Deep Repository Guides
 
 | Your goal | Guide |
 | :--- | :--- |
-| See built-in servers and their tools | [Tools reference](./tools-reference.md) |
+| See built-in servers and their tools (offline reference) | [Tools reference](./tools-reference.md) |
 | Configure MWS for a repository or AI client | [Project and repository setup](./project_auto_config_guide.md) |
 | Connect a web client or access MWS remotely | [Remote access and tunneling](./tunnel-and-remote-access.md) |
 | Understand permissions and security boundaries | [Security architecture](./security-architecture.md) |
+| Read the deep gateway architecture specification | [Architecture spec](./architecture.md) |
 | Move data between Excel and databases | [Excel-DB guide](./excel_db_mcp.md) |
 
 The 11 built-in child servers provide **253 tools**. The gateway exposes **18 meta-tools** for discovery, planning, and calling those tools; foreign MCP servers add a configurable number of tools.

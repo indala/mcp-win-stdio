@@ -589,14 +589,17 @@ db          Installed      37 tools
           Explore mws Commands
           <ArrowRight className="h-4 w-4" />
         </Link>
-        <Link href="/docs/servers" className={buttonVariants({ variant: "outline" })}>
+        <Link
+          href="/docs/servers"
+          className={cn(buttonVariants({ variant: "outline" }), "text-foreground")}
+        >
           Browse Built-in Servers
         </Link>
         <a
           href={`${SITE_INFO.githubUrl}/blob/main/docs/tunnel-and-remote-access.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
+          className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "text-foreground")}
         >
           Remote Tunnel Guide
         </a>
@@ -604,7 +607,7 @@ db          Installed      37 tools
           href={`${SITE_INFO.githubUrl}/blob/main/docs/project_auto_config_guide.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
+          className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "text-foreground")}
         >
           Auto-Config Guide
         </a>
@@ -612,7 +615,7 @@ db          Installed      37 tools
           href={`${SITE_INFO.githubUrl}/blob/main/CHANGELOG.md`}
           target="_blank"
           rel="noopener noreferrer"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
+          className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "text-foreground")}
         >
           Changelog
         </a>

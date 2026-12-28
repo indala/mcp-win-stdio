@@ -57,6 +57,14 @@ def main() -> int:
     ):
         errors.extend(check_links(md))
 
+    # 5. Root README.md is rendered on PyPI and must contain only absolute URLs
+    root_readme = ROOT / "README.md"
+    if root_readme.exists():
+        text = root_readme.read_text(encoding="utf-8")
+        for raw in LINK_RE.findall(text):
+            if not raw.startswith(("http://", "https://", "mailto:")):
+                errors.append(f"Relative link in PyPI README.md (use absolute URL): {raw}")
+
     if errors:
         for err in errors:
             print(f"[ERROR] {err}")
