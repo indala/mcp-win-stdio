@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
 from mcp_win_stdio.core.tunnel_auth import BearerAuthProvider
 from mcp_win_stdio.server import server as gateway
+from tests.helpers.mcp_http import call_mcp_tool_sse, initialize_mcp_session
 
 
 def _open_tunnel_client():
@@ -25,51 +26,20 @@ def _open_tunnel_client():
 
 def _init_session(client):
     auth_headers = {"Authorization": "Bearer boundary-test-token"}
-    init_res = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "boundary-test", "version": "1"},
-            },
-        },
-        headers={**auth_headers, "Accept": "application/json, text/event-stream"},
+    headers = {**auth_headers, "Accept": "application/json, text/event-stream"}
+    initialize_mcp_session(
+        client,
+        headers,
+        client_name="boundary-test",
+        version="1",
+        send_initialized=True,
+        require_session_id=True,
     )
-    assert init_res.status_code == 200
-    session_id = init_res.headers["mcp-session-id"]
-    client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-        headers={**auth_headers, "mcp-session-id": session_id},
-    )
-    return {
-        **auth_headers,
-        "mcp-session-id": session_id,
-        "Accept": "application/json, text/event-stream",
-    }
+    return headers
 
 
 def _rpc_call(client, headers, req_id, tool_name, arguments):
-    res = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": "tools/call",
-            "params": {"name": tool_name, "arguments": arguments},
-        },
-        headers=headers,
-    )
-    assert res.status_code == 200
-    data_lines = [line[6:] for line in res.text.splitlines() if line.startswith("data: ")]
-    assert data_lines, res.text
-    rpc = json.loads(data_lines[-1])
-    assert rpc["id"] == req_id
-    return rpc["result"]
+    return call_mcp_tool_sse(client, headers, req_id, tool_name, arguments)
 
 
 def _patch_fake_gateway(monkeypatch, call_handler, lease_error=None):

@@ -23,6 +23,7 @@ from mcp_win_stdio.core.hub.bridge import StreamableHttpBridge, ToolRouter
 from mcp_win_stdio.core.hub.models import ToolFilter
 from mcp_win_stdio.core.hub.registry import HubRegistry
 from mcp_win_stdio.core.hub.supervisor import ProcessSupervisor
+from tests.helpers.mcp_http import initialize_mcp_session
 
 MOCK_AUDIT_FILTER_SERVER = """
 import sys, json
@@ -331,25 +332,7 @@ def _parse_sse(res_text: str) -> dict:
 
 def _initialize_mcp(client, headers):
     """Helper to perform MCP initialize and attach mcp-session-id to subsequent headers."""
-    r_init = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "test_agent", "version": "1.0"},
-            },
-        },
-        headers=headers,
-    )
-    assert r_init.status_code == 200
-    mcp_sess = r_init.headers.get("mcp-session-id")
-    if mcp_sess:
-        headers["mcp-session-id"] = mcp_sess
-    return r_init
+    return initialize_mcp_session(client, headers, client_name="test_agent", version="1.0")
 
 
 def test_http_discovery_strictly_omits_denied_tools(filter_test_bridge):

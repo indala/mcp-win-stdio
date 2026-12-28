@@ -1555,3 +1555,312 @@ def test_phase6_cimd_private_key_jwt_aud_uses_custom_issuer(tmp_path):
     assert claims is not None
     assert claims["iss"] == oauth_issuer
     assert claims["aud"] == f"{public_url}/mcp"
+
+
+def test_cimd_offline_access_grant_type_drop_and_diagnostics(tmp_path, caplog):
+    """
+    CIMD offline_access eligibility & diagnostics:
+    - CIMD client without refresh_token grant requesting offline_access is rejected at /oauth/authorize.
+    - CIMD client dropping refresh_token between /oauth/authorize and /oauth/token is rejected with
+      invalid_scope at /oauth/token rather than silently omitting refresh_token.
+    - Logs identify client_type=cimd and never expose authorization codes or tokens.
+    """
+    import hashlib
+    import logging
+    import urllib.parse
+    from base64 import urlsafe_b64encode
+
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth.oauth import OAuthProvider
+    from mcp_win_stdio.server.server import mcp
+
+    cid = "https://cimd-offline.example.com/oauth/client.json"
+    cb = "https://cimd-offline.example.com/callback"
+    active_grants = [["authorization_code"]]
+
+    class _GrantSwitchingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if str(request.url) == cid:
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+                    json={
+                        "client_id": cid,
+                        "client_name": "CIMD Offline Test",
+                        "redirect_uris": [cb],
+                        "grant_types": active_grants[0],
+                        "token_endpoint_auth_method": "none",
+                    },
+                )
+            return httpx.Response(404, headers={"Content-Type": "application/json"}, json={"error": "not_found"})
+
+    state_file = tmp_path / "oauth_cimd_offline.json"
+    public_url = "https://tunnel.example.com"
+    resolver = CIMDResolver(redirect_uri_validator=is_valid_redirect_uri, transport=_GrantSwitchingTransport())
+    prov = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        cimd_resolver=resolver,
+    )
+    app = mcp.streamable_http_app()
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=prov, permission_mode="read_only")
+
+    verifier = "v_" + "m" * 48
+    challenge = urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="mcp_win_stdio.tunnel.oauth"):
+        # 1) Rejected at /oauth/authorize when CIMD metadata lacks refresh_token
+        rej_auth = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": cb,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "mcp:read offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": "cimd-inelig",
+            },
+            follow_redirects=False,
+        )
+        assert rej_auth.status_code == 302
+        qs_err = urllib.parse.parse_qs(urllib.parse.urlsplit(rej_auth.headers["location"]).query)
+        assert qs_err["error"] == ["invalid_scope"]
+        assert qs_err["state"] == ["cimd-inelig"]
+
+        # 2) Allowed at /oauth/authorize when refresh_token is present, then dropped before /oauth/token
+        active_grants[0] = ["authorization_code", "refresh_token"]
+        auth_ok = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": cb,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "mcp:read offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": "cimd-drop",
+            },
+        )
+        assert auth_ok.status_code == 200
+        assert len(prov._pending_authorizations) == 1
+        tx = next(iter(prov._pending_authorizations.values()))
+
+        approve = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx["tx_id"],
+                "csrf_token": tx["csrf_token"],
+                "operator_pin": tx["pin"],
+                "action": "approve",
+            },
+            follow_redirects=False,
+        )
+        assert approve.status_code == 302
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve.headers["location"]).query)["code"][0]
+
+        # Metadata drops refresh_token before token exchange
+        active_grants[0] = ["authorization_code"]
+        tok_rej = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": cb,
+                "client_id": cid,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok_rej.status_code == 400
+        assert tok_rej.json()["error"] == "invalid_scope"
+
+    diag_lines = [r.message for r in caplog.records if "OAuth offline_access diagnostic:" in r.message]
+    assert any(
+        "stage=authorize" in m
+        and "outcome=rejected_ineligible_offline_access" in m
+        and "client_type=cimd" in m
+        and "offline_access_requested=true" in m
+        and "client_allows_refresh=false" in m
+        and "refresh_token_issued=false" in m
+        for m in diag_lines
+    )
+    assert any(
+        "stage=token" in m
+        and "outcome=rejected_ineligible_offline_access" in m
+        and "client_type=cimd" in m
+        and "offline_access_requested=true" in m
+        and "client_allows_refresh=false" in m
+        and "refresh_token_issued=false" in m
+        for m in diag_lines
+    )
+    joined = "\n".join(diag_lines)
+    assert code not in joined
+    assert tx["pin"] not in joined
+
+
+def test_cimd_positive_refresh_lifecycle_rotating_and_sliding(tmp_path, caplog):
+    """
+    Positive CIMD lifecycle test for both default rotating and explicit server-side sliding policies:
+    - CIMD metadata permits authorization_code and refresh_token.
+    - Authorize with mcp:read offline_access succeeds.
+    - Token exchange issues refresh_token.
+    - Refresh-token exchange succeeds under rotating (new token) and sliding (same token).
+    - Emits structured non-sensitive refresh lifecycle diagnostics with client_type=cimd.
+    """
+    import hashlib
+    import logging
+    import urllib.parse
+    from base64 import urlsafe_b64encode
+
+    from starlette.testclient import TestClient
+
+    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
+    from mcp_win_stdio.core.tunnel_auth.oauth import OAuthProvider
+    from mcp_win_stdio.server.server import mcp
+    from tests.helpers.oauth import StaticCIMDTransport
+
+    cid_rot = "https://cimd-rot.example.com/oauth/client.json"
+    cb_rot = "https://cimd-rot.example.com/callback"
+    cid_slide = "https://cimd-slide.example.com/oauth/client.json"
+    cb_slide = "https://cimd-slide.example.com/callback"
+
+    docs = {
+        cid_rot: {
+            "client_id": cid_rot,
+            "client_name": "CIMD Rotating Client",
+            "redirect_uris": [cb_rot],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+        },
+        cid_slide: {
+            "client_id": cid_slide,
+            "client_name": "CIMD Sliding Client",
+            "redirect_uris": [cb_slide],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+        },
+    }
+
+    state_file = tmp_path / "oauth_cimd_pos.json"
+    public_url = "https://tunnel.example.com"
+    resolver = CIMDResolver(
+        redirect_uri_validator=is_valid_redirect_uri,
+        transport=StaticCIMDTransport(docs),
+    )
+    prov = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        cimd_resolver=resolver,
+        client_refresh_policies={cid_slide: "sliding"},
+    )
+    app = mcp.streamable_http_app()
+    app.add_middleware(TunnelAuthMiddleware, auth_provider=prov, permission_mode="read_only")
+
+    secrets_seen: list[str] = []
+
+    def _run_auth_and_exchange(client: TestClient, cid: str, cb: str, state_val: str) -> dict:
+        verifier = "v_" + state_val + "_" + "k" * 44
+        challenge = urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        auth = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": cb,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "mcp:read offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": state_val,
+            },
+        )
+        assert auth.status_code == 200
+        tx = next(t for t in prov._pending_authorizations.values() if t["client_id"] == cid)
+        secrets_seen.append(str(tx["pin"]))
+        approve = client.post(
+            "/oauth/approve",
+            data={
+                "tx_id": tx["tx_id"],
+                "csrf_token": tx["csrf_token"],
+                "operator_pin": tx["pin"],
+                "action": "approve",
+            },
+            follow_redirects=False,
+        )
+        assert approve.status_code == 302
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(approve.headers["location"]).query)["code"][0]
+        secrets_seen.append(code)
+        tok = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": cb,
+                "client_id": cid,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok.status_code == 200
+        data = tok.json()
+        assert "refresh_token" in data
+        secrets_seen.extend([data["access_token"], data["refresh_token"]])
+        return data
+
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="mcp_win_stdio.tunnel.oauth"):
+        # 1) Default rotating CIMD client
+        rot_tok = _run_auth_and_exchange(client, cid_rot, cb_rot, "rot1")
+        rot_ref = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rot_tok["refresh_token"],
+                "client_id": cid_rot,
+            },
+        )
+        assert rot_ref.status_code == 200
+        rot_ref_data = rot_ref.json()
+        assert rot_ref_data["refresh_token"] != rot_tok["refresh_token"]
+        secrets_seen.extend([rot_ref_data["access_token"], rot_ref_data["refresh_token"]])
+
+        # 2) Server-configured sliding CIMD client
+        slide_tok = _run_auth_and_exchange(client, cid_slide, cb_slide, "slide1")
+        slide_ref = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": slide_tok["refresh_token"],
+                "client_id": cid_slide,
+            },
+        )
+        assert slide_ref.status_code == 200
+        slide_ref_data = slide_ref.json()
+        assert slide_ref_data["refresh_token"] == slide_tok["refresh_token"]
+        secrets_seen.extend([slide_ref_data["access_token"], slide_ref_data["refresh_token"]])
+
+    diag_lines = [r.message for r in caplog.records if "OAuth refresh diagnostic:" in r.message]
+    for event, outcome in (
+        ("refresh_request_received", "received"),
+        ("refresh_client_eligible", "eligible"),
+        ("refresh_token_accepted", "accepted"),
+        ("refresh_succeeded", "succeeded"),
+    ):
+        assert any(f"event={event}" in m and f"outcome={outcome}" in m and "client_type=cimd" in m for m in diag_lines)
+
+    assert any(
+        "event=refresh_succeeded" in m and "client_type=cimd" in m and "refresh_policy=rotating" in m
+        for m in diag_lines
+    )
+    assert any(
+        "event=refresh_succeeded" in m and "client_type=cimd" in m and "refresh_policy=sliding" in m
+        for m in diag_lines
+    )
+
+    joined = "\n".join(diag_lines)
+    for secret in secrets_seen:
+        assert secret not in joined

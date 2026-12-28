@@ -27,6 +27,7 @@ from mcp_win_stdio.core.tunnel_auth.oauth import (
     verify_pkce,
 )
 from mcp_win_stdio.server.server import mcp
+from tests.helpers.oauth import complete_auth_code_flow, generate_pkce_pair
 
 
 @pytest.fixture(autouse=True)
@@ -37,10 +38,7 @@ def _isolated_oauth_state(tmp_path, monkeypatch):
 
 def _generate_pkce_pair() -> tuple[str, str]:
     """Helper to generate standard RFC 7636 S256 code_verifier and code_challenge."""
-    verifier = secrets.token_urlsafe(64)[:64]
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-    return verifier, challenge
+    return generate_pkce_pair(64)
 
 
 # ---------------------------------------------------------------------------
@@ -1884,49 +1882,14 @@ def _phase4_complete_auth_code_flow(
     resource: str = "https://tunnel.example.com/mcp",
 ):
     """Helper to run PKCE authorize -> approve -> token exchange in tests."""
-    verifier = secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
-    res_auth = client.get(
-        "/oauth/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "scope": scope,
-            "state": "p4_state",
-            "resource": resource,
-        },
-        follow_redirects=False,
+    return complete_auth_code_flow(
+        client,
+        provider,
+        client_id,
+        redirect_uri,
+        scope=scope,
+        resource=resource,
     )
-    assert res_auth.status_code == 200
-    tx_id, tx = next(reversed(provider._pending_authorizations.items()))
-    res_approve = client.post(
-        "/oauth/approve",
-        data={
-            "tx_id": tx_id,
-            "csrf_token": tx["csrf_token"],
-            "operator_pin": tx["pin"],
-            "action": "approve",
-        },
-        follow_redirects=False,
-    )
-    assert res_approve.status_code == 302
-    loc = urllib.parse.urlsplit(res_approve.headers["location"])
-    code = urllib.parse.parse_qs(loc.query)["code"][0]
-    res_token = client.post(
-        "/oauth/token",
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirect_uri,
-            "client_id": client_id,
-            "code_verifier": verifier,
-            "resource": resource,
-        },
-    )
-    return res_token
 
 
 def test_phase4_discovery_and_scope_separation(tmp_path):
@@ -2001,7 +1964,8 @@ def test_phase4_discovery_and_scope_separation(tmp_path):
 def test_phase4_ineligible_client_and_missing_offline_access(tmp_path):
     """
     Phase 4:
-    - Client without refresh_token in grant_types or without offline_access scope receives no refresh_token.
+    - Client without refresh_token in grant_types requesting offline_access is rejected with invalid_scope.
+    - Client with refresh_token grant_type but without offline_access scope receives no refresh_token.
     - Unsupported grant_types / auth methods are rejected at /oauth/register.
     """
     state_file = tmp_path / "oauth_p4_elig.json"
@@ -2021,7 +1985,7 @@ def test_phase4_ineligible_client_and_missing_offline_access(tmp_path):
         )
         assert bad_reg.status_code == 400
 
-        # Client with authorization_code only
+        # Client with authorization_code only requesting offline_access must be rejected at /oauth/authorize
         reg_auth_only = client.post(
             "/oauth/register",
             json={
@@ -2033,16 +1997,39 @@ def test_phase4_ineligible_client_and_missing_offline_access(tmp_path):
         assert reg_auth_only.status_code == 201
         cid_auth_only = reg_auth_only.json()["client_id"]
 
-        resp1 = _phase4_complete_auth_code_flow(
+        verifier = "v_" + "z" * 48
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        auth_err_resp = client.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid_auth_only,
+                "redirect_uri": "https://client.example.com/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": f"{SCOPE_READ} offline_access",
+                "resource": f"{public_url}/mcp",
+                "state": "st-inelig",
+            },
+            follow_redirects=False,
+        )
+        assert auth_err_resp.status_code == 302
+        err_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_err_resp.headers["location"]).query)
+        assert err_qs["error"] == ["invalid_scope"]
+        assert "refresh_token" in err_qs["error_description"][0]
+        assert err_qs["state"] == ["st-inelig"]
+
+        # Same authorization_code-only client still succeeds normally without offline_access
+        resp_no_offline = _phase4_complete_auth_code_flow(
             client,
             provider,
             cid_auth_only,
             "https://client.example.com/cb",
-            scope=f"{SCOPE_READ} offline_access",
+            scope=SCOPE_READ,
             resource=f"{public_url}/mcp",
         )
-        assert resp1.status_code == 200
-        assert "refresh_token" not in resp1.json()
+        assert resp_no_offline.status_code == 200
+        assert "refresh_token" not in resp_no_offline.json()
 
         # Client with refresh_token grant_type, but offline_access omitted from authorize scope
         reg_rt = client.post(
@@ -3114,3 +3101,327 @@ def test_phase6_legacy_tokens_without_iss_backward_compatibility(tmp_path):
         )
         assert ref.status_code == 200
         assert "access_token" in ref.json()
+
+
+def test_offline_access_diagnostics_and_no_secrets_logged(tmp_path, caplog):
+    """
+    Verify structured non-sensitive offline_access diagnostics across authorize and token stages:
+    - Reports client_type, requested_scopes, offline_access_requested, client_allows_refresh,
+      refresh_token_issued, and selected refresh_policy.
+    - Respects per-client policy overrides without leaking tokens, auth codes, or PINs.
+    """
+    import logging
+
+    state_file = tmp_path / "oauth_diag.json"
+    public_url = "https://tunnel.example.com"
+    provider = OAuthProvider(permission_mode="read_only", public_url=public_url, state_path=state_file)
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+
+    with TestClient(app) as client:
+        reg_rt = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Eligible Rotating",
+                "redirect_uris": ["https://client-a.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        assert reg_rt.status_code == 201
+        cid_rot = reg_rt.json()["client_id"]
+
+        reg_slide = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Eligible Sliding",
+                "redirect_uris": ["https://client-b.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        assert reg_slide.status_code == 201
+        cid_slide = reg_slide.json()["client_id"]
+        provider.client_refresh_policies = {cid_slide: "sliding"}
+
+        reg_auth_only = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Ineligible",
+                "redirect_uris": ["https://client-c.example.com/cb"],
+                "grant_types": ["authorization_code"],
+            },
+        )
+        assert reg_auth_only.status_code == 201
+        cid_inelig = reg_auth_only.json()["client_id"]
+
+        with caplog.at_level(logging.INFO, logger="mcp_win_stdio.tunnel.oauth"):
+            # 1) Eligible client WITH offline_access (default rotating)
+            tok_rot = _phase4_complete_auth_code_flow(
+                client,
+                provider,
+                cid_rot,
+                "https://client-a.example.com/cb",
+                scope=f"{SCOPE_READ} offline_access",
+                resource=f"{public_url}/mcp",
+            )
+            assert tok_rot.status_code == 200
+            rot_data = tok_rot.json()
+            assert "refresh_token" in rot_data
+
+            # 2) Eligible client WITH offline_access and server-side sliding override
+            tok_slide = _phase4_complete_auth_code_flow(
+                client,
+                provider,
+                cid_slide,
+                "https://client-b.example.com/cb",
+                scope=f"{SCOPE_READ} offline_access",
+                resource=f"{public_url}/mcp",
+            )
+            assert tok_slide.status_code == 200
+            slide_data = tok_slide.json()
+            assert "refresh_token" in slide_data
+
+            # 3) Eligible client WITHOUT offline_access
+            tok_no_off = _phase4_complete_auth_code_flow(
+                client,
+                provider,
+                cid_rot,
+                "https://client-a.example.com/cb",
+                scope=SCOPE_READ,
+                resource=f"{public_url}/mcp",
+            )
+            assert tok_no_off.status_code == 200
+            no_off_data = tok_no_off.json()
+            assert "refresh_token" not in no_off_data
+
+            # 4) Ineligible client WITH offline_access (rejected at authorize)
+            verifier = "v_" + "q" * 48
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+            rej = client.get(
+                "/oauth/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": cid_inelig,
+                    "redirect_uri": "https://client-c.example.com/cb",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scope": f"{SCOPE_READ} offline_access",
+                    "resource": f"{public_url}/mcp",
+                },
+                follow_redirects=False,
+            )
+            assert rej.status_code == 302
+            assert "error=invalid_scope" in rej.headers["location"]
+
+    diag_lines = [r.message for r in caplog.records if "OAuth offline_access diagnostic:" in r.message]
+    assert any(
+        "stage=token" in m
+        and "outcome=token_issued" in m
+        and "client_type=dcr" in m
+        and "offline_access_requested=true" in m
+        and "client_allows_refresh=true" in m
+        and "refresh_token_issued=true" in m
+        and "refresh_policy=rotating" in m
+        for m in diag_lines
+    )
+    assert any(
+        "stage=token" in m
+        and "outcome=token_issued" in m
+        and "client_type=dcr" in m
+        and "offline_access_requested=true" in m
+        and "client_allows_refresh=true" in m
+        and "refresh_token_issued=true" in m
+        and "refresh_policy=sliding" in m
+        for m in diag_lines
+    )
+    assert any(
+        "stage=token" in m
+        and "outcome=token_issued" in m
+        and "client_type=dcr" in m
+        and "offline_access_requested=false" in m
+        and "refresh_token_issued=false" in m
+        and "refresh_policy=rotating" in m
+        for m in diag_lines
+    )
+    assert any(
+        "stage=authorize" in m
+        and "outcome=rejected_ineligible_offline_access" in m
+        and "client_type=dcr" in m
+        and "offline_access_requested=true" in m
+        and "client_allows_refresh=false" in m
+        and "refresh_token_issued=false" in m
+        for m in diag_lines
+    )
+
+    # Confirm no sensitive values appear anywhere in the diagnostic logs
+    joined = "\n".join(diag_lines)
+    for secret in (
+        rot_data["access_token"],
+        rot_data["refresh_token"],
+        slide_data["access_token"],
+        slide_data["refresh_token"],
+        no_off_data["access_token"],
+    ):
+        assert secret not in joined
+
+
+def test_refresh_failure_diagnostics_and_no_secrets_logged(tmp_path, caplog):
+    """
+    Verify structured non-sensitive refresh diagnostics on every failure path:
+    - Expired refresh token (token_expired)
+    - Revoked refresh token (token_revoked)
+    - Rotated refresh token reuse (rotated_token_reuse)
+    - Client metadata resolution failure (client_metadata_resolution_failed)
+    - Client no longer permitting refresh_token (client_not_eligible_for_refresh)
+    - Invalid refresh-token client ID (client_id_mismatch)
+    """
+    import logging
+
+    import httpx
+
+    from mcp_win_stdio.core.hub.security import write_secure_json_file
+    from mcp_win_stdio.core.tunnel_auth.cimd import CIMDResolver
+
+    state_file = tmp_path / "oauth_ref_fail_diag.json"
+    public_url = "https://tunnel.example.com"
+    cimd_id = "https://cimd-fail.example.com/oauth/client.json"
+    cimd_cb = "https://cimd-fail.example.com/cb"
+    cimd_mode = ["ok"]  # "ok" | "missing"
+
+    class _FailCIMDTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if str(request.url) == cimd_id and cimd_mode[0] == "ok":
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+                    json={
+                        "client_id": cimd_id,
+                        "client_name": "CIMD Fail Test",
+                        "redirect_uris": [cimd_cb],
+                        "grant_types": ["authorization_code", "refresh_token"],
+                        "token_endpoint_auth_method": "none",
+                    },
+                )
+            return httpx.Response(404, headers={"Content-Type": "application/json"}, json={"error": "not_found"})
+
+    resolver = CIMDResolver(redirect_uri_validator=is_valid_redirect_uri, transport=_FailCIMDTransport())
+    provider = OAuthProvider(
+        permission_mode="read_only",
+        public_url=public_url,
+        state_path=state_file,
+        cimd_resolver=resolver,
+    )
+    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+    secrets_seen: list[str] = []
+
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="mcp_win_stdio.tunnel.oauth"):
+        reg = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "DCR Fail Diag",
+                "redirect_uris": ["https://client.example.com/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
+        )
+        assert reg.status_code == 201
+        cid = reg.json()["client_id"]
+
+        def _mint_pair(target_cid: str, target_cb: str) -> dict:
+            resp = _phase4_complete_auth_code_flow(
+                client,
+                provider,
+                target_cid,
+                target_cb,
+                scope=f"{SCOPE_READ} offline_access",
+                resource=f"{public_url}/mcp",
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            secrets_seen.extend([data["access_token"], data["refresh_token"]])
+            return data
+
+        # 1) Invalid refresh-token client_id
+        d1 = _mint_pair(cid, "https://client.example.com/cb")
+        r_mismatch = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d1["refresh_token"], "client_id": "wrong-client"},
+        )
+        assert r_mismatch.status_code == 400
+
+        # 2) Rotated refresh token reuse
+        r_rot = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d1["refresh_token"], "client_id": cid},
+        )
+        assert r_rot.status_code == 200
+        secrets_seen.extend([r_rot.json()["access_token"], r_rot.json()["refresh_token"]])
+        r_reuse = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d1["refresh_token"], "client_id": cid},
+        )
+        assert r_reuse.status_code == 400
+
+        # 3) Revoked refresh token
+        d2 = _mint_pair(cid, "https://client.example.com/cb")
+        rev_resp = client.post("/oauth/revoke", data={"token": d2["refresh_token"]})
+        assert rev_resp.status_code == 200
+        r_revoked = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d2["refresh_token"], "client_id": cid},
+        )
+        assert r_revoked.status_code == 400
+
+        # 4) Expired refresh token (backdate expires_at in persisted state)
+        d3 = _mint_pair(cid, "https://client.example.com/cb")
+        _, d3_payload, _ = provider._verify_refresh_token_crypto(d3["refresh_token"])
+        assert d3_payload is not None
+        d3_jti = d3_payload["jti"]
+        with provider._locked_state():
+            k, c, rev, rf = provider._read_and_validate_state_unlocked()
+            rf[d3_jti]["expires_at"] = time.time() - 60
+            write_secure_json_file(state_file, provider._build_state_payload(k, c, rev, rf))
+        r_expired = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d3["refresh_token"], "client_id": cid},
+        )
+        assert r_expired.status_code == 400
+
+        # 5) Client no longer permitting refresh_token
+        d4 = _mint_pair(cid, "https://client.example.com/cb")
+        with provider._locked_state():
+            k, c, rev, rf = provider._read_and_validate_state_unlocked()
+            c[cid]["grant_types"] = ["authorization_code"]
+            write_secure_json_file(state_file, provider._build_state_payload(k, c, rev, rf))
+        provider._clients[cid]["grant_types"] = ["authorization_code"]
+        r_inelig = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d4["refresh_token"], "client_id": cid},
+        )
+        assert r_inelig.status_code == 400
+        assert r_inelig.json()["error"] == "unauthorized_client"
+
+        # 6) CIMD client metadata resolution failure
+        d_cimd = _mint_pair(cimd_id, cimd_cb)
+        cimd_mode[0] = "missing"
+        r_cimd_fail = client.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": d_cimd["refresh_token"], "client_id": cimd_id},
+        )
+        assert r_cimd_fail.status_code == 401
+        assert r_cimd_fail.json()["error"] == "invalid_client"
+
+    diag_lines = [r.message for r in caplog.records if "OAuth refresh diagnostic:" in r.message]
+    expected_categories = [
+        ("refresh_failed", "client_id_mismatch"),
+        ("refresh_token_rejected", "rotated_token_reuse"),
+        ("refresh_token_rejected", "token_revoked"),
+        ("refresh_token_rejected", "token_expired"),
+        ("refresh_failed", "client_not_eligible_for_refresh"),
+        ("refresh_failed", "client_metadata_resolution_failed"),
+    ]
+    for event, cat in expected_categories:
+        assert any(f"event={event}" in m and f"failure_category={cat}" in m for m in diag_lines), (
+            f"Missing diagnostic event={event} failure_category={cat}"
+        )
+
+    joined = "\n".join(diag_lines)
+    for secret in secrets_seen:
+        assert secret not in joined

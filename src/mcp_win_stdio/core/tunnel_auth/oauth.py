@@ -790,6 +790,84 @@ class OAuthProvider(AuthProvider):
             return explicit_policy
         return self.refresh_policy
 
+    @staticmethod
+    def _client_type_label(client_record: Dict[str, Any], client_id: str) -> str:
+        """Return non-sensitive client registration type label ('cimd' or 'dcr')."""
+        source = client_record.get("client_source")
+        if source in ("cimd", "dcr"):
+            return str(source)
+        return "cimd" if is_cimd_client_id(client_id) else "dcr"
+
+    def _log_offline_access_diagnostic(
+        self,
+        *,
+        stage: str,
+        outcome: str,
+        client_type: str,
+        requested_scopes: List[str],
+        offline_access_requested: bool,
+        client_allows_refresh: bool,
+        refresh_token_issued: Optional[bool],
+        refresh_policy: str,
+        warning: bool = False,
+    ) -> None:
+        """Emit structured, non-sensitive OAuth offline_access diagnostics.
+
+        Never logs tokens, authorization codes, client assertions, PINs, or secrets.
+        """
+        issued_label = "pending" if refresh_token_issued is None else ("true" if refresh_token_issued else "false")
+        scopes_label = " ".join(requested_scopes) if requested_scopes else "none"
+        log_fn = logger.warning if warning else logger.info
+        log_fn(
+            "OAuth offline_access diagnostic: stage=%s outcome=%s client_type=%s "
+            "requested_scopes=%s offline_access_requested=%s client_allows_refresh=%s "
+            "refresh_token_issued=%s refresh_policy=%s",
+            stage,
+            outcome,
+            client_type,
+            scopes_label,
+            str(offline_access_requested).lower(),
+            str(client_allows_refresh).lower(),
+            issued_label,
+            refresh_policy,
+        )
+
+    def _log_refresh_diagnostic(
+        self,
+        *,
+        event: str,
+        outcome: str,
+        client_type: str,
+        refresh_policy: str,
+        failure_category: Optional[str] = None,
+        warning: bool = False,
+    ) -> None:
+        """Emit structured, non-sensitive OAuth refresh-token lifecycle diagnostics.
+
+        Never logs tokens, JWT claims, authorization codes, client assertions, PINs,
+        secrets, or raw request bodies.
+        """
+        log_fn = logger.warning if warning else logger.info
+        if failure_category:
+            log_fn(
+                "OAuth refresh diagnostic: event=%s outcome=%s client_type=%s "
+                "refresh_policy=%s failure_category=%s",
+                event,
+                outcome,
+                client_type,
+                refresh_policy,
+                failure_category,
+            )
+        else:
+            log_fn(
+                "OAuth refresh diagnostic: event=%s outcome=%s client_type=%s "
+                "refresh_policy=%s",
+                event,
+                outcome,
+                client_type,
+                refresh_policy,
+            )
+
     def _init_or_load_state(self) -> None:
         """Initialize state file on first run or load and validate existing state."""
         with self._locked_state():
@@ -1550,6 +1628,31 @@ class OAuthProvider(AuthProvider):
             else SCOPE_READ
         )
         offline_access_requested = SCOPE_OFFLINE_ACCESS in scope_tokens
+        client_allows_refresh = "refresh_token" in client.get("grant_types", [])
+        client_type = self._client_type_label(client, client_id)
+        selected_refresh_policy = self._resolve_client_refresh_policy(client)
+
+        if offline_access_requested and not client_allows_refresh:
+            self._log_offline_access_diagnostic(
+                stage="authorize",
+                outcome="rejected_ineligible_offline_access",
+                client_type=client_type,
+                requested_scopes=scope_tokens,
+                offline_access_requested=True,
+                client_allows_refresh=False,
+                refresh_token_issued=False,
+                refresh_policy=selected_refresh_policy,
+                warning=True,
+            )
+            params = {
+                "error": "invalid_scope",
+                "error_description": "offline_access requires the client to permit grant_type=refresh_token.",
+                "iss": issuer,
+            }
+            if state:
+                params["state"] = state
+            return RedirectResponse(build_redirect_url(redirect_uri, params), status_code=302)
+
         effective_mode = "read_write" if (self.permission_mode == "read_write" and requested_scope == SCOPE_WRITE) else "read_only"
         display_scope = f"{requested_scope} {SCOPE_OFFLINE_ACCESS}" if offline_access_requested else requested_scope
 
@@ -1609,6 +1712,17 @@ class OAuthProvider(AuthProvider):
             "attempts": 0,
             "expires_at": time.time() + self.auth_code_ttl_seconds,
         }
+
+        self._log_offline_access_diagnostic(
+            stage="authorize",
+            outcome="consent_page_rendered",
+            client_type=client_type,
+            requested_scopes=scope_tokens,
+            offline_access_requested=offline_access_requested,
+            client_allows_refresh=client_allows_refresh,
+            refresh_token_issued=None,
+            refresh_policy=selected_refresh_policy,
+        )
 
         # Prominently print authorization details and conditional Host-Owner PIN to operator terminal
         print("\n" + "=" * 64)
@@ -2153,10 +2267,29 @@ class OAuthProvider(AuthProvider):
             return auth_err
 
         client_allows_refresh = "refresh_token" in client_record.get("grant_types", [])
+        client_type = self._client_type_label(client_record, client_id)
+        policy = self._resolve_client_refresh_policy(client_record)
+        authorized_scopes = [scope, SCOPE_OFFLINE_ACCESS] if offline_access else [scope]
+
+        if offline_access and not client_allows_refresh:
+            self._log_offline_access_diagnostic(
+                stage="token",
+                outcome="rejected_ineligible_offline_access",
+                client_type=client_type,
+                requested_scopes=authorized_scopes,
+                offline_access_requested=True,
+                client_allows_refresh=False,
+                refresh_token_issued=False,
+                refresh_policy=policy,
+                warning=True,
+            )
+            return self._token_error(
+                "invalid_scope",
+                "offline_access requires the client to permit grant_type=refresh_token.",
+            )
 
         refresh_token: Optional[str] = None
         if offline_access and client_allows_refresh:
-            policy = self._resolve_client_refresh_policy(client_record)
             with self._locked_state():
                 disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
                 if not secrets.compare_digest(disk_key, self._signing_key):
@@ -2219,6 +2352,16 @@ class OAuthProvider(AuthProvider):
                 self._refresh_tokens = pruned_refresh
 
         access_token = self._issue_access_token(client_id, bound_resource, scope, effective_mode, issuer=issuer)
+        self._log_offline_access_diagnostic(
+            stage="token",
+            outcome="token_issued",
+            client_type=client_type,
+            requested_scopes=authorized_scopes,
+            offline_access_requested=offline_access,
+            client_allows_refresh=client_allows_refresh,
+            refresh_token_issued=bool(refresh_token),
+            refresh_policy=policy,
+        )
         resp_data: Dict[str, Any] = {
             "access_token": access_token,
             "token_type": "Bearer",
@@ -2231,29 +2374,83 @@ class OAuthProvider(AuthProvider):
 
     async def _handle_refresh_token_grant(self, request: Request, body: Any) -> JSONResponse:
         """Handle grant_type=refresh_token with policy-aware rotation/sliding expiry and replay detection."""
+        raw_req_client_id = body.get("client_id")
+        initial_client_type = (
+            "cimd"
+            if isinstance(raw_req_client_id, str) and is_cimd_client_id(raw_req_client_id)
+            else ("dcr" if isinstance(raw_req_client_id, str) and raw_req_client_id.strip() else "unknown")
+        )
+        self._log_refresh_diagnostic(
+            event="refresh_request_received",
+            outcome="received",
+            client_type=initial_client_type,
+            refresh_policy="unknown",
+        )
+
         raw_refresh_token = body.get("refresh_token")
         if not raw_refresh_token or not isinstance(raw_refresh_token, str):
+            self._log_refresh_diagnostic(
+                event="refresh_failed",
+                outcome="failed",
+                client_type=initial_client_type,
+                refresh_policy="unknown",
+                failure_category="missing_refresh_token",
+                warning=True,
+            )
             return self._token_error("invalid_request", "refresh_token is required")
 
         issuer = self._get_issuer(request)
         is_valid, payload, _ = self._verify_refresh_token_crypto(raw_refresh_token, expected_issuer=issuer)
         if not is_valid or not payload:
+            self._log_refresh_diagnostic(
+                event="refresh_token_rejected",
+                outcome="rejected",
+                client_type=initial_client_type,
+                refresh_policy="unknown",
+                failure_category="invalid_or_malformed_token",
+                warning=True,
+            )
             return self._token_error("invalid_grant", "Refresh token is invalid or malformed.")
 
         req_client_id = body.get("client_id")
         if not isinstance(req_client_id, str) or not req_client_id.strip() or req_client_id != payload["sub"]:
+            self._log_refresh_diagnostic(
+                event="refresh_failed",
+                outcome="failed",
+                client_type=initial_client_type,
+                refresh_policy="unknown",
+                failure_category="client_id_mismatch",
+                warning=True,
+            )
             return self._token_error("invalid_grant", "client_id is required and must match the token client.")
 
+        client_type = "cimd" if is_cimd_client_id(req_client_id) else "dcr"
         canonical_resource = self._get_canonical_resource(request)
         norm_canonical = normalize_resource_uri(canonical_resource)
         norm_aud = normalize_resource_uri(payload["aud"])
         if not norm_aud or not norm_canonical or norm_aud != norm_canonical:
+            self._log_refresh_diagnostic(
+                event="refresh_token_rejected",
+                outcome="rejected",
+                client_type=client_type,
+                refresh_policy="unknown",
+                failure_category="audience_mismatch",
+                warning=True,
+            )
             return self._token_error("invalid_target", "Refresh token audience does not match this resource.")
 
         if "resource" in body:
             raw_resource = body.get("resource")
             norm_req_res = normalize_resource_uri(raw_resource) if isinstance(raw_resource, str) else None
             if not norm_req_res or norm_req_res != norm_aud or norm_req_res != norm_canonical:
+                self._log_refresh_diagnostic(
+                    event="refresh_failed",
+                    outcome="failed",
+                    client_type=client_type,
+                    refresh_policy="unknown",
+                    failure_category="resource_mismatch",
+                    warning=True,
+                )
                 return self._token_error(
                     "invalid_target",
                     "The requested resource does not match the authorized MCP resource.",
@@ -2266,14 +2463,48 @@ class OAuthProvider(AuthProvider):
         try:
             pre_client_record = await self._resolve_client(req_client_id)
         except CIMDError as exc:
+            self._log_refresh_diagnostic(
+                event="refresh_failed",
+                outcome="failed",
+                client_type=client_type,
+                refresh_policy="unknown",
+                failure_category="client_metadata_resolution_failed",
+                warning=True,
+            )
             return self._token_error("invalid_client", f"Client metadata validation failed: {exc}", status_code=401)
 
         if not pre_client_record or "refresh_token" not in pre_client_record.get("grant_types", []):
+            self._log_refresh_diagnostic(
+                event="refresh_failed",
+                outcome="failed",
+                client_type=client_type,
+                refresh_policy=self._resolve_client_refresh_policy(pre_client_record) if pre_client_record else "unknown",
+                failure_category="client_not_eligible_for_refresh",
+                warning=True,
+            )
             return self._token_error("unauthorized_client", "Client is not eligible for refresh_token grant.")
+
+        client_type = self._client_type_label(pre_client_record, req_client_id)
+        resolved_policy = self._resolve_client_refresh_policy(pre_client_record)
 
         auth_err = await self._authenticate_token_client(request, body, pre_client_record)
         if auth_err is not None:
+            self._log_refresh_diagnostic(
+                event="refresh_failed",
+                outcome="failed",
+                client_type=client_type,
+                refresh_policy=resolved_policy,
+                failure_category="client_authentication_failed",
+                warning=True,
+            )
             return auth_err
+
+        self._log_refresh_diagnostic(
+            event="refresh_client_eligible",
+            outcome="eligible",
+            client_type=client_type,
+            refresh_policy=resolved_policy,
+        )
 
         with self._locked_state():
             disk_key, disk_clients, disk_revoked, disk_refresh = self._read_and_validate_state_unlocked()
@@ -2284,22 +2515,63 @@ class OAuthProvider(AuthProvider):
 
             record = disk_refresh.get(r_jti)
             if not record or not secrets.compare_digest(token_hash, record["token_hash"]):
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=resolved_policy,
+                    failure_category="token_unrecognized",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "Refresh token is invalid or unrecognized.")
 
+            policy = record["policy"]
             bound_client_id = record["client_id"]
             if req_client_id != bound_client_id:
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="client_id_mismatch",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "client_id mismatch.")
 
             client_record = (
                 pre_client_record if is_cimd_client_id(bound_client_id) else all_clients.get(bound_client_id)
             )
             if not client_record or "refresh_token" not in client_record.get("grant_types", []):
+                self._log_refresh_diagnostic(
+                    event="refresh_failed",
+                    outcome="failed",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="client_not_eligible_for_refresh",
+                    warning=True,
+                )
                 return self._token_error("unauthorized_client", "Client is not eligible for refresh_token grant.")
 
             if normalize_resource_uri(record["aud"]) != norm_canonical:
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="audience_mismatch",
+                    warning=True,
+                )
                 return self._token_error("invalid_target", "Refresh token audience does not match this resource.")
 
             if not self._is_refresh_issuer_match(payload.get("iss"), record.get("iss"), issuer):
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="issuer_mismatch",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "Refresh token issuer does not match this authorization server.")
 
             now = time.time()
@@ -2310,6 +2582,14 @@ class OAuthProvider(AuthProvider):
                     logger.warning(
                         "OAuth revocation store reached capacity (%d); cannot persist family revocation.",
                         self.max_revoked_tokens,
+                    )
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="capacity_exceeded",
+                        warning=True,
                     )
                     return self._token_error(
                         "temporarily_unavailable",
@@ -2324,26 +2604,74 @@ class OAuthProvider(AuthProvider):
                     raise OAuthStateError(f"Failed to persist refresh-token family revocation: {exc}") from exc
                 self._revoked_tokens = pruned_revoked
                 self._refresh_tokens = pruned_refresh
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="rotated_token_reuse",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "Refresh token has already been rotated.")
 
             if record["status"] == "revoked" or r_jti in disk_revoked:
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="token_revoked",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "Refresh token has been revoked.")
 
             if now > record["expires_at"] or now > record["max_expires_at"]:
+                self._log_refresh_diagnostic(
+                    event="refresh_token_rejected",
+                    outcome="rejected",
+                    client_type=client_type,
+                    refresh_policy=policy,
+                    failure_category="token_expired",
+                    warning=True,
+                )
                 return self._token_error("invalid_grant", "Refresh token has expired.")
 
             # Scope subset enforcement (no escalation; require at least one resource scope)
             granted_resource_scope = record["scope"]
             if req_scope_raw is not None:
                 if not isinstance(req_scope_raw, str):
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="invalid_scope",
+                        warning=True,
+                    )
                     return self._token_error("invalid_scope", "Invalid scope parameter.")
                 req_tokens = [s for s in req_scope_raw.split() if s]
                 allowed_resource_scopes = {SCOPE_READ, SCOPE_WRITE} if granted_resource_scope == SCOPE_WRITE else {SCOPE_READ}
                 allowed_all = allowed_resource_scopes | {SCOPE_OFFLINE_ACCESS}
                 if not req_tokens or any(s not in allowed_all for s in req_tokens):
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="invalid_scope",
+                        warning=True,
+                    )
                     return self._token_error("invalid_scope", "Requested scope exceeds original grant.")
                 has_resource_scope = any(s in allowed_resource_scopes for s in req_tokens)
                 if not has_resource_scope:
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="invalid_scope",
+                        warning=True,
+                    )
                     return self._token_error(
                         "invalid_scope",
                         "Requested scope must include a resource permission (mcp:read or mcp:write).",
@@ -2353,6 +2681,13 @@ class OAuthProvider(AuthProvider):
                 elif SCOPE_READ in req_tokens:
                     granted_resource_scope = SCOPE_READ
 
+            self._log_refresh_diagnostic(
+                event="refresh_token_accepted",
+                outcome="accepted",
+                client_type=client_type,
+                refresh_policy=policy,
+            )
+
             granted_mode = (
                 "read_write"
                 if (self.permission_mode == "read_write" and granted_resource_scope == SCOPE_WRITE)
@@ -2361,16 +2696,31 @@ class OAuthProvider(AuthProvider):
 
             pruned_revoked = {k: exp_ts for k, exp_ts in disk_revoked.items() if now <= exp_ts}
             pruned_refresh = self._prune_refresh_tokens_unlocked(disk_refresh, now)
-            policy = record["policy"]
 
             if policy == "rotating":
                 if len(pruned_refresh) >= self.max_refresh_tokens:
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="capacity_exceeded",
+                        warning=True,
+                    )
                     return self._token_error(
                         "temporarily_unavailable",
                         "Refresh token store is at capacity.",
                         status_code=503,
                     )
                 if r_jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
+                    self._log_refresh_diagnostic(
+                        event="refresh_failed",
+                        outcome="failed",
+                        client_type=client_type,
+                        refresh_policy=policy,
+                        failure_category="capacity_exceeded",
+                        warning=True,
+                    )
                     return self._token_error(
                         "temporarily_unavailable",
                         "Token revocation store is at capacity.",
@@ -2439,6 +2789,12 @@ class OAuthProvider(AuthProvider):
             granted_resource_scope,
             granted_mode,
             issuer=issuer,
+        )
+        self._log_refresh_diagnostic(
+            event="refresh_succeeded",
+            outcome="succeeded",
+            client_type=client_type,
+            refresh_policy=policy,
         )
         return self._token_success(
             {

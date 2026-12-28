@@ -6,6 +6,8 @@ import base64
 import json
 import logging
 import sys
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import MagicMock, patch
@@ -873,6 +875,39 @@ def _make_mock_tunnel_mgr(mfa_mgr: TOTPManager) -> MagicMock:
     return mock_mgr
 
 
+@contextmanager
+def _patch_tunnel_startup(
+    mock_mgr: MagicMock,
+    *,
+    policy: str,
+    isatty: bool = True,
+    input_side_effect: Any = None,
+    interrupt_sleep: bool = True,
+    mock_enroll: bool = False,
+) -> Generator[MagicMock | None, None, None]:
+    """Patch common CLI startup dependencies for `mws tunnel --auth oauth` tests."""
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"])
+        )
+        stack.enter_context(patch.object(sys.stdin, "isatty", return_value=isatty))
+        stack.enter_context(patch.object(sys.stdout, "isatty", return_value=isatty))
+        stack.enter_context(patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}))
+        stack.enter_context(patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}))
+        stack.enter_context(patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"))
+        stack.enter_context(patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr))
+        enroll_mock = (
+            stack.enter_context(patch("mcp_win_stdio.cli._run_totp_enrollment"))
+            if mock_enroll
+            else None
+        )
+        if input_side_effect is not None:
+            stack.enter_context(patch("builtins.input", side_effect=input_side_effect))
+        if interrupt_sleep:
+            stack.enter_context(patch("time.sleep", side_effect=KeyboardInterrupt))
+        yield enroll_mock
+
+
 def test_startup_pin_only_does_not_trigger_enrollment(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -880,19 +915,10 @@ def test_startup_pin_only_does_not_trigger_enrollment(
     mfa_mgr = _make_manager(tmp_path)
     mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", "pin_only", "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("mcp_win_stdio.cli._run_totp_enrollment") as mock_enroll,
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy="pin_only", mock_enroll=True) as mock_enroll:
         cli.main()
 
+    assert mock_enroll is not None
     mock_enroll.assert_not_called()
     mock_mgr.start_local_bridge.assert_called_once()
     mock_mgr.start_tunnel.assert_called_once()
@@ -928,17 +954,7 @@ def test_startup_pin_or_totp_yes_enrolls_then_starts_tunnel(
         secret_b32 = _extract_secret_b32(out_so_far)
         return compute_totp(decode_base32_secret(secret_b32), int(now_val) // TOTP_PERIOD_SECONDS)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", "pin_or_totp", "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", side_effect=_fake_input),
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy="pin_or_totp", input_side_effect=_fake_input):
         cli.main()
 
     assert order == ["enroll_prompt", "bridge", "tunnel"]
@@ -1011,17 +1027,7 @@ def test_startup_pin_or_totp_cannot_skip_required_enrollment(
     mfa_mgr = _make_manager(tmp_path)
     mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", "pin_or_totp", "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", side_effect=KeyboardInterrupt),
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy="pin_or_totp", input_side_effect=KeyboardInterrupt):
         with pytest.raises(SystemExit) as exc:
             cli.main()
 
@@ -1066,17 +1072,7 @@ def test_startup_mandatory_policies_trigger_enrollment_before_bridge_and_continu
         secret_b32 = _extract_secret_b32(out_so_far)
         return compute_totp(decode_base32_secret(secret_b32), int(now_val) // TOTP_PERIOD_SECONDS)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", side_effect=_fake_input),
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy=policy, input_side_effect=_fake_input):
         cli.main()
 
     assert order == ["enroll_prompt", "bridge", "tunnel"]
@@ -1112,17 +1108,7 @@ def test_startup_mandatory_invalid_code_or_cancel_prevents_tunnel_startup(
             int(now_val) // TOTP_PERIOD_SECONDS,
         )
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("builtins.input", side_effect=_invalid_then_valid),
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy=policy, input_side_effect=_invalid_then_valid):
         cli.main()
 
     assert entered_codes == 2
@@ -1134,15 +1120,11 @@ def test_startup_mandatory_invalid_code_or_cancel_prevents_tunnel_startup(
     # Cancelled (KeyboardInterrupt)
     cancelled_mfa_mgr = _make_manager(tmp_path / "cancelled")
     cancelled_mgr = _make_mock_tunnel_mgr(cancelled_mfa_mgr)
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=cancelled_mgr),
-        patch("builtins.input", side_effect=KeyboardInterrupt),
+    with _patch_tunnel_startup(
+        cancelled_mgr,
+        policy=policy,
+        input_side_effect=KeyboardInterrupt,
+        interrupt_sleep=False,
     ):
         with pytest.raises(SystemExit) as exc2:
             cli.main()
@@ -1168,19 +1150,10 @@ def test_startup_already_enrolled_does_not_prompt_or_overwrite_state(
 
     mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=True),
-        patch.object(sys.stdout, "isatty", return_value=True),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-        patch("mcp_win_stdio.cli._run_totp_enrollment") as mock_enroll,
-        patch("time.sleep", side_effect=KeyboardInterrupt),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy=policy, mock_enroll=True) as mock_enroll:
         cli.main()
 
+    assert mock_enroll is not None
     mock_enroll.assert_not_called()
     mock_mgr.start_local_bridge.assert_called_once()
     mock_mgr.start_tunnel.assert_called_once()
@@ -1196,15 +1169,7 @@ def test_startup_non_interactive_mandatory_exits_safely_before_bridge(
     mfa_mgr = _make_manager(tmp_path)
     mock_mgr = _make_mock_tunnel_mgr(mfa_mgr)
 
-    with (
-        patch.object(sys, "argv", ["mws", "tunnel", "--auth", "oauth", "--mfa-policy", policy, "--yes"]),
-        patch.object(sys.stdin, "isatty", return_value=False),
-        patch.object(sys.stdout, "isatty", return_value=False),
-        patch("mcp_win_stdio.core.config.load_hierarchical_config", return_value={}),
-        patch("mcp_win_stdio.core.config.get_tunnel_config", return_value={}),
-        patch("mcp_win_stdio.cli._ensure_tunnel_provider_binary"),
-        patch("mcp_win_stdio.core.tunnel.MwsTunnelManager", return_value=mock_mgr),
-    ):
+    with _patch_tunnel_startup(mock_mgr, policy=policy, isatty=False, interrupt_sleep=False):
         with pytest.raises(SystemExit) as exc:
             cli.main()
 

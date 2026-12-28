@@ -55,6 +55,7 @@ from mcp_win_stdio.core.hub.orchestrator import (
     HubOrchestrator,
 )
 from mcp_win_stdio.core.hub.profiles import ProfileManager
+from tests.helpers.mcp_http import initialize_mcp_session
 
 # Mock child process implementations
 MOCK_MATH_SERVER = """
@@ -247,25 +248,14 @@ servers:
 
 def _init_mcp_session(client: TestClient, headers: dict) -> str:
     """Perform MCP initialize request and return server-issued mcp-session-id."""
-    r_init = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "e2e_agent", "version": "1.0"},
-            },
-        },
-        headers=headers,
+    r_init = initialize_mcp_session(
+        client,
+        headers,
+        client_name="e2e_agent",
+        version="1.0",
+        require_session_id=True,
     )
-    assert r_init.status_code == 200, f"Init failed: {r_init.text}"
-    sess_id = r_init.headers.get("mcp-session-id")
-    assert sess_id is not None
-    headers["mcp-session-id"] = sess_id
-    return sess_id
+    return r_init.headers["mcp-session-id"]
 
 
 # =========================================================================

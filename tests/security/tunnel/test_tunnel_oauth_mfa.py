@@ -27,6 +27,7 @@ from mcp_win_stdio.core.tunnel_auth.mfa import (
     compute_totp,
 )
 from mcp_win_stdio.server.server import mcp
+from tests.helpers.oauth import generate_pkce_pair
 
 
 class _DummyProtector:
@@ -186,9 +187,8 @@ def _build_oauth_test_client(provider: OAuthProvider) -> TestClient:
 
 
 def _pkce_challenge() -> str:
-    verifier = secrets.token_urlsafe(48)[:48]
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    _, challenge = generate_pkce_pair(48)
+    return challenge
 
 
 def _enroll_manager(tmp_path: Path, now_ts: float = 1_700_000_000.0) -> TOTPManager:
@@ -217,11 +217,89 @@ def _authorize_query(client_id: str, redirect_uri: str, challenge: str, resource
     }
 
 
-def test_authorize_pin_only_preserves_existing_behavior(tmp_path: Path, capsys):
-    provider = OAuthProvider(
-        state_path=tmp_path / "oauth.json",
-        public_url="https://tunnel.example.com",
-    )
+@pytest.mark.parametrize(
+    (
+        "policy_input",
+        "expected_policy",
+        "expects_pin",
+        "html_present",
+        "html_absent",
+        "stdout_absent",
+        "stdout_present",
+        "check_full_tx_fields",
+    ),
+    [
+        pytest.param(
+            None,
+            MFA_POLICY_PIN_ONLY,
+            True,
+            ('name="operator_pin"', "required"),
+            ('name="mfa_code"',),
+            (),
+            (),
+            True,
+            id="pin_only",
+        ),
+        pytest.param(
+            "PIN_OR_TOTP",
+            MFA_POLICY_PIN_OR_TOTP,
+            True,
+            ('name="operator_pin"', "Alternative approval policy", 'name="mfa_code"'),
+            (),
+            (),
+            (),
+            False,
+            id="pin_or_totp",
+        ),
+        pytest.param(
+            MFA_POLICY_PIN_AND_TOTP,
+            MFA_POLICY_PIN_AND_TOTP,
+            True,
+            ('name="operator_pin"', "Dual-control policy", 'name="mfa_code"'),
+            (),
+            (),
+            (),
+            False,
+            id="pin_and_totp",
+        ),
+        pytest.param(
+            MFA_POLICY_TOTP_REQUIRED,
+            MFA_POLICY_TOTP_REQUIRED,
+            False,
+            ('name="mfa_code"', "Authenticator Approval Required"),
+            ('name="operator_pin"',),
+            ("Operator Approval PIN",),
+            ("no terminal PIN",),
+            False,
+            id="totp_required",
+        ),
+    ],
+)
+def test_authorize_policy_behavior(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    policy_input: str | None,
+    expected_policy: str,
+    expects_pin: bool,
+    html_present: tuple[str, ...],
+    html_absent: tuple[str, ...],
+    stdout_absent: tuple[str, ...],
+    stdout_present: tuple[str, ...],
+    check_full_tx_fields: bool,
+) -> None:
+    if policy_input is None:
+        provider = OAuthProvider(
+            state_path=tmp_path / "oauth.json",
+            public_url="https://tunnel.example.com",
+        )
+    else:
+        mgr = _enroll_manager(tmp_path)
+        provider = OAuthProvider(
+            state_path=tmp_path / "oauth.json",
+            public_url="https://tunnel.example.com",
+            mfa_policy=policy_input,
+            mfa_manager=mgr,
+        )
     challenge = _pkce_challenge()
     with _build_oauth_test_client(provider) as client:
         res = client.get(
@@ -234,112 +312,30 @@ def test_authorize_pin_only_preserves_existing_behavior(tmp_path: Path, capsys):
             ),
         )
     assert res.status_code == 200
-    assert 'name="operator_pin"' in res.text
-    assert 'required' in res.text
-    assert 'name="mfa_code"' not in res.text
+    for snippet in html_present:
+        assert snippet in res.text
+    for snippet in html_absent:
+        assert snippet not in res.text
     assert len(provider._pending_authorizations) == 1
     tx = next(iter(provider._pending_authorizations.values()))
-    assert tx["mfa_policy"] == MFA_POLICY_PIN_ONLY
-    assert isinstance(tx["pin"], str) and len(tx["pin"]) == 6 and tx["pin"].isdigit()
-    assert tx["csrf_token"]
-    assert tx["issuer"] == "https://tunnel.example.com"
-    assert tx["scope"] == "mcp:read"
-    assert tx["resource"] == "https://tunnel.example.com/mcp"
-    assert tx["code_challenge"] == challenge
-    assert tx["state"] == "st_step2_123"
+    assert tx["mfa_policy"] == expected_policy
+    if check_full_tx_fields:
+        assert tx["csrf_token"]
+        assert tx["issuer"] == "https://tunnel.example.com"
+        assert tx["scope"] == "mcp:read"
+        assert tx["resource"] == "https://tunnel.example.com/mcp"
+        assert tx["code_challenge"] == challenge
+        assert tx["state"] == "st_step2_123"
     out = capsys.readouterr().out
-    assert f"Operator Approval PIN: [ {tx['pin']} ]" in out
-
-
-def test_authorize_pin_or_totp_generates_pin_and_normalized_policy(tmp_path: Path, capsys):
-    mgr = _enroll_manager(tmp_path)
-    provider = OAuthProvider(
-        state_path=tmp_path / "oauth.json",
-        public_url="https://tunnel.example.com",
-        mfa_policy="PIN_OR_TOTP",
-        mfa_manager=mgr,
-    )
-    challenge = _pkce_challenge()
-    with _build_oauth_test_client(provider) as client:
-        res = client.get(
-            "/oauth/authorize",
-            params=_authorize_query(
-                "mws-default-client",
-                "http://127.0.0.1:41234/callback",
-                challenge,
-                "https://tunnel.example.com/mcp",
-            ),
-        )
-    assert res.status_code == 200
-    assert 'name="operator_pin"' in res.text
-    assert "Alternative approval policy" in res.text
-    assert 'name="mfa_code"' in res.text
-    tx = next(iter(provider._pending_authorizations.values()))
-    assert tx["mfa_policy"] == MFA_POLICY_PIN_OR_TOTP
-    assert isinstance(tx["pin"], str) and len(tx["pin"]) == 6 and tx["pin"].isdigit()
-    out = capsys.readouterr().out
-    assert f"Operator Approval PIN: [ {tx['pin']} ]" in out
-
-
-def test_authorize_pin_and_totp_generates_pin_and_dual_control_guidance(tmp_path: Path, capsys):
-    mgr = _enroll_manager(tmp_path)
-    provider = OAuthProvider(
-        state_path=tmp_path / "oauth.json",
-        public_url="https://tunnel.example.com",
-        mfa_policy=MFA_POLICY_PIN_AND_TOTP,
-        mfa_manager=mgr,
-    )
-    challenge = _pkce_challenge()
-    with _build_oauth_test_client(provider) as client:
-        res = client.get(
-            "/oauth/authorize",
-            params=_authorize_query(
-                "mws-default-client",
-                "http://127.0.0.1:41234/callback",
-                challenge,
-                "https://tunnel.example.com/mcp",
-            ),
-        )
-    assert res.status_code == 200
-    assert 'name="operator_pin"' in res.text
-    assert "Dual-control policy" in res.text
-    assert 'name="mfa_code"' in res.text
-    tx = next(iter(provider._pending_authorizations.values()))
-    assert tx["mfa_policy"] == MFA_POLICY_PIN_AND_TOTP
-    assert isinstance(tx["pin"], str) and len(tx["pin"]) == 6 and tx["pin"].isdigit()
-    out = capsys.readouterr().out
-    assert f"Operator Approval PIN: [ {tx['pin']} ]" in out
-
-
-def test_authorize_totp_required_omits_pin_generation_and_display(tmp_path: Path, capsys):
-    mgr = _enroll_manager(tmp_path)
-    provider = OAuthProvider(
-        state_path=tmp_path / "oauth.json",
-        public_url="https://tunnel.example.com",
-        mfa_policy=MFA_POLICY_TOTP_REQUIRED,
-        mfa_manager=mgr,
-    )
-    challenge = _pkce_challenge()
-    with _build_oauth_test_client(provider) as client:
-        res = client.get(
-            "/oauth/authorize",
-            params=_authorize_query(
-                "mws-default-client",
-                "http://127.0.0.1:41234/callback",
-                challenge,
-                "https://tunnel.example.com/mcp",
-            ),
-        )
-    assert res.status_code == 200
-    assert 'name="operator_pin"' not in res.text
-    assert 'name="mfa_code"' in res.text
-    assert "Authenticator Approval Required" in res.text
-    tx = next(iter(provider._pending_authorizations.values()))
-    assert tx["mfa_policy"] == MFA_POLICY_TOTP_REQUIRED
-    assert tx["pin"] is None
-    out = capsys.readouterr().out
-    assert "Operator Approval PIN" not in out
-    assert "no terminal PIN" in out
+    if expects_pin:
+        assert isinstance(tx["pin"], str) and len(tx["pin"]) == 6 and tx["pin"].isdigit()
+        assert f"Operator Approval PIN: [ {tx['pin']} ]" in out
+    else:
+        assert tx["pin"] is None
+    for snippet in stdout_absent:
+        assert snippet not in out
+    for snippet in stdout_present:
+        assert snippet in out
 
 
 @pytest.mark.parametrize(

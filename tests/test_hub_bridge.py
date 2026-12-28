@@ -17,6 +17,7 @@ from mcp_win_stdio.core.hub.bridge import StreamableHttpBridge
 from mcp_win_stdio.core.hub.models import ServerState, ToolFilter
 from mcp_win_stdio.core.hub.registry import HubRegistry
 from mcp_win_stdio.core.hub.supervisor import ProcessSupervisor
+from tests.helpers.mcp_http import initialize_mcp_session
 
 MOCK_BRIDGE_SERVER = """
 import sys, json
@@ -180,25 +181,7 @@ def test_invalid_authentication_rejected_before_mcp_routing(bridge_setup):
 
 def _initialize_mcp(client, headers):
     """Helper to perform MCP initialize and attach mcp-session-id to subsequent headers."""
-    r_init = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "test_agent", "version": "1.0"},
-            },
-        },
-        headers=headers,
-    )
-    assert r_init.status_code == 200
-    mcp_sess = r_init.headers.get("mcp-session-id")
-    if mcp_sess:
-        headers["mcp-session-id"] = mcp_sess
-    return r_init
+    return initialize_mcp_session(client, headers, client_name="test_agent", version="1.0")
 
 
 def test_streamable_http_initialization_and_tool_discovery(bridge_setup):
