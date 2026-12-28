@@ -1139,9 +1139,11 @@ def read_file(
     line_numbers: bool = True,
     max_lines: int = 250,
     encoding: Optional[str] = None,
+    byte_offset: int = 0,
+    max_bytes: int = 46_080,
 ) -> Dict[str, Any]:
     """
-    Read text from a file with precise line range windowing and token protection.
+    Read text from a file with line range windowing, byte-offset pagination, and token protection.
     Detects and protects against binary file dumps.
 
     Args:
@@ -1149,8 +1151,10 @@ def read_file(
         start_line: First line to read (1-indexed, inclusive). Default is 1.
         end_line: Last line to read (1-indexed, inclusive). Default is min(start + max_lines, total).
         line_numbers: Prepend line numbers to the output lines (default True).
-        max_lines: Safety cap on number of lines returned (default 250, max 500).
+        max_lines: Safety cap on number of lines returned (default 250, max 2000).
         encoding: Optional explicit character encoding. Auto-detects if None.
+        byte_offset: Byte offset into the formatted line window for pagination (default 0).
+        max_bytes: Maximum UTF-8 bytes returned per call (default 46080, max 262144).
     """
     p = Path(file_path).resolve()
     if not p.exists():
@@ -1170,7 +1174,9 @@ def read_file(
             "message": "File appears to be binary. Content reading was skipped to protect context window.",
         }
 
-    max_lines = min(max(1, max_lines), 500)
+    max_lines = min(max(1, max_lines), 2000)
+    eff_max_bytes = min(max(1024, max_bytes), 262_144)
+    eff_byte_offset = max(0, byte_offset)
 
     try:
         if encoding:
@@ -1197,17 +1203,33 @@ def read_file(
         else:
             output_lines = selected
 
+        joined_bytes = "\n".join(output_lines).encode("utf-8")
+        total_window_bytes = len(joined_bytes)
+        chunk_bytes = joined_bytes[eff_byte_offset : eff_byte_offset + eff_max_bytes]
+        byte_truncated = (eff_byte_offset + len(chunk_bytes)) < total_window_bytes
+        line_truncated = e_line < total_lines
+
         res: Dict[str, Any] = {
             "path": str(p),
             "total_lines": total_lines,
             "start_line": s_line,
             "end_line": e_line,
             "lines_returned": len(output_lines),
-            "has_more": e_line < total_lines,
+            "byte_offset": eff_byte_offset,
+            "bytes_returned": len(chunk_bytes),
+            "total_window_bytes": total_window_bytes,
+            "has_more": line_truncated or byte_truncated,
             "encoding": detected_enc,
-            "content": "\n".join(output_lines),
+            "content": chunk_bytes.decode("utf-8", errors="replace"),
         }
-        if e_line < total_lines:
+        if byte_truncated:
+            next_off = eff_byte_offset + len(chunk_bytes)
+            res["next_byte_offset"] = next_off
+            res["notice"] = (
+                f"... [TRUNCATED by byte limit: Showing bytes {eff_byte_offset}-{next_off} of {total_window_bytes}. "
+                f"Use byte_offset={next_off} to continue] ..."
+            )
+        elif line_truncated:
             res["notice"] = (
                 f"... [TRUNCATED: Showing lines {s_line}-{e_line} of {total_lines}. Use start_line={e_line + 1} to view next window] ..."
             )
@@ -2185,6 +2207,140 @@ def replace_symbol(
         include_decorators=include_decorators,
         dry_run=dry_run,
         expected_count=expected_count,
+        max_files=max_files,
+    )
+
+
+@mcp.tool()
+def edit_files(
+    edits: List[Dict[str, Any]],
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """
+    Apply multiple targeted text edits atomically across one or more files with unified diffs.
+    Each item in edits requires 'file_path', 'target', and 'replacement' (optional 'expected_count', default 1).
+    Rolls back all writes if any file write fails. Defaults to dry_run=True.
+    """
+    from mcp_win_stdio.explorer.shared.project_graph import execute_edit_files
+
+    return execute_edit_files(edits=edits, dry_run=dry_run)
+
+
+@mcp.tool()
+def move_path(
+    source: str,
+    destination: str,
+    project_root: Optional[str] = None,
+    update_imports: bool = True,
+    dry_run: bool = True,
+    tsconfig_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Move or rename a file or directory and update relative TS/JS imports in both moved files
+    and dependents. Detects unresolved dynamic imports, checks collisions before writing,
+    returns unified diffs, and rolls back if import rewriting fails. Defaults to dry_run=True.
+    """
+    from mcp_win_stdio.explorer.shared.project_graph import execute_move_path
+
+    return execute_move_path(
+        source=source,
+        destination=destination,
+        project_root=project_root,
+        update_imports=update_imports,
+        dry_run=dry_run,
+        tsconfig_path=tsconfig_path,
+    )
+
+
+@mcp.tool()
+def delete_path(
+    target_path: str,
+    project_root: Optional[str] = None,
+    force: bool = False,
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """
+    Safely delete a file or directory with optional dependency/reference checks.
+    Blocks deletion when dependents still import target_path unless force=True. Defaults to dry_run=True.
+    """
+    from mcp_win_stdio.explorer.shared.project_graph import execute_delete_path
+
+    return execute_delete_path(
+        target_path=target_path,
+        project_root=project_root,
+        force=force,
+        dry_run=dry_run,
+    )
+
+
+@mcp.tool()
+def get_imports(
+    file_path: str,
+    project_root: Optional[str] = None,
+    tsconfig_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List static and dynamic imports in a Python or TS/JS file with resolved target paths."""
+    from mcp_win_stdio.explorer.shared.project_graph import execute_get_imports
+
+    return execute_get_imports(
+        file_path=file_path,
+        project_root=project_root,
+        tsconfig_path=tsconfig_path,
+    )
+
+
+@mcp.tool()
+def get_dependents(
+    target_path: str,
+    project_root: str,
+    tsconfig_path: Optional[str] = None,
+    max_files: int = 1000,
+) -> Dict[str, Any]:
+    """Find files within project_root that import target_path."""
+    from mcp_win_stdio.explorer.shared.project_graph import execute_get_dependents
+
+    return execute_get_dependents(
+        target_path=target_path,
+        project_root=project_root,
+        tsconfig_path=tsconfig_path,
+        max_files=max_files,
+    )
+
+
+@mcp.tool()
+def find_references(
+    symbol_name: str,
+    search_path: str,
+    max_files: int = 500,
+    max_results: int = 200,
+) -> Dict[str, Any]:
+    """Find references to a symbol across files (AST-aware for Python, identifier-aware for TS/JS and others)."""
+    from mcp_win_stdio.explorer.shared.project_graph import execute_find_references
+
+    return execute_find_references(
+        symbol_name=symbol_name,
+        search_path=search_path,
+        max_files=max_files,
+        max_results=max_results,
+    )
+
+
+@mcp.tool()
+def rename_symbol(
+    symbol_name: str,
+    new_name: str,
+    search_path: str,
+    dry_run: bool = True,
+    max_files: int = 500,
+) -> Dict[str, Any]:
+    """Rename a symbol identifier atomically across files with unified diffs. Defaults to dry_run=True."""
+    from mcp_win_stdio.explorer.shared.project_graph import execute_rename_symbol
+
+    return execute_rename_symbol(
+        symbol_name=symbol_name,
+        new_name=new_name,
+        search_path=search_path,
+        dry_run=dry_run,
         max_files=max_files,
     )
 

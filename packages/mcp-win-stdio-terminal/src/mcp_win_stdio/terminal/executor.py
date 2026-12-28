@@ -150,6 +150,9 @@ class StepSpec:
     args: List[str]
     shell: bool = False
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    stdin: Optional[str] = None
+    workspace: Optional[Path] = None
+    env: Optional[Dict[str, str]] = None
 
 
 def execute_single_command(
@@ -165,14 +168,20 @@ def execute_single_command(
     timeout = max(0.1, min(float(spec.timeout_seconds), MAX_TIMEOUT_SECONDS))
     output_limit = max(1024, min(max_output_bytes, MAX_ALLOWED_OUTPUT_BYTES))
 
-    secret_values = [value for key, value in env_overrides.items() if value and SECRET_ENV_NAME_PATTERN.search(key)]
+    effective_workspace = spec.workspace or workspace
+    effective_env_overrides = dict(env_overrides)
+    if spec.env:
+        effective_env_overrides.update(spec.env)
+    secret_values = [
+        value for key, value in effective_env_overrides.items() if value and SECRET_ENV_NAME_PATTERN.search(key)
+    ]
     start = time.perf_counter()
 
     try:
         if spec.shell:
             argv = adapter.build_shell_command(spec.command, spec.args)
         else:
-            resolved_exe = resolve_executable(spec.command, workspace, adapter.name)
+            resolved_exe = resolve_executable(spec.command, effective_workspace, adapter.name)
             argv = adapter.build_direct_command(resolved_exe, spec.args)
     except (FileNotFoundError, ValueError, PermissionError) as exc:
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -192,12 +201,12 @@ def execute_single_command(
         }
 
     run_env = os.environ.copy()
-    run_env.update(env_overrides)
+    run_env.update(effective_env_overrides)
 
     popen_kwargs: Dict[str, Any] = {
-        "cwd": str(workspace),
+        "cwd": str(effective_workspace),
         "env": run_env,
-        "stdin": subprocess.DEVNULL,
+        "stdin": subprocess.PIPE if spec.stdin is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "shell": False,
@@ -262,6 +271,21 @@ def execute_single_command(
         target=lambda: stderr_result.append(_read_stream_bounded(proc.stderr, output_limit)),
         daemon=True,
     )
+    if spec.stdin is not None and proc.stdin is not None:
+        def _feed_stdin() -> None:
+            try:
+                proc.stdin.write(spec.stdin.encode("utf-8"))
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_feed_stdin, daemon=True).start()
+
     t_out.start()
     t_err.start()
 

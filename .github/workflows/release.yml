@@ -54,7 +54,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          gh release create $tag dist/* --title "$tag" --generate-notes
+          $version = $tag.TrimStart("v")
+          $repo = "${{ github.repository }}"
+          $notesFile = "release_notes.md"
+          $changelog = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
+          $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          if ($changelog -match $pattern) {
+            $section = $matches[1].Trim()
+            $body = "$section`n`n---`n**Full Changelog:** https://github.com/$repo/blob/$tag/CHANGELOG.md"
+            Set-Content -Path $notesFile -Value $body -Encoding UTF8
+            gh release create $tag dist/* --title "$tag" --notes-file $notesFile
+          } else {
+            gh release create $tag dist/* --title "$tag" --notes "See full changelog: https://github.com/$repo/blob/$tag/CHANGELOG.md" --generate-notes
+          }
 
   publish-pypi:
     name: Publish to PyPI (OIDC + Rate-Limit Paced)

@@ -10,8 +10,11 @@ import decimal
 import json
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import UTC, date, datetime, time
 from pathlib import Path
@@ -6084,6 +6087,108 @@ def list_active_queries(
         return _format_db_error(e, engine)
 
 
+def _detect_mysql_variant(version_str: str) -> str:
+    """Detect whether a MySQL-family server is MariaDB or MySQL from VERSION()."""
+    if version_str and "mariadb" in version_str.lower():
+        return "mariadb"
+    return "mysql"
+
+
+def _create_mysql_option_file(password: Optional[str]) -> Optional[str]:
+    """Write MySQL client password to a restricted temp option file (never argv)."""
+    if not password:
+        return None
+    fd, path = tempfile.mkstemp(prefix="mws_mysql_", suffix=".cnf")
+    try:
+        escaped = str(password).replace("\\", "\\\\").replace('"', '\\"')
+        content = f'[client]\npassword="{escaped}"\n'
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return path
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+
+
+def _detect_dump_format(fpath: Path, requested: Optional[str] = None) -> str:
+    """Detect PostgreSQL dump format from explicit flag, directory layout, or magic bytes."""
+    if requested:
+        norm = requested.strip().lower()
+        if norm in ("plain", "sql", "fp"):
+            return "plain"
+        if norm in ("custom", "fc", "archive"):
+            return "custom"
+        if norm in ("directory", "dir", "fd"):
+            return "directory"
+    if fpath.is_dir():
+        return "directory"
+    if fpath.exists() and fpath.is_file():
+        try:
+            with open(fpath, "rb") as f:
+                header = f.read(5)
+            if header == b"PGDMP":
+                return "custom"
+        except OSError:
+            pass
+    return "plain"
+
+
+@mcp.tool()
+def backup_capabilities(
+    connection: Optional[str] = None,
+    server: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Report detected backup/restore capabilities, native CLI tools, supported formats,
+    and driver fallback availability without running any backup or modifying data.
+    """
+    tools = {
+        name: shutil.which(name)
+        for name in ("pg_dump", "pg_restore", "psql", "mysqldump", "mysql")
+    }
+    capabilities: Dict[str, Any] = {
+        "native_tools": {k: {"available": v is not None, "path": v} for k, v in tools.items()},
+        "engines": {
+            "postgres": {
+                "supported_formats": ["plain", "custom", "directory"],
+                "native_dump_available": tools["pg_dump"] is not None,
+                "native_restore_plain_available": tools["psql"] is not None,
+                "native_restore_archive_available": tools["pg_restore"] is not None,
+                "driver_fallback": False,
+            },
+            "mysql": {
+                "supported_formats": ["sql"],
+                "native_dump_available": tools["mysqldump"] is not None,
+                "native_restore_available": tools["mysql"] is not None,
+                "driver_fallback": False,
+                "credential_handling": "defaults-extra-file (no password on argv)",
+            },
+            "sqlite": {
+                "supported_formats": ["sqlite"],
+                "native_dump_available": True,
+                "driver_fallback": True,
+                "notes": "Uses Python sqlite3 online backup API (no external CLI required).",
+            },
+        },
+    }
+    if connection or server:
+        try:
+            info = _get_connection(_resolve_conn(connection, server))
+            capabilities["connection"] = info.get("name")
+            capabilities["engine"] = info.get("engine")
+            capabilities["database"] = info.get("database")
+        except Exception as e:
+            capabilities["connection_error"] = str(e)
+    return capabilities
+
+
 @mcp.tool()
 def dump_database(
     database: Optional[str] = None,
@@ -6091,31 +6196,85 @@ def dump_database(
     outputPath: Optional[str] = None,
     schema_only: Optional[bool] = None,
     schemaOnly: Optional[bool] = None,
+    format: Optional[str] = None,
+    strategy: str = "auto",
     server: Optional[str] = None,
     connection: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Export an SQL dump snapshot of the database using native pg_dump or mysqldump.
+    Export a database snapshot using native pg_dump/mysqldump or SQLite online backup API.
+    Supports PostgreSQL formats: 'plain' (-Fp), 'custom' (-Fc), and 'directory' (-Fd).
     Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').
     """
     effective_out = output_path or outputPath
-    effective_schema_only = schema_only if schema_only is not None else (schemaOnly or False)
+    effective_schema_only = bool(schema_only) if schema_only is not None else bool(schemaOnly)
+    effective_strategy = (strategy or "auto").strip().lower()
+    if effective_strategy not in ("auto", "native", "driver"):
+        return {"error": True, "message": f"Invalid strategy '{strategy}'. Use 'auto', 'native', or 'driver'."}
+
     info: Optional[Dict[str, Any]] = None
+    opt_file: Optional[str] = None
     try:
         info = _get_connection(_resolve_conn(connection, server))
         target_db = database or info["database"]
+        engine = info["engine"]
 
         backup_dir = Path.home() / ".gemini" / "backups"
         backup_dir.mkdir(parents=True, exist_ok=True)
-
         ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        out_file = (
-            Path(effective_out) if effective_out else backup_dir / f"{target_db}_{'schema_' if effective_schema_only else ''}{ts}.sql"
-        )
+        schema_tag = "schema_" if effective_schema_only else ""
 
-        if info["engine"] == "postgres":
+        if engine == "sqlite":
+            if effective_strategy == "native":
+                return {"error": True, "message": "SQLite backup uses the built-in sqlite3 online backup API (strategy='auto' or 'driver')."}
+            out_file = Path(effective_out) if effective_out else backup_dir / f"{Path(str(target_db)).stem}_{schema_tag}{ts}.sqlite"
+            src_conn = sqlite3.connect(str(info.get("path") or target_db))
+            dst_conn = sqlite3.connect(str(out_file))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+            size_kb = round(out_file.stat().st_size / 1024, 2)
+            return {
+                "success": True,
+                "message": f"SQLite database '{target_db}' backed up to '{out_file}'.",
+                "outputPath": str(out_file),
+                "output_path": str(out_file),
+                "sizeKb": size_kb,
+                "schemaOnly": effective_schema_only,
+                "schema_only": effective_schema_only,
+                "format": "sqlite",
+                "strategy": "driver",
+            }
+
+        if engine == "postgres":
+            pg_dump = shutil.which("pg_dump")
+            if not pg_dump or effective_strategy == "driver":
+                return {
+                    "error": True,
+                    "message": "pg_dump CLI is required for PostgreSQL backups (driver fallback is not supported).",
+                    "native_tool_available": pg_dump is not None,
+                    "strategy": effective_strategy,
+                }
+
+            fmt = (format or "plain").strip().lower()
+            if fmt in ("plain", "sql", "fp"):
+                pg_fmt_flag, norm_fmt, ext = "p", "plain", ".sql"
+            elif fmt in ("custom", "fc", "archive"):
+                pg_fmt_flag, norm_fmt, ext = "c", "custom", ".dump"
+            elif fmt in ("directory", "dir", "fd"):
+                pg_fmt_flag, norm_fmt, ext = "d", "directory", ""
+            else:
+                return {"error": True, "message": f"Unsupported PostgreSQL format '{format}'. Use 'plain', 'custom', or 'directory'."}
+
+            out_file = (
+                Path(effective_out)
+                if effective_out
+                else backup_dir / f"{target_db}_{schema_tag}{ts}{ext}"
+            )
             cmd = [
-                "pg_dump",
+                pg_dump,
                 "-h",
                 str(info["host"]),
                 "-p",
@@ -6124,43 +6283,67 @@ def dump_database(
                 str(info["user"]),
                 "-d",
                 target_db,
+                f"-F{pg_fmt_flag}",
                 "-f",
                 str(out_file),
             ]
-            if schemaOnly:
+            if effective_schema_only:
                 cmd.append("--schema-only")
 
             env = os.environ.copy()
-            if info["password"]:
+            if info.get("password"):
                 env["PGPASSWORD"] = str(info["password"])
 
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)
             if res.returncode != 0:
                 raise RuntimeError(f"pg_dump failed: {res.stderr}")
 
-            size_kb = round(out_file.stat().st_size / 1024, 2)
+            if out_file.is_dir():
+                total_bytes = sum(p.stat().st_size for p in out_file.rglob("*") if p.is_file())
+            else:
+                total_bytes = out_file.stat().st_size
+            size_kb = round(total_bytes / 1024, 2)
             return {
                 "success": True,
-                "message": f"PostgreSQL database '{target_db}' successfully dumped to '{out_file}'.",
+                "message": f"PostgreSQL database '{target_db}' successfully dumped to '{out_file}' ({norm_fmt}).",
                 "outputPath": str(out_file),
+                "output_path": str(out_file),
                 "sizeKb": size_kb,
-                "schemaOnly": schemaOnly,
+                "schemaOnly": effective_schema_only,
+                "schema_only": effective_schema_only,
+                "format": norm_fmt,
+                "strategy": "native",
             }
         else:
-            cmd = [
-                "mysqldump",
+            mysqldump = shutil.which("mysqldump")
+            if not mysqldump or effective_strategy == "driver":
+                return {
+                    "error": True,
+                    "message": "mysqldump CLI is required for MySQL/MariaDB backups (driver fallback is not supported).",
+                    "native_tool_available": mysqldump is not None,
+                    "strategy": effective_strategy,
+                }
+            out_file = (
+                Path(effective_out)
+                if effective_out
+                else backup_dir / f"{target_db}_{schema_tag}{ts}.sql"
+            )
+            opt_file = _create_mysql_option_file(info.get("password"))
+            cmd = [mysqldump]
+            if opt_file:
+                cmd.append(f"--defaults-extra-file={opt_file}")
+            cmd.extend([
                 "-h",
                 str(info["host"]),
                 "-P",
                 str(info["port"]),
                 "-u",
                 str(info["user"]),
-                f"-p{info['password']}",
                 target_db,
                 "-r",
                 str(out_file),
-            ]
-            if schemaOnly:
+            ])
+            if effective_schema_only:
                 cmd.append("--no-data")
 
             res = subprocess.run(cmd, capture_output=True, text=True)
@@ -6170,14 +6353,24 @@ def dump_database(
             size_kb = round(out_file.stat().st_size / 1024, 2)
             return {
                 "success": True,
-                "message": f"MySQL database '{target_db}' successfully dumped to '{out_file}'.",
+                "message": f"MySQL/MariaDB database '{target_db}' successfully dumped to '{out_file}'.",
                 "outputPath": str(out_file),
+                "output_path": str(out_file),
                 "sizeKb": size_kb,
-                "schemaOnly": schemaOnly,
+                "schemaOnly": effective_schema_only,
+                "schema_only": effective_schema_only,
+                "format": "sql",
+                "strategy": "native",
             }
     except Exception as e:
         engine = info.get("engine", "unknown") if (info is not None) else "unknown"
         return _format_db_error(e, engine)
+    finally:
+        if opt_file:
+            try:
+                os.unlink(opt_file)
+            except OSError:
+                pass
 
 
 @mcp.tool()
@@ -6186,17 +6379,20 @@ def restore_database(
     dump_file_path: Optional[str] = None,
     dumpFilePath: Optional[str] = None,
     file_path: Optional[str] = None,
+    format: Optional[str] = None,
     server: Optional[str] = None,
     connection: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Restore a database from a .sql dump file using native psql or mysql.
-    Accepts both snake_case ('dump_file_path', 'file_path') and camelCase ('dumpFilePath').
+    Restore a database from a dump file/directory using psql, pg_restore, or mysql.
+    Detects PostgreSQL archive formats (plain SQL vs custom -Fc / directory -Fd) automatically.
+    Uses a protected temp option file for MySQL/MariaDB credentials (no password on argv).
     """
     effective_dump = dump_file_path or dumpFilePath or file_path
     if not effective_dump:
         return {"error": True, "message": "Missing dump file path. Please specify 'dump_file_path' or 'dumpFilePath'."}
     info: Optional[Dict[str, Any]] = None
+    opt_file: Optional[str] = None
     fpath = Path(effective_dump)
     if not fpath.exists():
         return {"error": True, "message": f"Dump file not found: {effective_dump}"}
@@ -6204,44 +6400,75 @@ def restore_database(
     try:
         info = _get_connection(_resolve_conn(connection, server))
         if info["engine"] == "postgres":
-            cmd = [
-                "psql",
-                "-h",
-                str(info["host"]),
-                "-p",
-                str(info["port"]),
-                "-U",
-                str(info["user"]),
-                "-d",
-                database,
-                "-f",
-                str(fpath),
-            ]
+            detected_fmt = _detect_dump_format(fpath, format)
             env = os.environ.copy()
-            if info["password"]:
+            if info.get("password"):
                 env["PGPASSWORD"] = str(info["password"])
 
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True)
-            if res.returncode != 0:
-                raise RuntimeError(f"psql restore failed: {res.stderr}")
+            if detected_fmt in ("custom", "directory"):
+                pg_restore = shutil.which("pg_restore")
+                if not pg_restore:
+                    return {"error": True, "message": f"pg_restore CLI is required to restore PostgreSQL '{detected_fmt}' archive."}
+                cmd = [
+                    pg_restore,
+                    "-h",
+                    str(info["host"]),
+                    "-p",
+                    str(info["port"]),
+                    "-U",
+                    str(info["user"]),
+                    "-d",
+                    database,
+                    str(fpath),
+                ]
+                res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                if res.returncode != 0:
+                    raise RuntimeError(f"pg_restore failed: {res.stderr}")
+            else:
+                psql = shutil.which("psql")
+                if not psql:
+                    return {"error": True, "message": "psql CLI is required to restore plain SQL dumps."}
+                cmd = [
+                    psql,
+                    "-h",
+                    str(info["host"]),
+                    "-p",
+                    str(info["port"]),
+                    "-U",
+                    str(info["user"]),
+                    "-d",
+                    database,
+                    "-f",
+                    str(fpath),
+                ]
+                res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                if res.returncode != 0:
+                    raise RuntimeError(f"psql restore failed: {res.stderr}")
 
             return {
                 "success": True,
-                "message": f"PostgreSQL database '{database}' successfully restored from '{effective_dump}'.",
+                "message": f"PostgreSQL database '{database}' successfully restored from '{effective_dump}' ({detected_fmt}).",
+                "dumpFilePath": str(fpath),
+                "dump_file_path": str(fpath),
+                "format": detected_fmt,
             }
         else:
-            cmd = [
-                "mysql",
+            mysql_cli = shutil.which("mysql")
+            if not mysql_cli:
+                return {"error": True, "message": "mysql CLI is required to restore MySQL/MariaDB dumps."}
+            opt_file = _create_mysql_option_file(info.get("password"))
+            cmd = [mysql_cli]
+            if opt_file:
+                cmd.append(f"--defaults-extra-file={opt_file}")
+            cmd.extend([
                 "-h",
                 str(info["host"]),
                 "-P",
                 str(info["port"]),
                 "-u",
                 str(info["user"]),
-            ]
-            if info.get("password"):
-                cmd.append(f"-p{info['password']}")
-            cmd.append(database)
+                database,
+            ])
 
             with open(fpath, "r", encoding="utf-8", errors="replace") as dump_in:
                 res = subprocess.run(cmd, stdin=dump_in, capture_output=True, text=True)
@@ -6251,12 +6478,20 @@ def restore_database(
 
             return {
                 "success": True,
-                "message": f"MySQL database '{database}' successfully restored from '{effective_dump}'.",
-                "dumpFilePath": str(fpath), "dump_file_path": str(fpath),
+                "message": f"MySQL/MariaDB database '{database}' successfully restored from '{effective_dump}'.",
+                "dumpFilePath": str(fpath),
+                "dump_file_path": str(fpath),
+                "format": "sql",
             }
     except Exception as e:
         engine = info.get("engine", "unknown") if (info is not None) else "unknown"
         return _format_db_error(e, engine)
+    finally:
+        if opt_file:
+            try:
+                os.unlink(opt_file)
+            except OSError:
+                pass
 
 
 # ==========================================================
@@ -6583,32 +6818,281 @@ def compare_schemas(
         return _format_db_error(e)
 
 
+def _audit_mysql_mariadb_health(
+    info: Dict[str, Any],
+    schema: Optional[str] = None,
+    mode: str = "quick",
+) -> Dict[str, Any]:
+    """Read-only health audit adapter for MySQL and MariaDB connections."""
+    target_schema = schema.strip() if schema and schema.strip().lower() not in ("*", "all") else info["database"]
+    audit_mode = (mode or "quick").strip().lower()
+    checks: List[Dict[str, Any]] = []
+    skipped_checks: List[Dict[str, Any]] = []
+    unindexed_fks: List[Dict[str, Any]] = []
+    tables_without_pk: List[Dict[str, Any]] = []
+    fragmented_tables: List[Dict[str, Any]] = []
+    non_innodb_tables: List[Dict[str, Any]] = []
+
+    conn = _get_mysql_client(info)
+    try:
+        with conn.cursor() as cur:
+            # 1. Server variant & version
+            cur.execute("SELECT VERSION() AS version, DATABASE() AS current_db;")
+            ver_row = _fetch_one(cur) or {}
+            version_str = str(ver_row.get("version") or "unknown")
+            variant = _detect_mysql_variant(version_str)
+            checks.append({
+                "id": "connectivity",
+                "category": "availability",
+                "status": "ok",
+                "severity": "info",
+                "evidence": {"server_variant": variant, "version": version_str, "database": target_schema},
+            })
+
+            # 2. Server-wide connection utilization
+            try:
+                cur.execute("SHOW GLOBAL STATUS LIKE 'Threads_connected';")
+                tc_row = _fetch_one(cur) or {}
+                cur.execute("SHOW VARIABLES LIKE 'max_connections';")
+                mc_row = _fetch_one(cur) or {}
+                active_conns = int(tc_row.get("Value", 0) or 0)
+                max_conns = int(mc_row.get("Value", 0) or 0)
+                pct = round((active_conns / max_conns) * 100, 1) if max_conns > 0 else 0.0
+                checks.append({
+                    "id": "connections",
+                    "category": "capacity",
+                    "scope": "server_wide",
+                    "status": "warning" if pct >= 80 else "ok",
+                    "severity": "warning" if pct >= 80 else "info",
+                    "evidence": {
+                        "active_connections": active_conns,
+                        "max_connections": max_conns,
+                        "utilization_pct": pct,
+                    },
+                })
+            except Exception as e:
+                skipped_checks.append({
+                    "id": "connections",
+                    "status": "permission_denied" if "denied" in str(e).lower() else "not_available",
+                    "reason": str(e),
+                })
+
+            # 3. Database storage & capacity
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(SUM(data_length + index_length), 0) AS total_bytes,
+                    COUNT(*) AS table_count
+                FROM information_schema.tables
+                WHERE table_schema = %s AND table_type = 'BASE TABLE';
+                """,
+                (target_schema,),
+            )
+            size_row = _fetch_one(cur) or {}
+            total_bytes = int(size_row.get("total_bytes") or 0)
+            table_count = int(size_row.get("table_count") or 0)
+            checks.append({
+                "id": "storage_capacity",
+                "category": "capacity",
+                "status": "ok",
+                "severity": "info",
+                "evidence": {
+                    "database": target_schema,
+                    "table_count": table_count,
+                    "total_mb": round(total_bytes / (1024 * 1024), 2),
+                },
+            })
+
+            # 4. Unindexed foreign keys
+            cur.execute(
+                """
+                SELECT
+                    kcu.TABLE_SCHEMA AS table_schema,
+                    kcu.TABLE_NAME AS table_name,
+                    kcu.COLUMN_NAME AS column_name,
+                    kcu.REFERENCED_TABLE_NAME AS referenced_table,
+                    kcu.REFERENCED_COLUMN_NAME AS referenced_column
+                FROM information_schema.KEY_COLUMN_USAGE kcu
+                WHERE kcu.TABLE_SCHEMA = %s
+                  AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM information_schema.STATISTICS s
+                      WHERE s.TABLE_SCHEMA = kcu.TABLE_SCHEMA
+                        AND s.TABLE_NAME = kcu.TABLE_NAME
+                        AND s.COLUMN_NAME = kcu.COLUMN_NAME
+                        AND s.SEQ_IN_INDEX = 1
+                  )
+                ORDER BY kcu.TABLE_NAME, kcu.COLUMN_NAME;
+                """,
+                (target_schema,),
+            )
+            for r in _fetch_all(cur):
+                unindexed_fks.append({
+                    "schema": r["table_schema"],
+                    "table": r["table_name"],
+                    "column": r["column_name"],
+                    "references": f"{r['referenced_table']}.{r['referenced_column']}",
+                    "fix": f"CREATE INDEX idx_{r['table_name']}_{r['column_name']} ON `{r['table_schema']}`.`{r['table_name']}` (`{r['column_name']}`);",
+                })
+            checks.append({
+                "id": "unindexed_foreign_keys",
+                "category": "indexes",
+                "status": "warning" if unindexed_fks else "ok",
+                "severity": "warning" if unindexed_fks else "info",
+                "evidence": {"count": len(unindexed_fks)},
+            })
+
+            # 5. Tables without primary keys
+            cur.execute(
+                """
+                SELECT t.TABLE_NAME AS table_name
+                FROM information_schema.TABLES t
+                LEFT JOIN information_schema.TABLE_CONSTRAINTS tc
+                    ON tc.TABLE_SCHEMA = t.TABLE_SCHEMA
+                    AND tc.TABLE_NAME = t.TABLE_NAME
+                    AND tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
+                WHERE t.TABLE_SCHEMA = %s
+                  AND t.TABLE_TYPE = 'BASE TABLE'
+                  AND tc.CONSTRAINT_NAME IS NULL
+                ORDER BY t.TABLE_NAME;
+                """,
+                (target_schema,),
+            )
+            tables_without_pk = [{"table": r["table_name"]} for r in _fetch_all(cur)]
+            checks.append({
+                "id": "primary_keys",
+                "category": "integrity",
+                "status": "warning" if tables_without_pk else "ok",
+                "severity": "warning" if tables_without_pk else "info",
+                "evidence": {"tables_without_pk": len(tables_without_pk)},
+            })
+
+            # 6. Deep mode checks
+            if audit_mode == "deep":
+                cur.execute(
+                    """
+                    SELECT TABLE_NAME AS table_name, ENGINE AS engine, DATA_LENGTH AS data_length, DATA_FREE AS data_free
+                    FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE'
+                    ORDER BY DATA_FREE DESC;
+                    """,
+                    (target_schema,),
+                )
+                for r in _fetch_all(cur):
+                    eng = str(r.get("engine") or "")
+                    if eng and eng.lower() != "innodb":
+                        non_innodb_tables.append({"table": r["table_name"], "engine": eng})
+                    data_len = int(r.get("data_length") or 0)
+                    data_free = int(r.get("data_free") or 0)
+                    if data_len > 0 and data_free > 0 and (data_free / (data_len + data_free)) > 0.25:
+                        fragmented_tables.append({
+                            "table": r["table_name"],
+                            "data_free_mb": round(data_free / (1024 * 1024), 2),
+                            "fragmentation_pct": round((data_free / (data_len + data_free)) * 100, 1),
+                        })
+                checks.append({
+                    "id": "storage_engines",
+                    "category": "maintenance",
+                    "status": "warning" if non_innodb_tables else "ok",
+                    "severity": "warning" if non_innodb_tables else "info",
+                    "evidence": {"non_innodb_count": len(non_innodb_tables)},
+                })
+                checks.append({
+                    "id": "table_fragmentation",
+                    "category": "maintenance",
+                    "status": "warning" if fragmented_tables else "ok",
+                    "severity": "warning" if fragmented_tables else "info",
+                    "evidence": {"fragmented_count": len(fragmented_tables)},
+                })
+                # Optional performance_schema probe
+                try:
+                    cur.execute("SHOW VARIABLES LIKE 'performance_schema';")
+                    ps_row = _fetch_one(cur) or {}
+                    ps_val = str(ps_row.get("Value") or "").upper()
+                    if ps_val != "ON":
+                        skipped_checks.append({
+                            "id": "performance_schema",
+                            "status": "not_available",
+                            "reason": "performance_schema is disabled on this server.",
+                        })
+                    else:
+                        checks.append({
+                            "id": "performance_schema",
+                            "category": "performance",
+                            "status": "ok",
+                            "severity": "info",
+                            "evidence": {"enabled": True},
+                        })
+                except Exception as e:
+                    skipped_checks.append({
+                        "id": "performance_schema",
+                        "status": "permission_denied" if "denied" in str(e).lower() else "not_available",
+                        "reason": str(e),
+                    })
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    has_warnings = any(c["status"] == "warning" for c in checks)
+    return {
+        "connection": info["name"],
+        "engine": "mysql",
+        "server_variant": variant,
+        "version": version_str,
+        "database": target_schema,
+        "audited_schema": target_schema,
+        "mode": audit_mode,
+        "overall_status": "warnings_found" if has_warnings else "healthy",
+        "read_only": True,
+        "checks": checks,
+        "skipped_checks": skipped_checks,
+        "summary": {
+            "checks_run": len(checks),
+            "checks_skipped": len(skipped_checks),
+            "unindexed_foreign_keys": len(unindexed_fks),
+            "tables_without_pk": len(tables_without_pk),
+            "non_innodb_tables": len(non_innodb_tables),
+            "fragmented_tables": len(fragmented_tables),
+        },
+        "unindexed_foreign_keys": unindexed_fks,
+        "tables_without_pk": tables_without_pk,
+        "non_innodb_tables": non_innodb_tables,
+        "fragmented_tables": fragmented_tables,
+    }
+
+
 @mcp.tool()
 def audit_database_health(
     schema: Optional[str] = None,
     detail: bool = False,
+    mode: str = "quick",
     connection: Optional[str] = None,
     server: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Comprehensive database-wide health audit for PostgreSQL.
-    Returns three categories of actionable findings:
-      1. unindexed_foreign_keys  — FK columns with no supporting index (causes slow JOINs).
-      2. unused_indexes          — Truly unused indexes with zero scans (excludes Primary Keys & Unique Constraints).
-      3. bloated_tables          — Tables with >20% dead tuples that need VACUUM.
+    Read-only database health audit for PostgreSQL, MySQL, and MariaDB.
+    PostgreSQL returns unindexed foreign keys, unused indexes, and bloated tables.
+    MySQL/MariaDB detects the server variant and runs privilege-aware checks in 'quick' or 'deep' mode.
 
     Args:
-        schema:     Schema to audit. Default None (or '*'/'all') audits all non-system schemas.
-        detail:     If True, returns full list of all unused indexes. Default False caps at top 15 by size.
-        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
+        schema:     Schema/database to audit. Default None (or '*'/'all') audits all non-system schemas (PostgreSQL) or active DB (MySQL/MariaDB).
+        detail:     If True, returns full list of all unused indexes (PostgreSQL). Default False caps at top 15 by size.
+        mode:       Audit depth: 'quick' (default) or 'deep'.
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context).
         server:     Optional server or connection alias.
     """
     info: Optional[Dict[str, Any]] = None
     current_step: str = "initializing"
     try:
         info = _get_connection(_resolve_conn(connection, server))
+        if info["engine"] == "mysql":
+            current_step = "mysql_mariadb_audit"
+            return _audit_mysql_mariadb_health(info, schema=schema, mode=mode)
         if info["engine"] != "postgres":
-            return {"error": "audit_database_health requires PostgreSQL. MySQL is not supported."}
+            return {"error": f"audit_database_health does not support engine '{info['engine']}'."}
 
         conn = _get_pg_client(info)
         try:

@@ -2,6 +2,40 @@
 
 All notable changes to MWS are documented here.
 
+## [0.6.3] - 2026-12-29
+
+### Added
+- **Explorer project-aware tools & pagination** (`mcp-win-stdio-explorer`, **25 tools**):
+  - Shared transactional write/rollback helpers (`explorer/shared/transaction.py`) and project-aware code intelligence services (`explorer/shared/project_graph.py`).
+  - Added 7 new tools: `edit_files` (atomic multi-file edits with unified diffs), `move_path` (collision-checked move/rename with relative TS/JS import updates, dynamic import reporting, and rollback), `delete_path` (dependency-checked deletion), `get_imports`, `get_dependents`, `find_references`, and `rename_symbol`.
+  - Enhanced `read_file` with `byte_offset` / `max_bytes` pagination and raised the line window cap from `500` to `2000`.
+- **Terminal V2 persistent process manager** (`mcp-win-stdio-terminal`, **11 tools**):
+  - Added `terminal_start`, `terminal_read`, `terminal_write`, `terminal_status`, and `terminal_stop` (`terminal/process_manager.py`) with opaque session-owned IDs, bounded cursor-based stdout/stderr buffers, separate wait/idle/hard/TTL timeouts, EOF/Ctrl+C handling, Win32 Job Object cleanup, and heuristic `possible_prompt` hints.
+  - Added optional `stdin` and per-step `workspace` / `env` overrides to `terminal_run` while preserving backward compatibility.
+- **Database backup capabilities & MariaDB/MySQL health audit** (`mcp-win-stdio-db`, **38 tools**):
+  - Added `backup_capabilities`, `strategy` (`auto`/`native`/`driver`), PostgreSQL `plain`/`custom`/`directory` dump & `pg_restore` support, and SQLite online backup API fallback.
+  - Extended `audit_database_health` to support MySQL and MariaDB with `server_variant` detection, `quick`/`deep` modes, server-wide connection scope labeling, and privilege-aware skipped checks.
+- **Website:** Replaced the demos page with a live 4-step `mws` + `explorer` file-reading capture, simplified the "Connect your AI assistant" setup section, removed the User/Agent toggle and visible version badges, and moved tunnel errors into a Troubleshooting box.
+
+### Fixed
+- **CLI:** Fixed `mws config db` / `ssh` / `tsc` / `gateway` routing directly to `main_config_interactive(domain)` instead of failing with `Missing key for config command`.
+- **DB:** Fixed `schema_only` (snake_case) being ignored in favor of `schemaOnly` during `dump_database`, and removed MySQL `-pPASSWORD` exposure from process arguments by using a restricted temporary `--defaults-extra-file`.
+- **Release workflow:** Updated `.github/workflows/release.yml` to publish release notes from `CHANGELOG.md` with a direct link to the changelog file.
+
+### Tests
+- Added `tests/test_explorer_project_tools.py`, `tests/test_terminal_v2.py`, and expanded `tests/test_db_audit_health.py` (100 passed, 1 skipped across DB, Terminal, and Explorer suites).
+
+## [0.6.2] - 2026-12-28
+
+### Added
+- **Tunnel:** Added opt-in `stateless_http` mode with fail-closed SDK checking (#24) and server-owned OAuth refresh policy settings.
+- **Website:** Restructured docs routes and updated generated tool catalogs (#25), added interactive CLI simulators (#26), and refined theme-safe terminal styling.
+
+### Changed
+- **Dependencies:** Bumped the `python-minor-and-patch` group with 5 updates (#23).
+- **Docs:** Streamlined PyPI-safe `README.md`, aligned docs index, and guarded relative links (#27).
+- Tightened type annotations across core, server, and child packages and stabilized Windows CI test isolation.
+
 ## [0.6.1] - 2026-12-22
 
 ### Added

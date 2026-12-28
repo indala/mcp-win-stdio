@@ -24,6 +24,13 @@ from .executor import (
     StepSpec,
     execute_steps,
 )
+from .process_manager import (
+    DEFAULT_IDLE_TTL_SECONDS,
+    DEFAULT_MAX_BUFFER_BYTES,
+    DEFAULT_WAIT_TIMEOUT_SECONDS,
+    MAX_WAIT_TIMEOUT_SECONDS,
+    PROCESS_MANAGER,
+)
 from .shells import (
     resolve_shell_adapter,
     summarize_env_safely,
@@ -45,6 +52,9 @@ class TerminalStep(_TerminalStepRequired, total=False):
     args: Optional[List[str]]
     shell: bool
     timeout_seconds: Annotated[float, Field(gt=0, le=MAX_TIMEOUT_SECONDS)]
+    stdin: Optional[str]
+    workspace: Optional[str]
+    env: Optional[Dict[str, str]]
 
 
 def _normalize_args_list(raw_args: Any) -> List[str]:
@@ -233,6 +243,7 @@ def terminal_run(
     timeout_seconds: Annotated[float, Field(gt=0, le=MAX_TIMEOUT_SECONDS)] = DEFAULT_TIMEOUT_SECONDS,
     max_output_bytes: Annotated[int, Field(ge=1, le=MAX_ALLOWED_OUTPUT_BYTES)] = DEFAULT_MAX_OUTPUT_BYTES,
     shell: bool = False,
+    stdin: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Execute a single command or a sequential list of command steps in the session's workspace.
@@ -298,23 +309,38 @@ def terminal_run(
                 step_args = _normalize_args_list(item.get("args"))
                 step_shell = item.get("shell", shell)
                 step_timeout = float(item.get("timeout_seconds", timeout_seconds))
+                step_stdin = item.get("stdin")
+                if step_stdin is not None and not isinstance(step_stdin, str):
+                    raise ValueError(f"Step {idx} 'stdin' must be a string.")
+                step_ws = (
+                    validate_workspace(item["workspace"], require_absolute=True)
+                    if item.get("workspace")
+                    else None
+                )
+                step_env = validate_env(item["env"]) if item.get("env") is not None else None
                 parsed_steps.append(
                     StepSpec(
                         command=step_cmd.strip(),
                         args=step_args,
                         shell=step_shell,
                         timeout_seconds=step_timeout,
+                        stdin=step_stdin,
+                        workspace=step_ws,
+                        env=step_env,
                     )
                 )
         elif command is not None:
             if not isinstance(command, str) or not command.strip():
                 raise ValueError("'command' must be a non-empty string.")
+            if stdin is not None and not isinstance(stdin, str):
+                raise ValueError("'stdin' must be a string.")
             parsed_steps.append(
                 StepSpec(
                     command=command.strip(),
                     args=_normalize_args_list(args),
                     shell=shell,
                     timeout_seconds=float(timeout_seconds),
+                    stdin=stdin,
                 )
             )
         else:
@@ -333,4 +359,130 @@ def terminal_run(
         env_overrides=clean_env,
         continue_on_error=continue_on_error,
         max_output_bytes=max_output_bytes,
+    )
+
+
+def _owner_session(session_id: Optional[str]) -> str:
+    return (session_id or "default").strip() or "default"
+
+
+@mcp.tool()
+def terminal_start(
+    command: str,
+    args: Optional[List[str]] = None,
+    type: Optional[ShellType] = None,
+    workspace: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    shell: bool = False,
+    backend: Literal["pipe", "pty"] = "pipe",
+    wait_timeout: Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)] = DEFAULT_WAIT_TIMEOUT_SECONDS,
+    output_idle_seconds: Annotated[float, Field(ge=0.05, le=10.0)] = 0.25,
+    hard_timeout: Optional[float] = None,
+    idle_ttl_seconds: Annotated[float, Field(ge=5.0, le=3600.0)] = DEFAULT_IDLE_TTL_SECONDS,
+    max_buffer_bytes: Annotated[int, Field(ge=4096, le=2_097_152)] = DEFAULT_MAX_BUFFER_BYTES,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Start a persistent managed process (interactive or long-running) and return an opaque process_id
+    along with any initial output. Use terminal_read / terminal_write / terminal_status / terminal_stop
+    to interact with the running process. No 'interactive' boolean is required.
+    """
+    try:
+        adapter = resolve_shell_adapter(type)
+        ws_path = validate_workspace(workspace, require_absolute=True)
+        clean_env = validate_env(env)
+        norm_args = _normalize_args_list(args)
+    except (ValueError, PermissionError) as exc:
+        return {"isError": True, "status": "error", "error": str(exc)}
+
+    if not isinstance(command, str) or not command.strip():
+        return {"isError": True, "status": "error", "error": "'command' must be a non-empty string."}
+
+    return PROCESS_MANAGER.start(
+        command=command.strip(),
+        args=norm_args,
+        adapter=adapter,
+        workspace=ws_path,
+        env_overrides=clean_env,
+        owner_session=_owner_session(session_id),
+        shell=shell,
+        backend=backend,
+        wait_timeout=float(wait_timeout),
+        output_idle_seconds=float(output_idle_seconds),
+        hard_timeout=float(hard_timeout) if hard_timeout is not None else None,
+        idle_ttl_seconds=float(idle_ttl_seconds),
+        max_buffer_bytes=int(max_buffer_bytes),
+    )
+
+
+@mcp.tool()
+def terminal_read(
+    process_id: str,
+    stdout_cursor: int = 0,
+    stderr_cursor: int = 0,
+    wait_timeout: Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)] = DEFAULT_WAIT_TIMEOUT_SECONDS,
+    output_idle_seconds: Annotated[float, Field(ge=0.05, le=10.0)] = 0.2,
+    max_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = 65_536,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read incremental stdout/stderr output from a managed process using monotonic byte cursors."""
+    return PROCESS_MANAGER.read(
+        process_id=process_id,
+        owner_session=_owner_session(session_id),
+        stdout_cursor=max(0, int(stdout_cursor)),
+        stderr_cursor=max(0, int(stderr_cursor)),
+        wait_timeout=float(wait_timeout),
+        output_idle_seconds=float(output_idle_seconds),
+        max_bytes=int(max_bytes),
+    )
+
+
+@mcp.tool()
+def terminal_write(
+    process_id: str,
+    input: str = "",
+    eof: bool = False,
+    ctrl_c: bool = False,
+    wait_timeout: Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)] = DEFAULT_WAIT_TIMEOUT_SECONDS,
+    output_idle_seconds: Annotated[float, Field(ge=0.05, le=10.0)] = 0.2,
+    max_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = 65_536,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Write text to a managed process's stdin (or send EOF / Ctrl+C), wait briefly for newly
+    produced output, and return it with updated cursors.
+    """
+    return PROCESS_MANAGER.write(
+        process_id=process_id,
+        owner_session=_owner_session(session_id),
+        input_text=input,
+        eof=eof,
+        ctrl_c=ctrl_c,
+        wait_timeout=float(wait_timeout),
+        output_idle_seconds=float(output_idle_seconds),
+        max_bytes=int(max_bytes),
+    )
+
+
+@mcp.tool()
+def terminal_status(
+    process_id: str,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return running/exited/failed/terminated status, exit code, uptime, and cursors for a managed process."""
+    return PROCESS_MANAGER.status(
+        process_id=process_id,
+        owner_session=_owner_session(session_id),
+    )
+
+
+@mcp.tool()
+def terminal_stop(
+    process_id: str,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Terminate a managed process and all of its descendants."""
+    return PROCESS_MANAGER.stop(
+        process_id=process_id,
+        owner_session=_owner_session(session_id),
     )
