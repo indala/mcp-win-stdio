@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
-import { Terminal } from "lucide-react";
+import { ArrowRight, Terminal } from "lucide-react";
 
 type TabId = "config" | "tunnel" | "guide";
 
@@ -44,7 +45,7 @@ Enter choice (1-6) [default: 5]:`,
  • Local Bridge:     http://127.0.0.1:8080
  • Auth Method:      OAuth 2.0 PKCE (Dynamic Registration & Terminal PIN Verification)
  • MFA Policy:       pin_only
- • Scope:            All servers
+ • Tool Scope:       All servers
 ------------------------------------------------------------
  [1] Start Tunnel with these settings
  [2] Change Tunnel Type (currently: ngrok)
@@ -113,14 +114,33 @@ export function InteractiveCliPreview() {
   const [active, setActive] = useState<TabId>("config");
   const current = TABS.find((t) => t.id === active) ?? TABS[0];
 
+  const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx = idx;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TABS.length - 1;
+    else return;
+    e.preventDefault();
+    setActive(TABS[nextIdx].id);
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-bold text-slate-100">Interactive Menus</h2>
+        <h2 className="text-xl font-bold text-foreground">Interactive Menus</h2>
+        <Link
+          href="/docs/cli/tunnel"
+          className="inline-flex items-center gap-1.5 text-xs font-medium transition-colors hover:underline"
+          style={{ color: "var(--accent-text)" }}
+        >
+          <span>Try full mws tunnel simulator</span>
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
       </div>
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Interactive CLI previews">
-        {TABS.map((t) => {
+        {TABS.map((t, idx) => {
           const isActive = active === t.id;
           return (
             <button
@@ -128,7 +148,9 @@ export function InteractiveCliPreview() {
               type="button"
               role="tab"
               aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActive(t.id)}
+              onKeyDown={(e) => handleKeyDown(e, idx)}
               className={`relative inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-xs font-medium transition-colors ${
                 isActive
                   ? "border-sky-500/60 text-sky-700 dark:text-sky-300"
@@ -156,7 +178,7 @@ export function InteractiveCliPreview() {
           <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-sky-400" />
           Command Prompt — {current.cmd}
         </div>
-        <div className="overflow-x-auto p-4 sm:p-5">
+        <div className="p-3 sm:p-5">
           <AnimatePresence mode="wait">
             <motion.pre
               key={current.id}
@@ -164,7 +186,7 @@ export function InteractiveCliPreview() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
-              className="min-w-[600px] font-mono text-[11.5px] leading-[1.6] text-slate-300"
+              className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-slate-300 sm:text-[11.5px]"
             >
               {current.output}
             </motion.pre>

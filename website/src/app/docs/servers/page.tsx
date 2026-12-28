@@ -84,7 +84,7 @@ export default function ServersPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search servers, packages, or capabilities…"
-            className="w-full rounded-xl border border-slate-700/80 bg-[#050811] py-2.5 pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus-visible:border-sky-400"
+            className="w-full rounded-xl border border-border bg-card py-2.5 pl-10 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring"
           />
         </div>
 

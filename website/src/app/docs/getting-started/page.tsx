@@ -306,6 +306,21 @@ export default function DocsPage() {
 mws doctor --fix-path
 mws list`}
         />
+        <CodeBlock
+          label="Expected human output (mws doctor / mws list)"
+          language="text"
+          code={`$ mws doctor
+[OK] Python 3.11+ detected
+[OK] mws CLI found in PATH
+[OK] ~/.mcp-win-stdio/ hub directory ready
+
+$ mws list
+git         Installed      46 tools
+excel       Installed      45 tools
+db          Installed      37 tools
+... (11 built-in servers + discovered plugins)`}
+          compact
+        />
       </section>
 
       {/* Step 3: Connect client */}

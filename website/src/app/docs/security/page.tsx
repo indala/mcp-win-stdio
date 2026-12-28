@@ -110,9 +110,9 @@ export default function SecurityPage() {
             const Icon = ctrl.icon;
             return (
               <div key={ctrl.title} className="card p-5">
-                <Icon className="h-5 w-5 text-sky-400" />
-                <h3 className="mt-3 text-sm font-semibold text-slate-100">{ctrl.title}</h3>
-                <p className="mt-2 text-xs leading-relaxed text-slate-400">{ctrl.desc}</p>
+                <Icon className="h-5 w-5" style={{ color: "var(--accent-text)" }} />
+                <h3 className="mt-3 text-sm font-semibold text-foreground">{ctrl.title}</h3>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{ctrl.desc}</p>
               </div>
             );
           })}
@@ -120,15 +120,15 @@ export default function SecurityPage() {
       </section>
 
       {/* Remote Access & Tunnel */}
-      <SectionReveal className="mt-16 rounded-2xl border border-slate-800 bg-[#050811] p-6 sm:p-8">
-        <div className="flex items-center gap-2 text-sky-400">
+      <SectionReveal className="mt-16 rounded-2xl border border-border bg-card p-6 sm:p-8">
+        <div className="flex items-center gap-2" style={{ color: "var(--accent-text)" }}>
           <Globe className="h-5 w-5" />
           <span className="font-mono text-xs uppercase tracking-wider">Remote Access</span>
         </div>
-        <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-100">
-          Streamable HTTP Tunnel (<code className="text-sky-300">mws tunnel</code>)
+        <h2 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
+          Streamable HTTP Tunnel (<code style={{ color: "var(--accent-text)" }}>mws tunnel</code>)
         </h2>
-        <p className="mt-3 max-w-3xl text-sm leading-relaxed text-slate-400">
+        <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted-foreground">
           Bridge a remote web MCP client to your local gateway explicitly over Streamable HTTP
           using Cloudflare, ngrok, or HTTPS setup. Tunnel middleware clones the tool-scope filter per
           request and revokes it after streaming responses finish.
@@ -140,24 +140,31 @@ export default function SecurityPage() {
             language="powershell"
             code={`mws tunnel --auth oauth`}
           />
-          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs leading-relaxed text-slate-300">
-            <div className="font-semibold text-slate-100">Supported Authentication</div>
-            <ul className="mt-2 space-y-1.5 text-slate-400">
-              <li>• <strong className="text-slate-200">Bearer authentication</strong> for token-based clients</li>
-              <li>• <strong className="text-slate-200">OAuth 2.0 PKCE</strong> with host-owner approval PIN</li>
-              <li>• <strong className="text-slate-200">Configurable TOTP MFA</strong> (secrets protected via Windows DPAPI)</li>
-              <li>• First-time TOTP enrollment requires an interactive terminal</li>
+          <div className="rounded-xl border border-border bg-muted/40 p-4 text-xs leading-relaxed text-foreground/90">
+            <div className="font-semibold text-foreground">Supported Authentication &amp; 0.6.2 Controls</div>
+            <ul className="mt-2 space-y-1.5 text-muted-foreground">
+              <li>• <strong className="text-foreground">Bearer authentication</strong> for token-based clients</li>
+              <li>• <strong className="text-foreground">OAuth 2.0 PKCE</strong> with host-owner approval PIN</li>
+              <li>• <strong className="text-foreground">Configurable TOTP MFA</strong> (secrets protected via Windows DPAPI)</li>
+              <li>• <strong className="text-foreground">0.6.2 session &amp; refresh controls:</strong> opt-in one-way <code className="font-mono">--stateless-http</code>, <code className="font-mono">--refresh-policy</code> (<code className="font-mono">rotating|sliding</code>), and <code className="font-mono">--client-refresh-policies</code></li>
             </ul>
+            <a
+              href="/docs/cli/tunnel"
+              className="mt-3 inline-block font-medium underline underline-offset-4"
+              style={{ color: "var(--accent-text)" }}
+            >
+              Open interactive mws tunnel simulator (User View &amp; Agent View) →
+            </a>
           </div>
         </div>
       </SectionReveal>
 
       {/* Clear Trust Matrix: What MWS Protects vs. What It Doesn't */}
       <section className="mt-16">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
           What MWS Protects vs. What It Doesn&apos;t
         </h2>
-        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-300">
+        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted-foreground">
           We prefer being clear about exact boundaries instead of overclaiming security guarantees.
         </p>
 

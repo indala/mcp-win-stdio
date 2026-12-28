@@ -4,7 +4,8 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, ArrowRight, CheckCircle2, Terminal } from "lucide-react";
 import { CLI_COMMANDS } from "@/data/cli";
 import { CodeBlock } from "@/components/CodeBlock";
-import { MwsConfigPreview } from "@/components/MwsConfigPreview";
+import { CliCommandDocs, type CliFlowSlug } from "@/components/CliCommandDocs";
+import { TunnelCommandDocs } from "@/components/TunnelCommandDocs";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -77,10 +78,23 @@ export default async function CliCommandPage({
 
       <Separator />
 
-      {/* Interactive preview for mws config */}
-      {cmd.slug === "config" && (
+      {/* Dual-view interactive simulator for config, mcp, install, uninstall */}
+      {(cmd.slug === "config" ||
+        cmd.slug === "mcp" ||
+        cmd.slug === "install" ||
+        cmd.slug === "uninstall") && (
         <section className="mt-8">
-          <MwsConfigPreview />
+          <CliCommandDocs
+            slug={cmd.slug as CliFlowSlug}
+            conditionalNotes={cmd.conditionalNotes}
+          />
+        </section>
+      )}
+
+      {/* Dual-view interactive simulator for mws tunnel */}
+      {cmd.slug === "tunnel" && (
+        <section className="mt-8">
+          <TunnelCommandDocs conditionalNotes={cmd.conditionalNotes} />
         </section>
       )}
 
@@ -174,6 +188,57 @@ export default async function CliCommandPage({
                     </TableCell>
                     <TableCell className="text-xs leading-relaxed text-foreground/90">
                       {f.description}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </section>
+      )}
+
+      {/* JSON Output Example (Agent View reference) */}
+      {cmd.jsonOutputExample && (
+        <section className="mt-10">
+          <h2 className="text-base font-semibold text-foreground">
+            Sample JSON Output
+          </h2>
+          <div className="mt-3">
+            <CodeBlock
+              label={`mws ${cmd.name} JSON shape`}
+              language="json"
+              code={cmd.jsonOutputExample}
+              compact
+            />
+          </div>
+        </section>
+      )}
+
+      {/* Exit Codes */}
+      {cmd.exitCodes && cmd.exitCodes.length > 0 && (
+        <section className="mt-10">
+          <h2 className="text-base font-semibold text-foreground">
+            Exit Codes
+          </h2>
+          <div className="mt-3 overflow-hidden rounded-xl border border-border bg-card">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[100px]">Code</TableHead>
+                  <TableHead>Meaning</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cmd.exitCodes.map((ec) => (
+                  <TableRow key={ec.code}>
+                    <TableCell
+                      className="font-mono text-xs font-semibold tabular-nums"
+                      style={{ color: ec.code === 0 ? "var(--emerald-text)" : "var(--signal)" }}
+                    >
+                      {ec.code}
+                    </TableCell>
+                    <TableCell className="text-xs leading-relaxed text-foreground/90">
+                      {ec.meaning}
                     </TableCell>
                   </TableRow>
                 ))}

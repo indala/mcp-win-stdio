@@ -14,6 +14,16 @@ export interface CliSubcommand {
   description: string;
 }
 
+export interface CliConditionalNote {
+  condition: string;
+  detail: string;
+}
+
+export interface CliExitCode {
+  code: number;
+  meaning: string;
+}
+
 export interface CliCommandDoc {
   slug: string;
   name: string;
@@ -26,6 +36,12 @@ export interface CliCommandDoc {
   subcommands?: CliSubcommand[];
   examples: { label: string; code: string }[];
   notes: string[];
+  hasInteractiveMenu?: boolean;
+  terminalFlowId?: string;
+  defaultView?: "user" | "agent";
+  conditionalNotes?: CliConditionalNote[];
+  exitCodes?: CliExitCode[];
+  jsonOutputExample?: string;
 }
 
 export const CLI_GROUPS: CliGroup[] = [
@@ -69,6 +85,10 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     notes: [
       "Non-invasive by design: prints configuration snippets to your terminal and never edits AI client files automatically.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Snippet printed successfully." },
+      { code: 2, meaning: "Invalid command or unknown argument." },
+    ],
   },
   {
     slug: "doctor",
@@ -98,6 +118,10 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Recommended immediately after installing mcp-win-stdio or upgrading Python versions.",
       "Read-only unless --fix-path is explicitly passed.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Diagnostic check completed." },
+      { code: 1, meaning: "Unexpected environment or PATH repair error." },
+    ],
   },
   {
     slug: "status",
@@ -111,6 +135,10 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     notes: [
       "Safe to run at any time; performs zero file or configuration mutations.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Status report printed." },
+      { code: 1, meaning: "Unable to read workspace or user hub state." },
+    ],
   },
   {
     slug: "list",
@@ -123,6 +151,9 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     examples: [{ label: "View installed server inventory", code: "mws list" }],
     notes: [
       "Reflects your live Python environment rather than a static catalog.",
+    ],
+    exitCodes: [
+      { code: 0, meaning: "Inventory printed." },
     ],
   },
   {
@@ -161,6 +192,12 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Aliases: cfg, configure.",
       "Stores connection profiles and settings in ~/.mcp-win-stdio/ or ./.mws/ so secrets are not duplicated across AI client JSON files.",
     ],
+    hasInteractiveMenu: true,
+    terminalFlowId: "config",
+    exitCodes: [
+      { code: 0, meaning: "Configuration inspected, updated, or exited cleanly." },
+      { code: 1, meaning: "Invalid configuration key/value or I/O error." },
+    ],
   },
   {
     slug: "install",
@@ -184,6 +221,18 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     ],
     notes: [
       "Equivalent to installing mcp-win-stdio-<server> via pip or uv.",
+    ],
+    hasInteractiveMenu: true,
+    terminalFlowId: "install",
+    conditionalNotes: [
+      {
+        condition: "Windows git / gh winget prompts",
+        detail: "Selecting 'git' (or 'all') on Windows may offer winget prompts if git or gh CLI is not found in PATH.",
+      },
+    ],
+    exitCodes: [
+      { code: 0, meaning: "Package(s) installed or cancelled cleanly." },
+      { code: 1, meaning: "pip/uv install failed or unknown target." },
     ],
   },
   {
@@ -209,6 +258,10 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Alias: upgrade.",
       "Preserves ~/.mcp-win-stdio/, foreign_mcp.json, OAuth/MFA state, custom plugins, and project-local ./.mws/ files.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Check/upgrade completed." },
+      { code: 1, meaning: "PyPI lookup or package upgrade failed." },
+    ],
   },
   {
     slug: "uninstall",
@@ -232,6 +285,18 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     ],
     notes: [
       "Your ~/.mcp-win-stdio/ and ./.mws/ configuration directories are never deleted automatically, preventing accidental loss of profiles or keys.",
+    ],
+    hasInteractiveMenu: true,
+    terminalFlowId: "uninstall",
+    conditionalNotes: [
+      {
+        condition: "0.6.2 menu omits `terminal` (cli.py:685-698)",
+        detail: "The interactive menu lists 9 standalone servers (default 10 = all, 11 = self, 12 = Exit). To uninstall terminal directly, run `pip uninstall mcp-win-stdio-terminal`.",
+      },
+    ],
+    exitCodes: [
+      { code: 0, meaning: "Package(s) removed or cancelled cleanly." },
+      { code: 1, meaning: "pip uninstall failed or unknown target." },
     ],
   },
   {
@@ -267,6 +332,17 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Alias: wf.",
       "Workflows never elevate permissions or bypass tool scope policies.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Workflow listed, inspected, run, or deleted." },
+      { code: 1, meaning: "Workflow not found, invalid --params JSON, or step error." },
+    ],
+    jsonOutputExample: `{
+  "name": "daily-audit",
+  "description": "Example saved workflow definition",
+  "steps": [
+    { "server": "git", "tool": "git_status", "arguments": {} }
+  ]
+}`,
   },
   {
     slug: "hub",
@@ -291,6 +367,18 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
     notes: [
       "Running `mws hub` with no action defaults to showing hub status.",
     ],
+    exitCodes: [
+      { code: 0, meaning: "Hub action completed." },
+      { code: 1, meaning: "Hub failed to start, stop, or respond." },
+    ],
+    jsonOutputExample: `{
+  "running": true,
+  "pid": 18420,
+  "servers": [
+    { "name": "explorer", "status": "ready" },
+    { "name": "git", "status": "ready" }
+  ]
+}`,
   },
   {
     slug: "tunnel",
@@ -312,6 +400,9 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       { flag: "--oauth-issuer / --no-oauth-issuer", description: "Set a custom canonical HTTPS OAuth issuer URL, or disable configured/env oauth_issuer." },
       { flag: "--token, -t", description: "Custom Bearer token (default: auto-generated cryptographic token)." },
       { flag: "--mfa-policy", description: "OAuth approval MFA policy: 'pin_only', 'pin_or_totp', 'totp_required', or 'pin_and_totp'." },
+      { flag: "--refresh-policy", description: "OAuth refresh-token lifecycle policy: 'rotating' (default) or 'sliding' (for explicitly trusted persistent-linking clients)." },
+      { flag: "--client-refresh-policies <JSON>", description: "JSON mapping of trusted OAuth client IDs to 'rotating' or 'sliding'; overrides tunnel.client_refresh_policies in config." },
+      { flag: "--stateless-http", description: "Opt in to experimental stateless Streamable HTTP mode (disables cross-request MCP sessions). One-way flag (action='store_true', default=None): no --no-stateless-http flag exists." },
       { flag: "--allow-sensitive-reads", description: "In --auth none mode, allow sensitive reads (explorer file reads, db queries, ssh). Default: false." },
       { flag: "--allow-servers / --disallow-servers", description: "Comma-separated allowlist or denylist of server domains (e.g. 'excel,rag,git')." },
       { flag: "--allow-tools / --disallow-tools", description: "Comma-separated allowlist or denylist of tool names." },
@@ -335,6 +426,28 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Remote tunnels default to read_only mode. Enabling read_write requires authentication.",
       "TOTP secrets are protected with Windows DPAPI on Windows.",
       "Requires the corresponding tunnel provider binary (e.g., cloudflared or ngrok).",
+      "--stateless-http is one-way in 0.6.2 (no --no-stateless-http negating flag); omit it or set tunnel.stateless_http=false in config to stay stateful.",
+    ],
+    hasInteractiveMenu: true,
+    terminalFlowId: "tunnel",
+    exitCodes: [
+      { code: 0, meaning: "Tunnel stopped cleanly or cancelled by user." },
+      { code: 1, meaning: "Missing provider binary (ngrok/cloudflared), TLS error, or startup failure." },
+      { code: 2, meaning: "Invalid CLI flag or unknown subcommand (argparse error)." },
+    ],
+    conditionalNotes: [
+      {
+        condition: "Option [6] hidden in oauth/none mode",
+        detail: "Option [6] Set Custom Bearer Token is only shown when auth_mode is 'bearer'. In 'oauth' or 'none' mode, numbering jumps from [5] to [7].",
+      },
+      {
+        condition: "Option [7] depends on tunnel provider",
+        detail: "Shows Direct HTTPS certificate setup for 'direct', custom domain setup for 'ngrok', and is hidden for 'cloudflare'.",
+      },
+      {
+        condition: "Option [9] MFA policy requires oauth",
+        detail: "Changing MFA policy in the interactive menu requires auth_mode to be 'oauth'; switch [5] to 'oauth' first.",
+      },
     ],
   },
   {
@@ -364,6 +477,18 @@ export const CLI_COMMANDS: CliCommandDoc[] = [
       "Alias: foreign.",
       "Canonical name collisions with built-in servers, plugins, or existing foreign servers are rejected.",
       "Foreign MCP tool calls fail closed in read_only mode because MWS cannot statically prove third-party side effects.",
+    ],
+    hasInteractiveMenu: true,
+    terminalFlowId: "mcp",
+    conditionalNotes: [
+      {
+        condition: "`mws mcp edit` is interactive-only in 0.6.2",
+        detail: "Use the interactive menu [3] to edit and re-test an existing foreign server definition.",
+      },
+    ],
+    exitCodes: [
+      { code: 0, meaning: "Foreign MCP action succeeded." },
+      { code: 1, meaning: "Initialization probe failed, name collision, or server not found." },
     ],
   },
 ];

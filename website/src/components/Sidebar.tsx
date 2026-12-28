@@ -18,6 +18,7 @@ import {
 import { ALL_SERVERS, SERVER_META } from "@/data/servers";
 import { CLI_COMMANDS } from "@/data/cli";
 import { SITE_INFO } from "@/data/mws";
+import { PerspectiveToggle } from "@/components/PerspectiveToggle";
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -177,6 +178,15 @@ function SidebarContent({
 
   return (
     <nav aria-label="Documentation navigation" className="flex flex-col gap-5 px-3 py-5">
+      {/* Global Documentation Perspective Toggle */}
+      <div className="px-1">
+        <PerspectiveToggle
+          compact
+          layoutId={`${layoutPrefix}-perspective`}
+          label="Documentation view perspective"
+        />
+      </div>
+
       {/* 01: Getting Started */}
       <div className="space-y-1">
         <SidebarSectionHeader

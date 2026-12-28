@@ -1,5 +1,6 @@
 import catalogJson from "./generated/tools-catalog.json";
 import capabilitiesJson from "./generated/capabilities.json";
+import { getServerToolCounts } from "@/lib/tool-counts";
 
 export interface CapabilityParam {
   name: string;
@@ -378,6 +379,15 @@ export const SERVER_META: Record<string, ServerMeta> = {
     related: ["explorer", "db", "rag"],
   },
 };
+
+// Synchronize SERVER_META toolsCount with canonical tools-catalog.json (253 total).
+const CANONICAL_COUNTS = getServerToolCounts();
+for (const slug of Object.keys(SERVER_META)) {
+  const canonical = CANONICAL_COUNTS.bySlug[slug];
+  if (typeof canonical === "number") {
+    SERVER_META[slug].toolsCount = canonical;
+  }
+}
 
 export const GENERATED_CATALOG = catalogJson as {
   generatedFrom: string;

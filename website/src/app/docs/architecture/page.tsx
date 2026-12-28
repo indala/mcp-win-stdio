@@ -222,7 +222,7 @@ export default function ArchitecturePage() {
           </Link>
         </div>
 
-        <div className="mt-6 overflow-x-auto rounded-xl border border-slate-800 bg-[#050811]">
+        <div className="mt-6 overflow-x-auto rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-900/60 text-xs uppercase tracking-wider text-slate-400">

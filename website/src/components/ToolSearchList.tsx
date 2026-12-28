@@ -185,7 +185,7 @@ export function ToolSearchList({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`Search ${serverName} capabilities…`}
-            className="w-full rounded-xl border border-slate-700/80 bg-[#050811] py-2 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus-visible:border-sky-400"
+            className="w-full rounded-xl border border-border bg-card py-2 pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring"
           />
         </div>
       </div>
@@ -221,7 +221,7 @@ export function ToolSearchList({
               <div
                 key={cat.name}
                 id={catId}
-                className="scroll-mt-24 overflow-hidden rounded-xl border border-slate-800 bg-[#050811]"
+                className="scroll-mt-24 overflow-hidden rounded-xl border border-border bg-card"
               >
                 <button
                   type="button"
