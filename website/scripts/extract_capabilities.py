@@ -172,7 +172,19 @@ def main() -> None:
     version = read_pyproject_version()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     OUT_CAPABILITIES.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    OUT_RELEASE.write_text(json.dumps({"version": version, "source": "pyproject.toml"}, indent=2), encoding="utf-8")
+    keep_existing_release = False
+    if OUT_RELEASE.exists():
+        try:
+            existing = json.loads(OUT_RELEASE.read_text(encoding="utf-8"))
+            if existing.get("source") == "pypi" and existing.get("version"):
+                keep_existing_release = True
+        except (OSError, json.JSONDecodeError):
+            pass
+    if not keep_existing_release:
+        OUT_RELEASE.write_text(
+            json.dumps({"version": version, "source": "pyproject.toml"}, indent=2),
+            encoding="utf-8",
+        )
     print(f"[OK] Extracted {total_extracted} capabilities with full docstrings & parameters -> {OUT_CAPABILITIES}")
 
 

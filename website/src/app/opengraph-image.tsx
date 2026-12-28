@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { SITE_INFO } from "@/data/mws";
 
-export const runtime = "edge";
+export const runtime = "nodejs";
 export const alt = "mcp-win-stdio — Developer workspace infrastructure for AI agents";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
@@ -59,13 +59,15 @@ export default function OpenGraphImage() {
         <div style={{ display: "flex", flexDirection: "column", gap: "20px", maxWidth: "960px" }}>
           <div
             style={{
+              display: "flex",
+              flexWrap: "wrap",
               fontSize: "64px",
               fontWeight: 800,
               lineHeight: 1.08,
               letterSpacing: "-0.03em",
             }}
           >
-            Give your AI agents a complete{" "}
+            <span>Give your AI agents a complete&nbsp;</span>
             <span style={{ color: "#38bdf8" }}>developer workspace</span>
           </div>
           <div style={{ fontSize: "26px", color: "#cbd5e1", lineHeight: 1.4 }}>

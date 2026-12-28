@@ -23,7 +23,7 @@ export const metadata: Metadata = {
   description:
     "Genuine captured mcp-win-stdio gateway outputs across Git, Explorer, TypeScript compiler (TSC), PostgreSQL/MySQL schema & safety guardrails, and session-scoped context.",
   alternates: {
-    canonical: "/demos",
+    canonical: "/docs/demos",
   },
 };
 
@@ -516,7 +516,7 @@ export default function DemosPage() {
 
       <div className="mt-12 flex flex-wrap items-center gap-3 border-t border-border pt-8">
         <Link
-          href="/docs"
+          href="/docs/getting-started"
           className={cn(
             buttonVariants({ size: "default" }),
             "gap-2 bg-sky-600 text-white hover:bg-sky-500"
@@ -525,10 +525,10 @@ export default function DemosPage() {
           Try MWS yourself
           <ArrowRight className="h-4 w-4" />
         </Link>
-        <Link href="/architecture" className={buttonVariants({ variant: "outline" })}>
+        <Link href="/docs/architecture" className={buttonVariants({ variant: "outline" })}>
           Architecture docs
         </Link>
-        <Link href="/security" className={buttonVariants({ variant: "outline" })}>
+        <Link href="/docs/security" className={buttonVariants({ variant: "outline" })}>
           Security model
         </Link>
       </div>

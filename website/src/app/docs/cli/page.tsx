@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description:
     "Reference for all 12 user-facing mws management commands (guide, doctor, status, list, config, install, update, uninstall, workflow, hub, tunnel, mcp) plus gateway runtime entrypoints.",
   alternates: {
-    canonical: "/cli",
+    canonical: "/docs/cli",
   },
 };
 
@@ -51,7 +51,7 @@ export default function CliIndexPage() {
                 {cmds.map((cmd) => (
                   <Link
                     key={cmd.slug}
-                    href={`/cli/${cmd.slug}`}
+                    href={`/docs/cli/${cmd.slug}`}
                     className="card card-hover group flex flex-col justify-between p-5"
                   >
                     <div>

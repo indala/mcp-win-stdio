@@ -34,7 +34,7 @@ const STATIC_PAGES: SearchItem[] = [
     title: "Get Started",
     subtitle: "Install, auto-PATH setup & AI client config",
     content: "install python path fix-path winget git gh ngrok cloudflared connect assistant troubleshooting",
-    href: "/docs",
+    href: "/docs/getting-started",
   },
   {
     id: "p-cli",
@@ -42,7 +42,7 @@ const STATIC_PAGES: SearchItem[] = [
     title: "CLI Reference",
     subtitle: "Interactive mws commands & menus",
     content: "guide doctor status list config install update uninstall workflow hub tunnel mcp interactive menu",
-    href: "/cli",
+    href: "/docs/cli",
   },
   {
     id: "p-servers",
@@ -50,7 +50,7 @@ const STATIC_PAGES: SearchItem[] = [
     title: "Servers Directory",
     subtitle: "Built-in packages & third-party MCP support",
     content: "git github excel word database postgres mysql ssh terminal explorer typescript tsc rag arch foreign plugins",
-    href: "/servers",
+    href: "/docs/servers",
   },
   {
     id: "p-arch",
@@ -58,7 +58,7 @@ const STATIC_PAGES: SearchItem[] = [
     title: "Architecture Guide",
     subtitle: "How MWS discovers and runs servers on demand",
     content: "gateway discovery session context child process cleanup interactive request flow workflows reports",
-    href: "/architecture",
+    href: "/docs/architecture",
   },
   {
     id: "p-sec",
@@ -66,7 +66,7 @@ const STATIC_PAGES: SearchItem[] = [
     title: "Security & Tunnels",
     subtitle: "Permissions, redaction, boundaries & OAuth MFA",
     content: "read_only read_write oauth pkce totp mfa dpapi tunnel redaction sandbox boundaries limitations",
-    href: "/security",
+    href: "/docs/security",
   },
 ];
 
@@ -137,7 +137,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         content: [cmd.tagline, cmd.description, cmd.aliases?.join(" "), subs, flags, examples]
           .filter(Boolean)
           .join(" "),
-        href: `/cli/${cmd.slug}`,
+        href: `/docs/cli/${cmd.slug}`,
       });
     }
 
@@ -163,7 +163,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         ]
           .filter(Boolean)
           .join(" "),
-        href: `/servers/${srv.slug}`,
+        href: `/docs/servers/${srv.slug}`,
         relatedIds: (meta?.related ?? []).map((r) => `srv-${r}`),
       });
 
@@ -179,7 +179,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
             title: tool.name,
             subtitle: `${meta?.name ?? srv.slug} · ${cat.name}`,
             content: `${meta?.name ?? srv.slug} ${cat.name} ${desc}`,
-            href: `/servers/${srv.slug}#${tool.name}`,
+            href: `/docs/servers/${srv.slug}#${tool.name}`,
             relatedIds: [`srv-${srv.slug}`],
           });
         }
@@ -194,7 +194,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
           title: doc.name,
           subtitle: meta?.name ?? srv.slug,
           content: `${meta?.name ?? srv.slug} ${doc.description || doc.summary}`,
-          href: `/servers/${srv.slug}#${doc.name}`,
+          href: `/docs/servers/${srv.slug}#${doc.name}`,
           relatedIds: [`srv-${srv.slug}`],
         });
       }
@@ -207,7 +207,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         title: meta.name,
         subtitle: `Gateway · ${meta.category}`,
         content: `${meta.category} ${meta.role}`,
-        href: `/architecture#meta-tools`,
+        href: `/docs/architecture#meta-tools`,
       });
     }
 

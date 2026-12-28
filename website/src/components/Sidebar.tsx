@@ -153,8 +153,8 @@ function SidebarContent({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
-  const isServersRoute = pathname.startsWith("/servers");
-  const isCliRoute = pathname.startsWith("/cli");
+  const isServersRoute = pathname.startsWith("/docs/servers");
+  const isCliRoute = pathname.startsWith("/docs/cli");
 
   const [serversOpen, setServersOpen] = useState(true);
   const [cliOpen, setCliOpen] = useState(isCliRoute);
@@ -165,13 +165,13 @@ function SidebarContent({
   }, [isServersRoute, isCliRoute]);
 
   const serverItems: NavItem[] = ALL_SERVERS.map((srv) => ({
-    href: `/servers/${srv.slug}`,
+    href: `/docs/servers/${srv.slug}`,
     label: SERVER_META[srv.slug]?.name ?? srv.title,
     badge: undefined,
   }));
 
   const cliItems: NavItem[] = CLI_COMMANDS.map((cmd) => ({
-    href: `/cli/${cmd.slug}`,
+    href: `/docs/cli/${cmd.slug}`,
     label: `mws ${cmd.name}`,
   }));
 
@@ -186,16 +186,16 @@ function SidebarContent({
         />
         <div className="mt-1 flex flex-col gap-0.5">
           <Link
-            href="/"
+            href="/docs"
             onClick={onNavigate}
-            aria-current={pathname === "/" ? "page" : undefined}
+            aria-current={pathname === "/docs" ? "page" : undefined}
             className="group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
             style={{
-              color: pathname === "/" ? "var(--accent-text)" : "var(--text-muted)",
-              fontWeight: pathname === "/" ? 600 : 500,
+              color: pathname === "/docs" ? "var(--accent-text)" : "var(--text-muted)",
+              fontWeight: pathname === "/docs" ? 600 : 500,
             }}
           >
-            {pathname === "/" && (
+            {pathname === "/docs" && (
               <motion.span
                 layoutId={`${layoutPrefix}-active-pill`}
                 transition={{ type: "spring", stiffness: 420, damping: 34 }}
@@ -208,21 +208,21 @@ function SidebarContent({
             )}
             <Home className="relative z-10 h-3.5 w-3.5 shrink-0" />
             <span className="relative z-10 group-hover:text-[var(--text)]">
-              Introduction
+              Overview
             </span>
           </Link>
 
           <Link
-            href="/docs"
+            href="/docs/getting-started"
             onClick={onNavigate}
-            aria-current={pathname.startsWith("/docs") ? "page" : undefined}
+            aria-current={pathname.startsWith("/docs/getting-started") ? "page" : undefined}
             className="group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
             style={{
-              color: pathname.startsWith("/docs") ? "var(--accent-text)" : "var(--text-muted)",
-              fontWeight: pathname.startsWith("/docs") ? 600 : 500,
+              color: pathname.startsWith("/docs/getting-started") ? "var(--accent-text)" : "var(--text-muted)",
+              fontWeight: pathname.startsWith("/docs/getting-started") ? 600 : 500,
             }}
           >
-            {pathname.startsWith("/docs") && (
+            {pathname.startsWith("/docs/getting-started") && (
               <motion.span
                 layoutId={`${layoutPrefix}-active-pill`}
                 transition={{ type: "spring", stiffness: 420, damping: 34 }}
@@ -235,16 +235,16 @@ function SidebarContent({
             )}
             <Download className="relative z-10 h-3.5 w-3.5 shrink-0" />
             <span className="relative z-10 group-hover:text-[var(--text)]">
-              Installation &amp; Setup
+              Getting Started
             </span>
           </Link>
           <SidebarLink
             item={{
-              href: "/demos",
+              href: "/docs/demos",
               label: "Real Demos",
               badge: "live log",
             }}
-            active={pathname.startsWith("/demos")}
+            active={pathname.startsWith("/docs/demos")}
             layoutPrefix={layoutPrefix}
             onNavigate={onNavigate}
           />
@@ -264,12 +264,12 @@ function SidebarContent({
         <div className="mt-1 flex flex-col gap-0.5">
           <SidebarLink
             item={{
-              href: "/servers",
+              href: "/docs/servers",
               label: "All Servers",
               badge: serverItems.length,
               exact: true,
             }}
-            active={pathname === "/servers"}
+            active={pathname === "/docs/servers"}
             layoutPrefix={layoutPrefix}
             onNavigate={onNavigate}
           />
@@ -315,12 +315,12 @@ function SidebarContent({
         <div className="mt-1 flex flex-col gap-0.5">
           <SidebarLink
             item={{
-              href: "/cli",
+              href: "/docs/cli",
               label: "CLI Overview",
               badge: cliItems.length,
               exact: true,
             }}
-            active={pathname === "/cli"}
+            active={pathname === "/docs/cli"}
             layoutPrefix={layoutPrefix}
             onNavigate={onNavigate}
           />
@@ -362,18 +362,18 @@ function SidebarContent({
         />
         <div className="mt-1 flex flex-col gap-0.5">
           <Link
-            href="/architecture"
+            href="/docs/architecture"
             onClick={onNavigate}
-            aria-current={pathname.startsWith("/architecture") ? "page" : undefined}
+            aria-current={pathname.startsWith("/docs/architecture") ? "page" : undefined}
             className="group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
             style={{
-              color: pathname.startsWith("/architecture")
+              color: pathname.startsWith("/docs/architecture")
                 ? "var(--accent-text)"
                 : "var(--text-muted)",
-              fontWeight: pathname.startsWith("/architecture") ? 600 : 500,
+              fontWeight: pathname.startsWith("/docs/architecture") ? 600 : 500,
             }}
           >
-            {pathname.startsWith("/architecture") && (
+            {pathname.startsWith("/docs/architecture") && (
               <motion.span
                 layoutId={`${layoutPrefix}-active-pill`}
                 transition={{ type: "spring", stiffness: 420, damping: 34 }}
@@ -391,18 +391,18 @@ function SidebarContent({
           </Link>
 
           <Link
-            href="/security"
+            href="/docs/security"
             onClick={onNavigate}
-            aria-current={pathname.startsWith("/security") ? "page" : undefined}
+            aria-current={pathname.startsWith("/docs/security") ? "page" : undefined}
             className="group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors"
             style={{
-              color: pathname.startsWith("/security")
+              color: pathname.startsWith("/docs/security")
                 ? "var(--accent-text)"
                 : "var(--text-muted)",
-              fontWeight: pathname.startsWith("/security") ? 600 : 500,
+              fontWeight: pathname.startsWith("/docs/security") ? 600 : 500,
             }}
           >
-            {pathname.startsWith("/security") && (
+            {pathname.startsWith("/docs/security") && (
               <motion.span
                 layoutId={`${layoutPrefix}-active-pill`}
                 transition={{ type: "spring", stiffness: 420, damping: 34 }}

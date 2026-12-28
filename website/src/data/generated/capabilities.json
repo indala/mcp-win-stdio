@@ -5311,6 +5311,174 @@
         ]
       },
       {
+        "name": "replace_symbol",
+        "summary": "Locate and safely replace a symbol declaration (Python or TypeScript/JavaScript) using AST/structural source ranges. Re-validates syntax before writing and defaults to dry_run=True and expected_count=1 to prevent ambiguous edits. Writes are atomic per file (not transactional across multiple files; if a later file write fails, earlier succeeded writes are not automatically rolled back).",
+        "description": "Locate and safely replace a symbol declaration (Python or TypeScript/JavaScript) using AST/structural source ranges. Re-validates syntax before writing and defaults to dry_run=True and expected_count=1 to prevent ambiguous edits. Writes are atomic per file (not transactional across multiple files; if a later file write fails, earlier succeeded writes are not automatically rolled back).",
+        "parameters": [
+          {
+            "name": "search_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "File or directory path to search within."
+          },
+          {
+            "name": "symbol_name",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Exact symbol name to replace."
+          },
+          {
+            "name": "new_code",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Replacement declaration code."
+          },
+          {
+            "name": "symbol_type",
+            "type": "Literal['any', 'function', 'class', 'method', 'variable', 'property', 'interface', 'type_alias']",
+            "required": false,
+            "default": "'any'",
+            "description": "Filter by kind: 'any', 'function', 'class', 'method', 'variable', 'property', 'interface', 'type_alias'."
+          },
+          {
+            "name": "parent",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": "Optional enclosing class/interface/namespace name (e.g. 'User' or 'Outer.Inner')."
+          },
+          {
+            "name": "file_patterns",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": "Optional glob patterns to include (e.g. [\"*.py\", \"*.ts\"])."
+          },
+          {
+            "name": "exclude_patterns",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": "Optional glob patterns to exclude."
+          },
+          {
+            "name": "include_decorators",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Include stacked decorators in the replaced source range (default True)."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Preview diffs without modifying files (default True)."
+          },
+          {
+            "name": "expected_count",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "1",
+            "description": "Expected total matching symbols across all eligible files (default 1)."
+          },
+          {
+            "name": "max_files",
+            "type": "int",
+            "required": false,
+            "default": "200",
+            "description": "Maximum number of supported source files to scan (default 200)."
+          }
+        ]
+      },
+      {
+        "name": "replace_text",
+        "summary": "Search and replace text or multi-line sentences across a file or directory. Maps matches back to exact original source offsets so surrounding formatting, indentation, and line endings are preserved. Preview (dry_run=True) is the default. Writes are atomic per file (not transactional across multiple files; if a later file write fails, earlier succeeded writes are not automatically rolled back).",
+        "description": "Search and replace text or multi-line sentences across a file or directory. Maps matches back to exact original source offsets so surrounding formatting, indentation, and line endings are preserved. Preview (dry_run=True) is the default. Writes are atomic per file (not transactional across multiple files; if a later file write fails, earlier succeeded writes are not automatically rolled back).",
+        "parameters": [
+          {
+            "name": "search_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "File or directory path to search within."
+          },
+          {
+            "name": "find",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Text or sentence to find."
+          },
+          {
+            "name": "replace",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": "Literal replacement text (backslashes are preserved verbatim)."
+          },
+          {
+            "name": "file_patterns",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": "Optional glob patterns to include (e.g. [\"*.py\", \"*.md\"])."
+          },
+          {
+            "name": "exclude_patterns",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": "Optional glob patterns to exclude (e.g. [\"dist\", \"*.gen.ts\"])."
+          },
+          {
+            "name": "case_sensitive",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Perform case-sensitive matching (default True)."
+          },
+          {
+            "name": "whole_word",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Apply word boundaries on word-character edges (default False)."
+          },
+          {
+            "name": "flexible_whitespace",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Match whitespace runs across spaces, tabs, and line breaks (default True)."
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": "Preview diffs without modifying files (default True)."
+          },
+          {
+            "name": "expected_count",
+            "type": "Optional[int]",
+            "required": false,
+            "default": "None",
+            "description": "Optional expected total matches across all eligible files; aborts if mismatched."
+          },
+          {
+            "name": "max_files",
+            "type": "int",
+            "required": false,
+            "default": "50",
+            "description": "Maximum number of eligible files to scan (default 50)."
+          }
+        ]
+      },
+      {
         "name": "workspace_summary",
         "summary": "Instant comprehensive overview of a project/workspace folder: file count breakdown by extension, total size, recent files, largest files, and Git status.",
         "description": "Instant comprehensive overview of a project/workspace folder: file count breakdown by extension, total size, recent files, largest files, and Git status.",
@@ -8970,8 +9138,8 @@
       },
       {
         "name": "edit_paragraph",
-        "summary": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks.",
-        "description": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks.",
+        "summary": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks. Supports body paragraphs, tables (including nested tables), headers, and footers via part-qualified anchors or persistent w14:paraId values.",
+        "description": "Safely edit the text of a specific paragraph in a Word document using run-aware OOXML diffing, preserving unrelated mixed formatting, hyperlinks, inline drawings, and bookmarks. Supports body paragraphs, tables (including nested tables), headers, and footers via part-qualified anchors or persistent w14:paraId values.",
         "parameters": [
           {
             "name": "file_path",
@@ -8985,7 +9153,7 @@
             "type": "Optional[int]",
             "required": false,
             "default": "None",
-            "description": "1-based index of the paragraph to edit (kept for backward compatibility)."
+            "description": "1-based index of the body paragraph to edit (kept for backward compatibility)."
           },
           {
             "name": "new_text",
@@ -9006,14 +9174,14 @@
             "type": "bool",
             "required": false,
             "default": "False",
-            "description": "Safety confirmation flag required if modifying the file directly without output_path."
+            "description": "Safety confirmation flag required to overwrite the source file or an existing output_path."
           },
           {
             "name": "paragraph_id",
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Optional stable w14:paraId anchor from inspect_document (preferred over paragraph_index)."
+            "description": "Optional persistent w14:paraId, part-qualified anchor, or temporary SYN-* selector from inspect_document."
           }
         ]
       },
@@ -9063,6 +9231,13 @@
             "required": true,
             "default": null,
             "description": "Key-value dictionary of placeholders to replacement strings (e.g. {\"{{client_name}}\": \"Acme Inc\"})."
+          },
+          {
+            "name": "overwrite",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": "Required True to overwrite an already-existing output_path or the template in place (default: False)."
           }
         ]
       },
@@ -9593,8 +9768,8 @@
       },
       {
         "name": "inspect_document",
-        "summary": "Inspect structured Word document elements with part-aware stable IDs (w14:paraId, or non-mutating synthetic SYN-<hex> IDs when absent), duplicate ID detection, OOXML structure flags, and SHA-256 revision_hash.",
-        "description": "Inspect structured Word document elements with part-aware stable IDs (w14:paraId, or non-mutating synthetic SYN-<hex> IDs when absent), duplicate ID detection, OOXML structure flags, and SHA-256 revision_hash.",
+        "summary": "Inspect structured Word document elements with part-aware identity metadata and SHA-256 revision_hash. Paragraphs with ``w14:paraId`` return ``id_type=\"persistent\"`` (``is_persistent=True``). Paragraphs lacking ``w14:paraId`` receive non-mutating temporary inspection selectors (``SYN-<hex>``, ``id_type=\"temporary_selector\"``, ``is_persistent=False``) that change when text or structure changes.",
+        "description": "Inspect structured Word document elements with part-aware identity metadata and SHA-256 revision_hash. Paragraphs with ``w14:paraId`` return ``id_type=\"persistent\"`` (``is_persistent=True``). Paragraphs lacking ``w14:paraId`` receive non-mutating temporary inspection selectors (``SYN-<hex>``, ``id_type=\"temporary_selector\"``, ``is_persistent=False``) that change when text or structure changes.",
         "parameters": [
           {
             "name": "file_path",

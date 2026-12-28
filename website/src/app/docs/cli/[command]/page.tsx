@@ -33,7 +33,7 @@ export async function generateMetadata({
     title: `mws ${cmd.name} — CLI Reference`,
     description: `${cmd.tagline} Usage: ${cmd.usage}`,
     alternates: {
-      canonical: `/cli/${command}`,
+      canonical: `/docs/cli/${command}`,
     },
   };
 }
@@ -215,7 +215,7 @@ export default async function CliCommandPage({
       <div className="mt-6 flex items-center justify-between gap-4">
         {prev ? (
           <Link
-            href={`/cli/${prev.slug}`}
+            href={`/docs/cli/${prev.slug}`}
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-4 text-xs font-medium text-foreground transition-colors hover:bg-muted"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -226,7 +226,7 @@ export default async function CliCommandPage({
         )}
         {next && (
           <Link
-            href={`/cli/${next.slug}`}
+            href={`/docs/cli/${next.slug}`}
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-4 text-xs font-medium text-foreground transition-colors hover:bg-muted"
           >
             mws {next.name}

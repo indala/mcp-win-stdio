@@ -8,25 +8,26 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const staticRoutes = [
     "",
     "/docs",
-    "/demos",
-    "/cli",
-    "/servers",
-    "/architecture",
-    "/security",
+    "/docs/getting-started",
+    "/docs/demos",
+    "/docs/cli",
+    "/docs/servers",
+    "/docs/architecture",
+    "/docs/security",
   ].map((route) => ({
     url: `${base}${route}`,
     changeFrequency: "weekly" as const,
-    priority: route === "" ? 1 : 0.8,
+    priority: route === "" ? 1 : route === "/docs" ? 0.9 : 0.8,
   }));
 
   const cliRoutes = CLI_COMMANDS.map((cmd) => ({
-    url: `${base}/cli/${cmd.slug}`,
+    url: `${base}/docs/cli/${cmd.slug}`,
     changeFrequency: "monthly" as const,
     priority: 0.7,
   }));
 
   const serverRoutes = ALL_SERVERS.map((srv) => ({
-    url: `${base}/servers/${srv.slug}`,
+    url: `${base}/docs/servers/${srv.slug}`,
     changeFrequency: "weekly" as const,
     priority: 0.85,
   }));

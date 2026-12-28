@@ -10,7 +10,7 @@ export function Footer() {
         backgroundColor: "var(--surface-band)",
       }}
     >
-      <div className="flex flex-col items-start justify-between gap-4 px-4 py-6 sm:flex-row sm:items-center sm:px-8">
+      <div className="mx-auto flex max-w-360 flex-col items-start justify-between gap-4 px-4 py-6 sm:flex-row sm:items-center sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <div className="footer-brand inline-flex items-center gap-2">
             <MwsLogo className="h-6 w-6 shrink-0" />
