@@ -3,19 +3,22 @@
 import { useState } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
 import { SITE_INFO } from "@/data/mws";
+import { getServerToolCounts } from "@/lib/tool-counts";
+
+const COUNTS = getServerToolCounts().bySlug;
 
 const BANNER_ROWS = [
-  { name: "excel", status: "Installed", tools: "45", desc: "45 tools: Pandas queries, RapidFu..." },
-  { name: "word", status: "Installed", tools: "20", desc: "20 tools: multi-unit margins (in,..." },
-  { name: "explorer", status: "Installed", tools: "16", desc: "16 tools: token-safe collapsible ..." },
-  { name: "tsc", status: "Installed", tools: "12", desc: "12 tools: background tsc compiler..." },
-  { name: "db", status: "Not installed", tools: "37", desc: "37 tools: dynamic connection mana..." },
-  { name: "git", status: "Installed", tools: "46", desc: "46 tools: Local Git init/remotes/..." },
-  { name: "ssh", status: "Not installed", tools: "34", desc: "34 tools: multi-host pooling, SSH..." },
-  { name: "rag", status: "Not installed", tools: "11", desc: "11 tools: web crawling, increment..." },
-  { name: "excel-db", status: "Not installed", tools: "11", desc: "11 tools: zero-context DB-to-Exce..." },
-  { name: "arch", status: "Installed", tools: "5", desc: "5 tools: vertical full-stack blue..." },
-  { name: "terminal", status: "Installed", tools: "6", desc: "6 tools: session-isolated termina..." },
+  { name: "excel", status: "Installed", tools: String(COUNTS.excel ?? 45), desc: `${COUNTS.excel ?? 45} tools: Pandas queries, RapidFu...` },
+  { name: "word", status: "Installed", tools: String(COUNTS.word ?? 30), desc: `${COUNTS.word ?? 30} tools: multi-unit margins (in,...` },
+  { name: "explorer", status: "Installed", tools: String(COUNTS.explorer ?? 18), desc: `${COUNTS.explorer ?? 18} tools: token-safe collapsible ...` },
+  { name: "tsc", status: "Installed", tools: String(COUNTS.tsc ?? 12), desc: `${COUNTS.tsc ?? 12} tools: background tsc compiler...` },
+  { name: "db", status: "Not installed", tools: String(COUNTS.db ?? 37), desc: `${COUNTS.db ?? 37} tools: dynamic connection mana...` },
+  { name: "git", status: "Installed", tools: String(COUNTS.git ?? 46), desc: `${COUNTS.git ?? 46} tools: Local Git init/remotes/...` },
+  { name: "ssh", status: "Not installed", tools: String(COUNTS.ssh ?? 34), desc: `${COUNTS.ssh ?? 34} tools: multi-host pooling, SSH...` },
+  { name: "rag", status: "Not installed", tools: String(COUNTS.rag ?? 11), desc: `${COUNTS.rag ?? 11} tools: web crawling, increment...` },
+  { name: "excel-db", status: "Not installed", tools: String(COUNTS["excel-db"] ?? 11), desc: `${COUNTS["excel-db"] ?? 11} tools: zero-context DB-to-Exce...` },
+  { name: "arch", status: "Installed", tools: String(COUNTS.arch ?? 5), desc: `${COUNTS.arch ?? 5} tools: vertical full-stack blue...` },
+  { name: "terminal", status: "Installed", tools: String(COUNTS.terminal ?? 6), desc: `${COUNTS.terminal ?? 6} tools: session-isolated termina...` },
   { name: "server", status: "Installed", tools: "18", desc: "18 meta-tools: Unified on-demand ..." },
 ];
 

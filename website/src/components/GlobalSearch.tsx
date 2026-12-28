@@ -45,6 +45,14 @@ const STATIC_PAGES: SearchItem[] = [
     href: "/docs/cli",
   },
   {
+    id: "p-demos",
+    type: "Page",
+    title: "Demos & Examples",
+    subtitle: "Captured MCP tool responses and outputs",
+    content: "demos examples json mcp response output explorer db git terminal",
+    href: "/docs/demos",
+  },
+  {
     id: "p-servers",
     type: "Page",
     title: "Servers Directory",

@@ -213,7 +213,7 @@ export function CallLifecycleStrip() {
   return (
     <div className="grid gap-3 md:grid-cols-4">
       {steps.map((step, idx) => (
-        <div key={step.num} className="relative rounded-xl border border-slate-800 bg-[#050811] p-4">
+        <div key={step.num} className="relative rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-semibold text-sky-400">{step.num}</span>
             {idx < steps.length - 1 && (

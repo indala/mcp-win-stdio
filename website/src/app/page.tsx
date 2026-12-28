@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/CodeBlock";
 import { SwitchboardHero } from "@/components/SwitchboardHero";
+import { getServerToolCounts } from "@/lib/tool-counts";
 import { SITE_INFO } from "@/data/mws";
 
 export const metadata: Metadata = { alternates: { canonical: "/" } };
@@ -48,18 +49,20 @@ const FEATURES = [
   },
 ];
 
+const SERVER_COUNTS = getServerToolCounts();
+
 const BUILT_IN = [
-  ["git", 46, "Commits, diffs, pull requests"],
-  ["excel", 45, "Query, edit and export workbooks"],
-  ["db", 37, "Schemas, queries, health audits"],
-  ["ssh", 34, "Linux hosts, services, files"],
-  ["word", 30, "Edit documents, export PDF"],
-  ["explorer", 18, "Search and edit project files"],
-  ["tsc", 12, "Watch TypeScript errors"],
-  ["rag", 11, "Index docs and repositories"],
-  ["excel-db", 11, "Move and reconcile data"],
-  ["terminal", 6, "Run commands in PowerShell or WSL"],
-  ["arch", 5, "Trace code and draw diagrams"],
+  ["git", SERVER_COUNTS.bySlug.git ?? 0, "Commits, diffs, pull requests"],
+  ["excel", SERVER_COUNTS.bySlug.excel ?? 0, "Query, edit and export workbooks"],
+  ["db", SERVER_COUNTS.bySlug.db ?? 0, "Schemas, queries, health audits"],
+  ["ssh", SERVER_COUNTS.bySlug.ssh ?? 0, "Linux hosts, services, files"],
+  ["word", SERVER_COUNTS.bySlug.word ?? 0, "Edit documents, export PDF"],
+  ["explorer", SERVER_COUNTS.bySlug.explorer ?? 0, "Search and edit project files"],
+  ["tsc", SERVER_COUNTS.bySlug.tsc ?? 0, "Watch TypeScript errors"],
+  ["rag", SERVER_COUNTS.bySlug.rag ?? 0, "Index docs and repositories"],
+  ["excel-db", SERVER_COUNTS.bySlug["excel-db"] ?? 0, "Move and reconcile data"],
+  ["terminal", SERVER_COUNTS.bySlug.terminal ?? 0, "Run commands in PowerShell or WSL"],
+  ["arch", SERVER_COUNTS.bySlug.arch ?? 0, "Trace code and draw diagrams"],
 ] as const;
 
 export default function HomePage() {
