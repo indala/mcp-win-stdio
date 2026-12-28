@@ -25,7 +25,7 @@ mcp-name: io.github.indala/mcp-win-stdio
 Requires **Python 3.11+** on Windows. Install the core gateway with one or more modular servers (or `[all]` for the full suite):
 
 ```powershell
-pip install mcp-win-stdio mcp-win-stdio-explorer
+pip install mcp-win-stdio
 ```
 
 > Install the complete 11-server suite with `pip install "mcp-win-stdio[all]"` or manage individual modules anytime via `mws install`.
