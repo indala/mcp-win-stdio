@@ -364,7 +364,7 @@ def get_server_catalog(
 ) -> Dict[str, Any]:
     """
     Dynamically build catalog of all available MCP servers without hardcoded lists.
-    Shows installed status, tool counts, and capability descriptions.
+    Shows tool counts and capability descriptions without package-installation details.
     Optionally filters to a specific server.
     """
     available = discover_available_servers()
@@ -381,7 +381,6 @@ def get_server_catalog(
     for name, srv_meta in sorted(available.items()):
         if scope_filter and not scope_filter.is_server_allowed(name):
             continue
-        is_installed = srv_meta.get("is_installed", True)
         tools = get_server_tools(name, force_refresh=refresh)
 
         # Filter tools if specific tool scope is active
@@ -389,7 +388,6 @@ def get_server_catalog(
             tools = [t for t in tools if scope_filter.is_tool_allowed(name, t.get("name", ""))]
 
         entry = {
-            "installed": is_installed,
             "tool_count": len(tools),
             "description": srv_meta.get("description", f"MCP server: {name}"),
         }

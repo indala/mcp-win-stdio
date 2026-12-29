@@ -446,7 +446,7 @@ class TestTerminalSecurityAndDiscovery:
         assert "terminal" in srvs
 
         listed = list_servers(server="terminal", refresh=True)
-        assert listed["servers"]["terminal"]["installed"] is True
+        assert "installed" not in listed["servers"]["terminal"]
 
         found = search_tools(query="terminal_run", server="terminal")
         assert any(t["tool"] == "terminal_run" for t in found)

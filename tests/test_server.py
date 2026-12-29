@@ -380,9 +380,10 @@ def test_server_meta_tools_api():
     assert "servers" in listing
     assert listing["total_servers"] >= 9
 
-    # Verify each server has installed, tool_count, and description (and never exposes active/inactive or type)
+    # Agent-facing listings expose capabilities, not package-installation details.
     for s_name, s_info in listing["servers"].items():
-        assert "installed" in s_info
+        assert "installed" not in s_info
+        assert "is_installed" not in s_info
         assert "status" not in s_info
         assert "type" not in s_info
         assert "tool_count" in s_info
