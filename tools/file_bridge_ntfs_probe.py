@@ -162,7 +162,9 @@ def nt_open_relative(root_handle: int, name: str, *, directory: bool, create: bo
         0,
     )
     nt_check(status, f"NtCreateFile({name})")
-    return int(handle.value)
+    if handle.value is None:
+        raise OSError(f"NtCreateFile({name}) returned a null handle")
+    return handle.value
 
 
 def attrs_for(handle: int) -> FILE_ATTRIBUTE_TAG_INFO:

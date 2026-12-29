@@ -227,6 +227,8 @@ def verify_exact_dacl(
         if not control.value & SE_DACL_PROTECTED:
             raise RuntimeError("security descriptor DACL is not protected")
         expected_owner = expected_owner_sid or current_user_sid()
+        if owner.value is None:
+            raise RuntimeError("staging owner SID is absent")
         if sid_string(owner.value) != expected_owner:
             raise RuntimeError("staging owner SID does not match the expected MWS owner")
         present = wintypes.BOOL()
@@ -253,6 +255,8 @@ def verify_exact_dacl(
         for index in range(info.AceCount):
             ace_ptr = wintypes.LPVOID()
             check(advapi32.GetAce(dacl, index, ctypes.byref(ace_ptr)), "GetAce")
+            if ace_ptr.value is None:
+                raise RuntimeError("GetAce returned a null ACE pointer")
             header = ctypes.cast(ace_ptr, ctypes.POINTER(ACE_HEADER)).contents
             if header.AceType != ACCESS_ALLOWED_ACE_TYPE or header.AceFlags != expected_flags:
                 raise RuntimeError("staging DACL contains an unexpected ACE type or inheritance flags")
@@ -260,6 +264,8 @@ def verify_exact_dacl(
             if mask != FILE_ALL_ACCESS:
                 raise RuntimeError(f"staging DACL ACE has unexpected access mask 0x{mask:08X}")
             trustee = ctypes.cast(ace_ptr.value + 8, wintypes.LPVOID)
+            if trustee.value is None:
+                raise RuntimeError("staging DACL ACE contains a null trustee SID")
             actual.add(sid_string(trustee.value))
         if actual != expected:
             raise RuntimeError(f"staging DACL trustee set mismatch: {sorted(actual)!r}")
@@ -338,7 +344,9 @@ def open_relative(parent: int, name: str, *, directory: bool, read: bool = False
         0,
     )
     nt_check(status, f"NtCreateFile(relative {name})")
-    return int(handle.value)
+    if handle.value is None:
+        raise OSError(f"NtCreateFile(relative {name}) returned a null handle")
+    return handle.value
 
 
 def attributes(handle: int) -> FILE_ATTRIBUTE_TAG_INFO:

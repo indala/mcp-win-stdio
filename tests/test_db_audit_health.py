@@ -173,6 +173,7 @@ def test_dump_database_mysql_schema_only_and_no_password_in_argv(tmp_path):
 def test_dump_database_sqlite_backup(tmp_path):
     """Verify SQLite online backup API works without external CLI tools."""
     import sqlite3
+
     from mcp_win_stdio.db.server import dump_database
 
     src_db = tmp_path / "src.sqlite"

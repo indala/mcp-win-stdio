@@ -183,4 +183,9 @@ mcp-win-stdio-excel-db = { workspace = true }
 mcp-win-stdio-arch = { workspace = true }
 mcp-win-stdio-terminal = { workspace = true }
 
+[dependency-groups]
+dev = [
+    "pyrefly>=1.5.3",
+]
+
 

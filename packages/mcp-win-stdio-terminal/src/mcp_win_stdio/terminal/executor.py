@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import IO, Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from .shells import (
     ShellAdapter,
@@ -274,7 +274,7 @@ def execute_single_command(
     if spec.stdin is not None and proc.stdin is not None:
         def _feed_stdin() -> None:
             try:
-                proc.stdin.write(spec.stdin.encode("utf-8"))
+                cast(IO[bytes], proc.stdin).write(spec.stdin.encode("utf-8"))
                 proc.stdin.flush()
             except Exception:
                 pass

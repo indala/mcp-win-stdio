@@ -23,7 +23,6 @@ def test_terminal_run_with_stdin(tmp_path: Path):
     assert res["status"] == "success"
     assert "ECHO:hello mws" in res["steps"][0]["stdout"]
 
-
 def test_terminal_run_per_step_workspace_and_env(tmp_path: Path):
     sub_a = tmp_path / "a"
     sub_b = tmp_path / "b"
@@ -49,7 +48,6 @@ def test_terminal_run_per_step_workspace_and_env(tmp_path: Path):
     assert res["status"] == "success"
     assert str(sub_a) in res["steps"][0]["stdout"] and "alpha" in res["steps"][0]["stdout"]
     assert str(sub_b) in res["steps"][1]["stdout"] and "beta" in res["steps"][1]["stdout"]
-
 
 def test_terminal_persistent_interactive_prompt_cycle(tmp_path: Path):
     script = (
@@ -84,7 +82,6 @@ def test_terminal_persistent_interactive_prompt_cycle(tmp_path: Path):
     assert st["status"] == "exited"
     assert st["exit_code"] == 0
 
-
 def test_terminal_stop_terminates_running_process(tmp_path: Path):
     start = terminal_start(
         command=sys.executable,
@@ -100,13 +97,48 @@ def test_terminal_stop_terminates_running_process(tmp_path: Path):
     assert stopped["stopped"] is True
     assert stopped["status"] == "terminated"
 
-
 def test_terminal_pty_backend_reports_honest_error(tmp_path: Path):
     res = terminal_start(
         command=sys.executable,
         args=["-c", "print('hi')"],
         workspace=str(tmp_path),
-        backend="pty",
+        backend="pty",  # type: ignore[arg-type]
     )
     assert res.get("isError") is True
     assert "pipe" in res["error"].lower()
+
+def test_terminal_python_repl_prompt_is_detected():
+    from mcp_win_stdio.terminal.process_manager import _looks_like_prompt
+
+    assert _looks_like_prompt(">>> ") is True
+    assert _looks_like_prompt("... ") is True
+    assert _looks_like_prompt("ordinary output") is False
+
+def test_terminal_ctrl_c_reports_pipe_backend_limitation_on_windows(tmp_path: Path):
+    if sys.platform != "win32":
+        import pytest
+
+        pytest.skip("Windows pipe-backend interrupt behavior is Windows-specific.")
+
+    start = terminal_start(
+        command=sys.executable,
+        args=["-u", "-c", "import time; print('READY', flush=True); time.sleep(60)"],
+        workspace=str(tmp_path),
+        wait_timeout=2.0,
+        session_id="sess_ctrl_c",
+    )
+    assert start["status"] == "running", start
+    pid = start["process_id"]
+    try:
+        interrupted = terminal_write(
+            process_id=pid,
+            ctrl_c=True,
+            wait_timeout=0.1,
+            session_id="sess_ctrl_c",
+        )
+        assert interrupted.get("isError") is True
+        assert interrupted.get("interrupt_delivered") is False
+        assert "ConPTY" in interrupted["error"]
+        assert interrupted["status"] == "running"
+    finally:
+        terminal_stop(process_id=pid, session_id="sess_ctrl_c")

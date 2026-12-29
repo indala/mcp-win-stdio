@@ -233,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     state: FixtureState
 
-    def log_message(self, _format: str, *_args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
     def _send(self, status: int, body: bytes = b"", content_type: str = "application/json") -> None:
@@ -255,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(413, b"invalid MCP request size", "text/plain")
                 return
             message = json.loads(self.rfile.read(length))
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:
             self._send(400, b"invalid JSON", "text/plain")
             return
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -455,6 +455,7 @@ def make_handler(state: FixtureState) -> type[Handler]:
 def run_self_test() -> None:
     """Exercise the HTTP/JSON-RPC fixture; this is not a host compatibility test."""
     import tempfile
+    import urllib.error
     import urllib.request
 
     with tempfile.TemporaryDirectory(prefix="mws-file-conformance-") as temp_dir:

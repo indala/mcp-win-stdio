@@ -225,7 +225,9 @@ def open_relative(parent: int, name: str, *, delete: bool = False) -> int:
     if status < 0:
         code = ntdll.RtlNtStatusToDosError(status)
         raise OSError(int(code), f"NtCreateFile({name}) failed: 0x{status & 0xFFFFFFFF:08X}")
-    return int(handle.value)
+    if handle.value is None:
+        raise OSError(f"NtCreateFile({name}) returned a null handle")
+    return handle.value
 
 
 def identity_and_bytes(handle: int) -> tuple[int, int, int, str]:

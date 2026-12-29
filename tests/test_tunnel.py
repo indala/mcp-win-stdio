@@ -746,8 +746,8 @@ def test_tunnel_manager_passes_oauth_refresh_policies_to_provider():
         client_refresh_policies={"https://trusted.example/client.json": "rotating"},
     )
 
-    assert manager.auth_provider.refresh_policy == "sliding"
-    assert manager.auth_provider.client_refresh_policies == {
+    assert getattr(manager.auth_provider, "refresh_policy") == "sliding"
+    assert getattr(manager.auth_provider, "client_refresh_policies") == {
         "https://trusted.example/client.json": "rotating"
     }
 

@@ -23,7 +23,6 @@ def test_context_stack_push_pop():
     assert popped2 == "dev_db"
     assert ctx.get("db_connection") is None
 
-
 def test_independent_stacks():
     ctx = ContextManager()
     ctx.set("db_connection", "mysql_local")
@@ -38,7 +37,6 @@ def test_independent_stacks():
     ctx.push("ssh_host", "aws_prod")
     assert ctx.get("ssh_host") == "aws_prod"
     assert ctx.get("db_connection") == "mysql_local"
-
 
 def test_argument_resolution():
     ctx = ContextManager()
@@ -64,7 +62,6 @@ def test_argument_resolution():
     )
     assert args2["connection"] == "explicit_db"
     assert injected2 == {}
-
 
 def test_terminal_configuration_replaces_env_while_runs_merge_it():
     ctx = SessionContext()
@@ -98,7 +95,6 @@ def test_terminal_configuration_replaces_env_while_runs_merge_it():
     )
     assert run_args["env"] == {"SAVED": "existing", "CALL": "override"}
 
-
 def test_snapshot_exposes_resource_context_without_server_activation():
     ctx = ContextManager()
     ctx.push("db_connection", "db_1")
@@ -108,7 +104,6 @@ def test_snapshot_exposes_resource_context_without_server_activation():
     assert "server" not in snap
     assert snap["db_connection"]["active"] == "db_2"
     assert snap["db_connection"]["depth"] == 2
-
 
 def test_multi_session_context_isolation():
     """Verify that multiple agent sessions retain isolated contexts without crosstalk."""
@@ -134,7 +129,6 @@ def test_multi_session_context_isolation():
 
     # Verify default session is unaffected
     assert ctx.get("db_connection") is None
-
 
 def test_concurrent_session_access_and_pruning():
     """Verify thread-safe concurrent session access and LRU lifecycle pruning."""
@@ -163,7 +157,6 @@ def test_concurrent_session_access_and_pruning():
     reg.get_session("new_session")
     # Expired sessions should be pruned
     assert len(reg._sessions) <= 10
-
 
 def test_lease_protected_session_lifecycle():
     """Verify active sessions under lease are never evicted, and capacity limits are enforced safely."""
@@ -205,7 +198,6 @@ def test_lease_protected_session_lifecycle():
     assert "s3" in reg._sessions
     assert "s4" in reg._sessions
 
-
 def test_full_capacity_regression_existing_sessions_accessible():
     """Verify existing sessions remain fully operational when registry is at capacity."""
     import pytest
@@ -227,7 +219,6 @@ def test_full_capacity_regression_existing_sessions_accessible():
     snap = reg.snapshot(session_id="beta")
     assert snap["workspace"]["active"] == "/project/beta"
     assert len(reg._sessions) == 3
-
 
 def test_concurrent_creation_at_capacity():
     """Verify concurrent creation attempts at capacity maintain capacity invariant without evicting active sessions."""
@@ -259,7 +250,6 @@ def test_concurrent_creation_at_capacity():
     assert len(reg._sessions) == 3
     assert set(reg._sessions.keys()) == {"init_1", "init_2", "init_3"}
 
-
 def test_expired_session_pruned_on_retrieval():
     """Verify that retrieving a session past max_idle_seconds prunes it and returns a clean session."""
     import time
@@ -279,7 +269,6 @@ def test_expired_session_pruned_on_retrieval():
     # Old context stack must be discarded
     assert fresh.get("workspace") is None
     assert reg.get("workspace", session_id="exp_sid") is None
-
 
 def test_transport_session_release_recovers_full_capacity():
     """Closed transport sessions release capacity without evicting live sessions."""
@@ -313,7 +302,6 @@ def test_transport_session_release_recovers_full_capacity():
 
     assert len(created) == 1
     assert len(reg._sessions) == 100
-
 
 def test_explicit_null_inherits_while_empty_values_are_preserved():
     """Explicit None/null inherits session context, whereas empty string or {} does not."""
@@ -356,7 +344,6 @@ def test_explicit_null_inherits_while_empty_values_are_preserved():
     clear_env_args, _ = ctx.resolve_arguments("terminal", "terminal_configure", {"env": {}})
     assert clear_env_args["env"] == {}
 
-
 def test_cross_server_context_injection_scoping():
     """Workbook, ssh_host, and db_connection must not leak into unrelated servers with generic param names."""
     ctx = SessionContext()
@@ -390,8 +377,6 @@ def test_cross_server_context_injection_scoping():
     assert excel_db_args["file_path"] == "/data/report.xlsx"
     assert excel_db_args["connection"] == "pg_main"
     assert excel_db_inj == {"file_path": "/data/report.xlsx", "connection": "pg_main"}
-
-
 
 def test_context_injection_server_scoping_prevents_cross_server_leakage():
     """Verify workbook, ssh_host, and db_connection only inject into eligible servers."""
@@ -449,7 +434,6 @@ def test_context_injection_server_scoping_prevents_cross_server_leakage():
     assert "connection" not in other_args
     assert other_inj == {}
 
-
 def test_explicit_null_inherits_while_empty_string_is_preserved():
     """Explicit None triggers context inheritance; empty string is preserved without fallback."""
     ctx = SessionContext()
@@ -491,10 +475,6 @@ def test_explicit_null_inherits_while_empty_string_is_preserved():
         server="terminal", tool_name="terminal_run", arguments={"type": "", "command": "pwd"}
     )
     assert term_empty_args["type"] == ""
-
-
-
-
 
 def test_resolve_arguments_explicit_null_inherits_and_empty_string_does_not():
     ctx = SessionContext()
@@ -560,7 +540,6 @@ def test_resolve_arguments_explicit_null_inherits_and_empty_string_does_not():
     assert term_empty["type"] == ""
     assert "type" not in term_empty_inj
 
-
 def test_resolve_arguments_prevents_cross_server_context_leakage():
     ctx = SessionContext()
     ctx.set("db_connection", "pg_prod")
@@ -616,3 +595,27 @@ def test_resolve_arguments_prevents_cross_server_context_leakage():
     assert xldb_args["file_path"] == "/data/sales.xlsx"
     assert xldb_args["connection"] == "pg_prod"
     assert xldb_inj == {"file_path": "/data/sales.xlsx", "connection": "pg_prod"}
+
+def test_terminal_start_inherits_workspace_alias_and_configured_env(tmp_path):
+    ctx = SessionContext()
+    ctx.set_terminal_alias("project", str(tmp_path))
+    ctx.set("terminal", {"type": "powershell", "workspace": str(tmp_path), "env": {"SAVED": "existing"}})
+
+    alias_args, injected = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_start",
+        arguments={"workspace": "project", "env": {"CALL": "override"}},
+    )
+    assert alias_args["workspace"] == str(tmp_path)
+    assert alias_args["type"] == "powershell"
+    assert alias_args["env"] == {"SAVED": "existing", "CALL": "override"}
+    assert injected["workspace_alias"] == "project"
+
+    inherited_args, _ = ctx.resolve_arguments(
+        server="terminal",
+        tool_name="terminal_start",
+        arguments={},
+    )
+    assert inherited_args["workspace"] == str(tmp_path)
+    assert inherited_args["type"] == "powershell"
+    assert inherited_args["env"] == {"SAVED": "existing"}

@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from .executor import (
     SECRET_ENV_NAME_PATTERN,
@@ -37,9 +37,8 @@ DEFAULT_WAIT_TIMEOUT_SECONDS = 2.0
 MAX_WAIT_TIMEOUT_SECONDS = 60.0
 
 _PROMPT_HINT_RE = re.compile(
-    r"(?i)(?:enter\b|choice|password|passphrase|confirm|continue|select\b|proceed|\(y/n\)|\[y/n\]|[:?]\s*)$"
+    r"(?i)(?:>>>|\.\.\.|enter\b|choice|password|passphrase|confirm|continue|select\b|proceed|\(y/n\)|\[y/n\]|[:?]\s*)$"
 )
-
 
 def _looks_like_prompt(text: str) -> bool:
     """Heuristic hint only; never proof that the process is blocked on stdin."""
@@ -52,7 +51,6 @@ def _looks_like_prompt(text: str) -> bool:
     if not last_line:
         return False
     return bool(_PROMPT_HINT_RE.search(last_line))
-
 
 @dataclass
 class _StreamBuffer:
@@ -85,7 +83,6 @@ class _StreamBuffer:
         slice_bytes = bytes(self.data[rel_start:rel_end])
         return slice_bytes, start_abs + rel_end, dropped
 
-
 @dataclass
 class ManagedProcess:
     """Internal state record for a single persistent managed process."""
@@ -113,7 +110,6 @@ class ManagedProcess:
     stderr_buf: _StreamBuffer = field(default_factory=_StreamBuffer)
     cond: threading.Condition = field(default_factory=threading.Condition)
     threads: List[threading.Thread] = field(default_factory=list)
-
 
 class ProcessManager:
     """Thread-safe registry for persistent interactive and background processes."""
@@ -362,7 +358,7 @@ class ProcessManager:
             popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(argv, **popen_kwargs)
+            proc = cast(subprocess.Popen[bytes], subprocess.Popen(argv, **popen_kwargs))
         except OSError as exc:
             if job_obj is not None:
                 try:
@@ -459,13 +455,30 @@ class ProcessManager:
                 }
 
         if ctrl_c:
+            if sys.platform == "win32":
+                return {
+                    **self._snapshot(mp, pre_out, pre_err, max_bytes, "interrupt_unavailable"),
+                    "isError": True,
+                    "written": False,
+                    "interrupt_delivered": False,
+                    "error": (
+                        "Ctrl+C cannot be delivered reliably to a Windows pipe-backed process. "
+                        "The pipe backend has no console input; use terminal_stop to terminate it. "
+                        "Console-interrupt support requires a ConPTY/console backend."
+                    ),
+                }
             try:
-                if sys.platform == "win32":
-                    mp.proc.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    os.killpg(os.getpgid(mp.proc.pid), signal.SIGINT)
-            except Exception:
-                pass
+                getpgid = getattr(os, "getpgid")
+                killpg = getattr(os, "killpg")
+                killpg(getpgid(mp.proc.pid), signal.SIGINT)
+            except Exception as exc:
+                return {
+                    **self._snapshot(mp, pre_out, pre_err, max_bytes, "interrupt_failed"),
+                    "isError": True,
+                    "written": False,
+                    "interrupt_delivered": False,
+                    "error": f"Failed to deliver Ctrl+C to process: {exc}",
+                }
         elif input_text:
             if mp.stdin_closed or mp.proc.stdin is None:
                 return {"isError": True, "status": "error", "error": "Process stdin is already closed."}
@@ -486,6 +499,8 @@ class ProcessManager:
         reason = self._wait_for_output_or_exit(mp, pre_out, pre_err, wait_timeout, output_idle_seconds)
         snap = self._snapshot(mp, pre_out, pre_err, max_bytes, reason)
         snap["written"] = bool(input_text or ctrl_c or eof)
+        if ctrl_c:
+            snap["interrupt_delivered"] = True
         return snap
 
     def status(
@@ -541,6 +556,5 @@ class ProcessManager:
         for mp in procs:
             if mp.status == "running":
                 self._stop_managed_process(mp, status="terminated")
-
 
 PROCESS_MANAGER = ProcessManager()

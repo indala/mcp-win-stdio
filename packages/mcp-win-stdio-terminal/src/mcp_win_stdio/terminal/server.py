@@ -43,10 +43,8 @@ mcp = FastMCP("terminal-mcp")
 
 ShellType = Literal["powershell", "pwsh", "cmd", "bash", "wsl"]
 
-
 class _TerminalStepRequired(TypedDict):
     command: str
-
 
 class TerminalStep(_TerminalStepRequired, total=False):
     args: Optional[List[str]]
@@ -55,7 +53,6 @@ class TerminalStep(_TerminalStepRequired, total=False):
     stdin: Optional[str]
     workspace: Optional[str]
     env: Optional[Dict[str, str]]
-
 
 def _normalize_args_list(raw_args: Any) -> List[str]:
     """Validate and normalize command argument array while preserving argument boundaries."""
@@ -72,7 +69,6 @@ def _normalize_args_list(raw_args: Any) -> List[str]:
             raise ValueError("Command argument contains invalid null byte.")
         out.append(s)
     return out
-
 
 @mcp.tool()
 def terminal_configure(
@@ -128,7 +124,6 @@ def terminal_configure(
         ),
     }
 
-
 @mcp.tool()
 def terminal_workspace_add(
     alias: str,
@@ -165,7 +160,6 @@ def terminal_workspace_add(
         ),
     }
 
-
 @mcp.tool()
 def terminal_workspace_list() -> Dict[str, Any]:
     """
@@ -178,7 +172,6 @@ def terminal_workspace_list() -> Dict[str, Any]:
         "active_alias": None,
         "count": 0,
     }
-
 
 @mcp.tool()
 def terminal_workspace_remove(alias: str) -> Dict[str, Any]:
@@ -205,7 +198,6 @@ def terminal_workspace_remove(alias: str) -> Dict[str, Any]:
         "message": f"Workspace alias '{clean_alias}' removed.",
     }
 
-
 @mcp.tool()
 def terminal_workspace_select(alias: str) -> Dict[str, Any]:
     """
@@ -229,7 +221,6 @@ def terminal_workspace_select(alias: str) -> Dict[str, Any]:
         "alias": clean_alias,
         "message": f"Workspace alias '{clean_alias}' selected.",
     }
-
 
 @mcp.tool()
 def terminal_run(
@@ -361,10 +352,8 @@ def terminal_run(
         max_output_bytes=max_output_bytes,
     )
 
-
 def _owner_session(session_id: Optional[str]) -> str:
     return (session_id or "default").strip() or "default"
-
 
 @mcp.tool()
 def terminal_start(
@@ -374,7 +363,7 @@ def terminal_start(
     workspace: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
     shell: bool = False,
-    backend: Literal["pipe", "pty"] = "pipe",
+    backend: Literal["pipe"] = "pipe",
     wait_timeout: Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)] = DEFAULT_WAIT_TIMEOUT_SECONDS,
     output_idle_seconds: Annotated[float, Field(ge=0.05, le=10.0)] = 0.25,
     hard_timeout: Optional[float] = None,
@@ -386,6 +375,7 @@ def terminal_start(
     Start a persistent managed process (interactive or long-running) and return an opaque process_id
     along with any initial output. Use terminal_read / terminal_write / terminal_status / terminal_stop
     to interact with the running process. No 'interactive' boolean is required.
+    The currently supported backend is pipe; PTY/ConPTY is not available in this build.
     """
     try:
         adapter = resolve_shell_adapter(type)
@@ -411,9 +401,8 @@ def terminal_start(
         output_idle_seconds=float(output_idle_seconds),
         hard_timeout=float(hard_timeout) if hard_timeout is not None else None,
         idle_ttl_seconds=float(idle_ttl_seconds),
-        max_buffer_bytes=int(max_buffer_bytes),
+        max_buffer_bytes=max_buffer_bytes,
     )
-
 
 @mcp.tool()
 def terminal_read(
@@ -429,13 +418,12 @@ def terminal_read(
     return PROCESS_MANAGER.read(
         process_id=process_id,
         owner_session=_owner_session(session_id),
-        stdout_cursor=max(0, int(stdout_cursor)),
-        stderr_cursor=max(0, int(stderr_cursor)),
+        stdout_cursor=max(0, stdout_cursor),
+        stderr_cursor=max(0, stderr_cursor),
         wait_timeout=float(wait_timeout),
         output_idle_seconds=float(output_idle_seconds),
-        max_bytes=int(max_bytes),
+        max_bytes=max_bytes,
     )
-
 
 @mcp.tool()
 def terminal_write(
@@ -450,7 +438,8 @@ def terminal_write(
 ) -> Dict[str, Any]:
     """
     Write text to a managed process's stdin (or send EOF / Ctrl+C), wait briefly for newly
-    produced output, and return it with updated cursors.
+    produced output, and return it with updated cursors. On Windows, Ctrl+C is unavailable
+    for the pipe backend because it has no console input; use terminal_stop to terminate it.
     """
     return PROCESS_MANAGER.write(
         process_id=process_id,
@@ -460,9 +449,8 @@ def terminal_write(
         ctrl_c=ctrl_c,
         wait_timeout=float(wait_timeout),
         output_idle_seconds=float(output_idle_seconds),
-        max_bytes=int(max_bytes),
+        max_bytes=max_bytes,
     )
-
 
 @mcp.tool()
 def terminal_status(
@@ -474,7 +462,6 @@ def terminal_status(
         process_id=process_id,
         owner_session=_owner_session(session_id),
     )
-
 
 @mcp.tool()
 def terminal_stop(

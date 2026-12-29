@@ -18,7 +18,6 @@ class ContextSnapshotEntry(TypedDict):
     depth: int
     description: str
 
-
 class SessionSummary(TypedDict):
     """Summary metadata for an active or idle session in ContextRegistry."""
 
@@ -34,7 +33,6 @@ SUPPORTED_CONTEXT_TYPES = {
     "workbook": "Active Excel workbook file path or name",
     "terminal": "Active terminal execution configuration (shell type, workspace, optional env overrides)",
 }
-
 
 class SessionContext:
     """
@@ -222,13 +220,14 @@ class SessionContext:
             # 3. Terminal context injection (type, workspace, env, and alias resolution) for terminal server
             if server == "terminal" or tool_name in (
                 "terminal_run",
+                "terminal_start",
                 "terminal_configure",
                 "terminal_workspace_add",
                 "terminal_workspace_list",
                 "terminal_workspace_remove",
                 "terminal_workspace_select",
             ):
-                if tool_name in ("terminal_run", "terminal_configure"):
+                if tool_name in ("terminal_run", "terminal_start", "terminal_configure"):
                     raw_ws = args.get("workspace")
                     if isinstance(raw_ws, str) and raw_ws.strip() in self._terminal_aliases:
                         alias_key = raw_ws.strip()
@@ -239,7 +238,7 @@ class SessionContext:
 
                 term_cfg = self.get("terminal")
                 is_clear = bool(args.get("clear")) if tool_name == "terminal_configure" else False
-                if not is_clear and tool_name in ("terminal_run", "terminal_configure"):
+                if not is_clear and tool_name in ("terminal_run", "terminal_start", "terminal_configure"):
                     if isinstance(term_cfg, dict):
                         if self._is_missing_arg(args, "type") and term_cfg.get("type"):
                             args["type"] = term_cfg["type"]
@@ -252,12 +251,12 @@ class SessionContext:
                             if self._is_missing_arg(args, "env"):
                                 args["env"] = dict(term_env)
                                 injected["env_keys"] = sorted(term_env.keys())
-                            elif tool_name == "terminal_run" and isinstance(args["env"], dict):
+                            elif tool_name in ("terminal_run", "terminal_start") and isinstance(args["env"], dict):
                                 merged_env = dict(term_env)
                                 merged_env.update(args["env"])
                                 args["env"] = merged_env
                                 injected["env_keys"] = sorted(merged_env.keys())
-                    if tool_name == "terminal_run" and self._is_missing_arg(args, "workspace"):
+                    if tool_name in ("terminal_run", "terminal_start") and self._is_missing_arg(args, "workspace"):
                         active_ws = self.get("workspace")
                         if active_ws:
                             args["workspace"] = active_ws
@@ -308,7 +307,6 @@ class SessionContext:
                         injected[target_param] = active_wb
 
             return args, injected
-
 
 class ContextRegistry:
     """
@@ -443,7 +441,6 @@ class ContextRegistry:
             arguments=arguments,
             expected_params=expected_params,
         )
-
 
 # Global singleton context manager for the gateway
 GLOBAL_CONTEXT = ContextRegistry()

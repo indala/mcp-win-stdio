@@ -6100,7 +6100,7 @@ def _create_mysql_option_file(password: Optional[str]) -> Optional[str]:
         return None
     fd, path = tempfile.mkstemp(prefix="mws_mysql_", suffix=".cnf")
     try:
-        escaped = str(password).replace("\\", "\\\\").replace('"', '\\"')
+        escaped = password.replace("\\", "\\\\").replace('"', '\\"')
         content = f'[client]\npassword="{escaped}"\n'
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
@@ -6207,7 +6207,7 @@ def dump_database(
     Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').
     """
     effective_out = output_path or outputPath
-    effective_schema_only = bool(schema_only) if schema_only is not None else bool(schemaOnly)
+    effective_schema_only = schema_only if schema_only is not None else bool(schemaOnly)
     effective_strategy = (strategy or "auto").strip().lower()
     if effective_strategy not in ("auto", "native", "driver"):
         return {"error": True, "message": f"Invalid strategy '{strategy}'. Use 'auto', 'native', or 'driver'."}

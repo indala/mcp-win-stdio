@@ -288,6 +288,10 @@ def main():
             continue
 
         # 3. Upload with retry and backoff
+        if token is None:
+            print("   ❌ Missing PyPI token; refusing to upload.", file=sys.stderr)
+            failed_packages.append(pypi_name)
+            continue
         print("   ⬆️  Uploading to PyPI...")
         ok = upload_single_package(artifacts, token, twine_cmd, attestations=args.attestations)
         if ok:

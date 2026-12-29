@@ -63,7 +63,7 @@ class UploadRequired(types.Result):
 
 def _put_without_redirects(url: str, headers: dict[str, str], body: bytes) -> int:
     class RejectRedirects(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, response_headers, new_url):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
     request = urllib.request.Request(url, data=body, headers=headers, method="PUT")
@@ -100,7 +100,7 @@ async def _run_probe() -> list[str]:
         }
 
         async def resolve_upload(result: UploadRequired, context: ClaimContext) -> types.CallToolResult:
-            request_state = result.model_extra["requestState"]
+            request_state = (result.model_extra or {}).get("requestState")
             if not isinstance(request_state, str) or not request_state:
                 raise AssertionError("SDK claim did not preserve requestState")
             if len(result.uploads) != 1:
@@ -140,7 +140,8 @@ async def _run_probe() -> list[str]:
                     session.adopt(discovery)
                     if session.protocol_version != PROTOCOL_VERSION:
                         raise AssertionError("SDK did not adopt the modern protocol revision")
-                    if EXTENSION not in discovery.capabilities.extensions:
+                    extensions = discovery.capabilities.extensions or {}
+                    if EXTENSION not in extensions:
                         raise AssertionError("server discovery omitted the File Uploads extension")
                     results.append(
                         "official Python MCP SDK negotiated stateless 2026-07-28 and discovered File Uploads"
@@ -173,7 +174,7 @@ async def _run_probe() -> list[str]:
                         raise AssertionError("fixture did not observe exactly one completed upload")
                     results.append("SDK resolver performed credential-omitting PUT and retried unchanged arguments")
 
-                    request_state = claimed.model_extra["requestState"]
+                    request_state = (claimed.model_extra or {})["requestState"]
                     try:
                         await session.call_tool(TOOL_NAME, arguments, request_state=request_state)
                     except Exception as exc:
