@@ -6,7 +6,9 @@ Introspects tool schemas dynamically, caches them to server_cache.json, and prov
 import importlib
 import json
 import re
+import threading
 import time
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, NotRequired, Optional, TypedDict
 
@@ -17,6 +19,9 @@ from .process_pool import GLOBAL_POOL
 
 # In-memory schema cache: {server_name: {"updated_at": float, "tools": [...]}}
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
+_DISK_CACHE_LOCK = threading.RLock()
+_DISK_CACHE_SNAPSHOT: Optional[Dict[str, Any]] = None
+_DISK_CACHE_SIGNATURE: Optional[tuple[Any, ...]] = None
 
 
 class ToolSearchResult(TypedDict):
@@ -225,20 +230,42 @@ def normalize_arguments(server: str, tool_name: str, arguments: Optional[Dict[st
 
 
 def _load_disk_cache() -> Dict[str, Any]:
-    """Load cached server tool schemas from ~/.mcp-win-stdio/server_cache.json."""
+    """Load the persistent schema cache, re-reading only when its file identity changes."""
+    global _DISK_CACHE_SNAPSHOT, _DISK_CACHE_SIGNATURE
     from mcp_win_stdio.core.json_store import read_json
 
     ensure_workspace_dirs()
-    return read_json(SERVER_CACHE_FILE, default={}, expect_dict=True, strict=False)
+    try:
+        stat = SERVER_CACHE_FILE.stat()
+        signature = (str(SERVER_CACHE_FILE.resolve()), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        signature = (str(SERVER_CACHE_FILE), None, None)
+
+    with _DISK_CACHE_LOCK:
+        if _DISK_CACHE_SNAPSHOT is not None and signature == _DISK_CACHE_SIGNATURE:
+            return deepcopy(_DISK_CACHE_SNAPSHOT)
+        loaded = read_json(SERVER_CACHE_FILE, default={}, expect_dict=True, strict=False)
+        _DISK_CACHE_SNAPSHOT = deepcopy(loaded)
+        _DISK_CACHE_SIGNATURE = signature
+        return loaded
 
 
 def _save_disk_cache(cache_data: Dict[str, Any]) -> None:
-    """Save tool schemas cache to disk."""
+    """Save tool schemas cache to disk and refresh the in-process snapshot."""
+    global _DISK_CACHE_SNAPSHOT, _DISK_CACHE_SIGNATURE
     from mcp_win_stdio.core.json_store import write_json_atomic
 
     ensure_workspace_dirs()
     try:
         write_json_atomic(SERVER_CACHE_FILE, cache_data)
+        try:
+            stat = SERVER_CACHE_FILE.stat()
+            signature = (str(SERVER_CACHE_FILE.resolve()), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            signature = (str(SERVER_CACHE_FILE), None, None)
+        with _DISK_CACHE_LOCK:
+            _DISK_CACHE_SNAPSHOT = deepcopy(cache_data)
+            _DISK_CACHE_SIGNATURE = signature
     except Exception:
         pass
 
@@ -361,13 +388,16 @@ def get_server_catalog(
     include_tools: bool = False,
     include_signatures: bool = False,
     refresh: bool = False,
+    refresh_discovery: bool = False,
 ) -> Dict[str, Any]:
     """
     Dynamically build catalog of all available MCP servers without hardcoded lists.
     Shows tool counts and capability descriptions without package-installation details.
+    Normal listings use cached schemas only; refresh_discovery reloads metadata, while refresh
+    explicitly re-probes tool schemas and may start child processes.
     Optionally filters to a specific server.
     """
-    available = discover_available_servers()
+    available = discover_available_servers(refresh=refresh_discovery)
     if server:
         clean_target = _normalize_name(server)
         available = {k: v for k, v in available.items() if k == clean_target}
@@ -378,17 +408,27 @@ def get_server_catalog(
 
     scope_filter = CURRENT_SCOPE_FILTER.get()
 
+    # A normal inventory reads only already-cached schemas. It must never probe/start
+    # child processes merely to display server metadata.
+    cached_schemas = {} if (include_tools or refresh) else _load_disk_cache()
+
     for name, srv_meta in sorted(available.items()):
         if scope_filter and not scope_filter.is_server_allowed(name):
             continue
-        tools = get_server_tools(name, force_refresh=refresh)
+
+        if include_tools or refresh:
+            tools = get_server_tools(name, force_refresh=refresh)
+        else:
+            cached_entry = _IN_MEMORY_CACHE.get(name) or cached_schemas.get(name)
+            tools = cached_entry.get("tools", []) if isinstance(cached_entry, dict) else []
 
         # Filter tools if specific tool scope is active
         if scope_filter:
             tools = [t for t in tools if scope_filter.is_tool_allowed(name, t.get("name", ""))]
 
+        known_count = len(tools) if (include_tools or refresh or name in _IN_MEMORY_CACHE or name in cached_schemas) else srv_meta.get("tools_count")
         entry = {
-            "tool_count": len(tools),
+            "tool_count": known_count,
             "description": srv_meta.get("description", f"MCP server: {name}"),
         }
 

@@ -7,12 +7,70 @@ import importlib
 import importlib.util
 import pkgutil
 import sys
+import threading
+from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
-from mcp_win_stdio.core.config import PLUGINS_DIR, ensure_workspace_dirs
+from mcp_win_stdio.core import config as core_config
 
 from .config import canonicalize_server_name, load_foreign_mcp_servers, validate_foreign_server_name
+
+_DISCOVERY_LOCK = threading.RLock()
+_BUILTIN_PLUGIN_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_BUILTIN_PLUGIN_FINGERPRINT: Optional[Tuple[Any, ...]] = None
+_AVAILABLE_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_AVAILABLE_FINGERPRINT: Optional[Tuple[Any, ...]] = None
+
+
+def _stat_signature(path: Path) -> Tuple[Any, ...]:
+    """Return a cheap filesystem identity for cache invalidation."""
+    try:
+        stat = path.stat()
+        return (str(path.resolve()), stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    except OSError:
+        return (str(path), None, None, None)
+
+
+def _discovery_fingerprint() -> Tuple[Any, ...]:
+    """Track package roots, plugin files, and foreign config without rescanning package modules."""
+    try:
+        import mcp_win_stdio
+
+        package_paths = tuple(str(Path(p).resolve()) for p in getattr(mcp_win_stdio, "__path__", ()))
+    except Exception:
+        package_paths = ()
+
+    cwd = Path.cwd()
+    repo_packages = cwd / "packages"
+    package_roots = tuple(
+        (_stat_signature(Path(p)), tuple(sorted(_stat_signature(child) for child in Path(p).iterdir() if child.is_dir())))
+        for p in package_paths
+        if Path(p).exists()
+    )
+    repo_signature = _stat_signature(repo_packages)
+    plugin_dir_signature = _stat_signature(core_config.PLUGINS_DIR)
+    try:
+        plugin_files = tuple(
+            sorted(_stat_signature(item) for item in core_config.PLUGINS_DIR.glob("*.py") if not item.name.startswith("__"))
+        )
+    except OSError:
+        plugin_files = ()
+    return (
+        tuple(sys.path), package_paths, package_roots, str(cwd), repo_signature,
+        plugin_dir_signature, plugin_files, _stat_signature(core_config.FOREIGN_MCP_FILE),
+    )
+
+
+def invalidate_discovery_cache() -> None:
+    """Invalidate discovered server metadata after package/config/plugin changes."""
+    global _BUILTIN_PLUGIN_CACHE, _BUILTIN_PLUGIN_FINGERPRINT, _AVAILABLE_CACHE, _AVAILABLE_FINGERPRINT
+    with _DISCOVERY_LOCK:
+        _BUILTIN_PLUGIN_CACHE = None
+        _BUILTIN_PLUGIN_FINGERPRINT = None
+        _AVAILABLE_CACHE = None
+        _AVAILABLE_FINGERPRINT = None
+        importlib.invalidate_caches()
 
 
 def _normalize_name(name: str) -> str:
@@ -25,12 +83,20 @@ def _denormalize_name(name: str) -> str:
     return name.replace("-", "_")
 
 
-def discover_builtin_and_plugin_servers() -> Dict[str, Dict[str, Any]]:
+def discover_builtin_and_plugin_servers(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
     """
     Discover built-in mcp_win_stdio subpackages and user plugins in ~/.mcp-win-stdio/plugins/*.py.
     Independent of foreign_mcp.json validity so collision checks can always inspect built-ins/plugins.
     """
-    ensure_workspace_dirs()
+    global _BUILTIN_PLUGIN_CACHE, _BUILTIN_PLUGIN_FINGERPRINT
+    core_config.ensure_workspace_dirs()
+    with _DISCOVERY_LOCK:
+        if refresh:
+            invalidate_discovery_cache()
+        fingerprint = _discovery_fingerprint()
+        if _BUILTIN_PLUGIN_CACHE is not None and fingerprint == _BUILTIN_PLUGIN_FINGERPRINT:
+            return deepcopy(_BUILTIN_PLUGIN_CACHE)
+
     discovered: Dict[str, Dict[str, Any]] = {}
 
     # 1. Discover subpackages of mcp_win_stdio
@@ -96,8 +162,8 @@ def discover_builtin_and_plugin_servers() -> Dict[str, Dict[str, Any]]:
         }
 
     # 2. Discover user plugins in ~/.mcp-win-stdio/plugins
-    if PLUGINS_DIR.exists():
-        for item in PLUGINS_DIR.glob("*.py"):
+    if core_config.PLUGINS_DIR.exists():
+        for item in core_config.PLUGINS_DIR.glob("*.py"):
             if item.name.startswith("__"):
                 continue
             plugin_name = item.stem
@@ -126,10 +192,13 @@ def discover_builtin_and_plugin_servers() -> Dict[str, Dict[str, Any]]:
                 "description": doc,
             }
 
+    with _DISCOVERY_LOCK:
+        _BUILTIN_PLUGIN_CACHE = deepcopy(discovered)
+        _BUILTIN_PLUGIN_FINGERPRINT = _discovery_fingerprint()
     return discovered
 
 
-def discover_available_servers() -> Dict[str, Dict[str, Any]]:
+def discover_available_servers(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
     """
     Dynamically discover all available MCP servers without any hardcoded lists.
     Discovers:
@@ -137,6 +206,15 @@ def discover_available_servers() -> Dict[str, Dict[str, Any]]:
       2. User plugin scripts in ~/.mcp-win-stdio/plugins/*.py.
       3. Foreign MCP servers defined in ~/.mcp-win-stdio/foreign_mcp.json (mcpServers).
     """
+    global _AVAILABLE_CACHE, _AVAILABLE_FINGERPRINT
+    core_config.ensure_workspace_dirs()
+    with _DISCOVERY_LOCK:
+        if refresh:
+            invalidate_discovery_cache()
+        fingerprint = _discovery_fingerprint()
+        if _AVAILABLE_CACHE is not None and fingerprint == _AVAILABLE_FINGERPRINT:
+            return deepcopy(_AVAILABLE_CACHE)
+
     discovered = discover_builtin_and_plugin_servers()
 
     # 3. Discover foreign MCP servers from ~/.mcp-win-stdio/foreign_mcp.json (mcpServers)
@@ -177,4 +255,7 @@ def discover_available_servers() -> Dict[str, Dict[str, Any]]:
             "description": srv_def.get("description", f"MCP server: {name}"),
         }
 
+    with _DISCOVERY_LOCK:
+        _AVAILABLE_CACHE = deepcopy(discovered)
+        _AVAILABLE_FINGERPRINT = _discovery_fingerprint()
     return discovered

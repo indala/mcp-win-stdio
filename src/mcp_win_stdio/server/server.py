@@ -945,15 +945,20 @@ def list_servers(
     ] = False,
     refresh: Annotated[
         bool,
-        Field(description="If True, bypass the cached catalog and re-probe child server tools; slower because child servers may be started."),
+        Field(description="If True, refresh tool schemas for the selected server(s); may start child servers."),
+    ] = False,
+    refresh_discovery: Annotated[
+        bool,
+        Field(description="If True, refresh server, plugin, and foreign MCP configuration metadata without probing tool schemas."),
     ] = False,
 ) -> Dict[str, Any]:
     """
-    List available MCP servers or inspect a single server's status, tool count, and capabilities (read-only).
+    List available MCP servers or inspect a single server's tool count and capabilities (read-only).
 
     Servers are started and reused automatically on demand via call_tool. Supplying an unknown or
     disallowed server name returns an empty/error response depending on active scope policy.
-    Setting refresh=True forces live re-probing and incurs higher latency than reading the cache.
+    Normal listing uses cached metadata and does not start child servers. Set refresh_discovery=True
+    to reload server/configuration metadata, or refresh=True to re-probe tool schemas.
 
     Use search_tools instead to find tools by keyword across servers, and describe_tool to fetch a
     single tool's full JSON schema.
@@ -963,6 +968,7 @@ def list_servers(
         include_tools=include_tools,
         include_signatures=include_signatures,
         refresh=refresh,
+        refresh_discovery=refresh_discovery,
     )
 
 
