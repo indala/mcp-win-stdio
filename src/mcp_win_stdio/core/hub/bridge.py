@@ -141,7 +141,7 @@ class ToolRouter:
             return False
 
         clean = tool_name.strip().lower()
-        if not clean:
+        if not clean or any(char in clean for char in ("/", "\\", ":", "\x00")) or ".." in clean:
             return False
 
         # If it resolves to a registered tool, authorize against that canonical identity

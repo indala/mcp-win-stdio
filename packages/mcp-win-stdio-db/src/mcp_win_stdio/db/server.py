@@ -2195,7 +2195,6 @@ class _DBConnectionPool:
         if not _pool_enabled():
             return factory()
 
-        now = _time.monotonic()
         candidates: List[Tuple[Any, float]] = []
         with self._lock:
             bucket = self._buckets.get(key)
@@ -2205,6 +2204,10 @@ class _DBConnectionPool:
                     candidates.append(bucket.pop())
                 if not bucket:
                     self._buckets.pop(key, None)
+
+        # Refresh after extracting candidates: a connection may have been released
+        # after the initial timestamp but before the bucket was acquired.
+        now = _time.monotonic()
 
         # Health-check outside lock; keep unused healthy entries if we pick one.
         chosen: Any = None
@@ -2627,7 +2630,6 @@ def test_connection(connection: Optional[str] = None, server: Optional[str] = No
 @mcp.tool()
 def remove_connection(name: str) -> Dict[str, Any]:
     """Remove a configured database connection alias."""
-    info: Optional[Dict[str, Any]] = None
     global _ACTIVE_CONNECTION
     norm_name = _normalize_connection_param(name)
     if not norm_name:
@@ -4062,7 +4064,7 @@ def execute_query(
 
     conn_name = info.get("name", "unknown")
     conn_mode = info.get("mode", "read_write")
-    conn_env = info.get("env", "dev")
+    info.get("env", "dev")
 
     # Check global/workspace config overrides if set to read_only or safe_writes toggled
     try:
@@ -6986,7 +6988,6 @@ def compare_schemas(
         source_server: Optional alias for source_connection.
         target_server: Optional alias for target_connection.
     """
-    info: Optional[Dict[str, Any]] = None
     src_name = _resolve_conn(source_connection, source_server)
     tgt_name = _resolve_conn(target_connection, target_server)
     if not src_name or not tgt_name:
@@ -7509,7 +7510,7 @@ def audit_database_health(
 
                 raw_unused = _fetch_all(cur)
                 total_unused_count = len(raw_unused)
-                total_wasted_bytes = sum(r.get("raw_bytes", 0) for r in raw_unused)
+                sum(r.get("raw_bytes", 0) for r in raw_unused)
 
                 # Group count by schema and table
                 table_counts: Dict[str, int] = {}
@@ -7866,7 +7867,6 @@ def diff_data(
         connection2: Target connection name/alias (defaults to connection1).
         max_differences: Maximum number of differing rows to return in details (default: 100).
     """
-    info: Optional[Dict[str, Any]] = None
     try:
         info1 = _get_connection(_resolve_conn(connection1, None))
         info2 = _get_connection(_resolve_conn(connection2 or connection1, None))

@@ -255,12 +255,18 @@ def test_boundary_tricks_and_injection_syntax():
     router.register_tool("math", tool)
     tf = ToolFilter(allow=["*"], deny=["math.safe_calc"])
 
-    # Suspicious syntax should not match or resolve
+    # Suspicious syntax should not match, resolve, or pass invocation filtering.
     assert router.get_tool("math/safe_calc") is None
     assert router.get_tool("math\\safe_calc") is None
     assert router.get_tool("math:safe_calc") is None
     assert router.get_tool("math..safe_calc") is None
     assert router.get_tool("../math/safe_calc") is None
+    assert router.is_tool_allowed("math/safe_calc", tf) is False
+    assert router.is_tool_allowed("math\\safe_calc", tf) is False
+    assert router.is_tool_allowed("math:safe_calc", tf) is False
+    assert router.is_tool_allowed("math..safe_calc", tf) is False
+    assert router.is_tool_allowed("../math/safe_calc", tf) is False
+    assert router.is_tool_allowed("math\x00safe_calc", tf) is False
     assert router.get_tool("") is None
     assert router.get_tool("   ") is None
     assert router.get_tool(None) is None  # type: ignore[arg-type]

@@ -1481,7 +1481,6 @@ class OAuthProvider(AuthProvider):
         redirect_uri = qp.get("redirect_uri")
         code_challenge = qp.get("code_challenge")
         code_challenge_method = qp.get("code_challenge_method")
-        scope = qp.get("scope", SCOPE_READ)
         state = qp.get("state")
 
         # RFC 9700 Security BCP: If client_id resolution fails or client_id is unknown, NEVER redirect

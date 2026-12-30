@@ -9,9 +9,10 @@ import threading
 import time
 import uuid
 import weakref
-from typing import Annotated, Any, Dict, List, NotRequired, Optional, TypedDict, Union, cast
+from typing import Annotated, Any, Dict, List, Optional, Union, cast
 
 from pydantic import Field
+from typing_extensions import NotRequired, TypedDict
 
 try:
     from mcp.server.mcpserver import Context
@@ -74,7 +75,6 @@ from .catalog import (
     generate_compact_signature,
     get_server_catalog,
     normalize_and_validate_arguments,
-    normalize_arguments,
     search_tools_paginated,
 )
 from .catalog import (
