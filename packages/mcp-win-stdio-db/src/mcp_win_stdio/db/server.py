@@ -23,7 +23,7 @@ import time as _time
 import uuid
 from datetime import UTC, date, datetime, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union, cast
 from urllib.parse import unquote, urlparse
 
 import sqlglot
@@ -3294,9 +3294,14 @@ def schema_overview(
     connection: Optional[str] = None,
     server: Optional[str] = None,
     max_tables: int = 60,
+    detail: Literal["summary", "compact"] = "summary",
 ) -> Dict[str, Any]:
     """
-    High-level architecture map of tables, column summaries, estimated row counts, and disk sizes.
+    High-level architecture map of database tables.
+    Supports two presentation modes:
+      - ``detail='summary'`` (default): structured table rows with estimated row counts and disk sizes.
+      - ``detail='compact'``: token-optimized 1-line table definitions with columns, PK/UQ/IDX/FK tags.
+
     Capped to prevent context window bloat in large enterprise databases.
 
     Args:
@@ -3304,7 +3309,15 @@ def schema_overview(
         connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
         server: Optional server or connection alias.
         max_tables: Maximum number of tables to detail (default 60, max 150).
+        detail: Presentation mode: 'summary' (default) or 'compact'.
     """
+    detail_mode = (detail or "summary").strip().lower()
+    if detail_mode not in ("summary", "compact"):
+        return {
+            "error": True,
+            "message": f"Invalid detail mode {detail!r}: expected 'summary' or 'compact'.",
+        }
+
     info: Optional[Dict[str, Any]] = None
     safe_max = min(max(1, max_tables), 150)
     try:
@@ -3314,12 +3327,19 @@ def schema_overview(
             try:
                 with conn.cursor() as cur:
                     is_all = (schema or "public").lower() == "all"
-                    sql = """
-                    SELECT n.nspname AS schema, c.relname AS table_name, c.reltuples::bigint AS estimated_rows, pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
-                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE c.relkind IN ('r', 'p')
-                    """
-                    params = []
+                    if detail_mode == "summary":
+                        sql = """
+                        SELECT n.nspname AS schema, c.relname AS table_name, c.reltuples::bigint AS estimated_rows, pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
+                        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE c.relkind IN ('r', 'p')
+                        """
+                    else:
+                        sql = """
+                        SELECT n.nspname AS schema, c.relname AS table_name
+                        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE c.relkind IN ('r', 'p')
+                        """
+                    params: List[Any] = []
                     if is_all:
                         sql += " AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%'"
                     else:
@@ -3335,104 +3355,24 @@ def schema_overview(
                     has_more = len(rows) > safe_max
                     display_rows = rows[:safe_max]
 
-                    res: Dict[str, Any] = {
-                        "connection": info["name"],
-                        "database": info["database"],
-                        "totalTableCount": len(rows),
-                        "returnedTableCount": len(display_rows),
-                        "limitReached": has_more,
-                        "tables": display_rows,
-                    }
-                    if has_more:
-                        res["notice"] = (
-                            f"... [TRUNCATED: Showing first {safe_max} of {len(rows)} tables. "
-                            f"Specify a specific schema, or use search_schema/describe_table for targeted inspection] ..."
-                        )
-                    return res
-            finally:
-                conn.close()
-        else:
-            conn = _get_mysql_client(info)
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT table_name, table_rows AS estimated_rows, ROUND((data_length + index_length) / 1024, 2) AS total_size_kb FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name;"
-                    )
-                    rows = _fetch_all(cur)
+                    if detail_mode == "summary":
+                        res: Dict[str, Any] = {
+                            "connection": info["name"],
+                            "database": info["database"],
+                            "totalTableCount": len(rows),
+                            "returnedTableCount": len(display_rows),
+                            "limitReached": has_more,
+                            "tables": display_rows,
+                        }
+                        if has_more:
+                            res["notice"] = (
+                                f"... [TRUNCATED: Showing first {safe_max} of {len(rows)} tables. "
+                                f"Specify a specific schema, or use search_schema/describe_table for targeted inspection] ..."
+                            )
+                        return res
 
-                    has_more = len(rows) > safe_max
-                    display_rows = rows[:safe_max]
-
-                    res: Dict[str, Any] = {
-                        "connection": info["name"],
-                        "database": info["database"],
-                        "totalTableCount": len(rows),
-                        "returnedTableCount": len(display_rows),
-                        "limitReached": has_more,
-                        "tables": display_rows,
-                    }
-                    if has_more:
-                        res["notice"] = (
-                            f"... [TRUNCATED: Showing first {safe_max} of {len(rows)} tables. "
-                            f"Use search_schema or describe_table for targeted inspection] ..."
-                        )
-                    return res
-            finally:
-                conn.close()
-    except Exception as e:
-        engine = info.get("engine", "unknown") if (info is not None) else "unknown"
-        return _format_db_error(e, engine)
-
-
-@mcp.tool()
-def compact_schema_overview(
-    schema: Optional[str] = "public",
-    connection: Optional[str] = None,
-    server: Optional[str] = None,
-    max_tables: int = 80,
-) -> Dict[str, Any]:
-    """
-    Token-optimized compact schema overview returning ultra-concise 1-line table definitions.
-    Example: '• props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)'
-    Condenses 50+ enterprise tables into <1000 tokens to protect context windows.
-
-    Args:
-        schema: Target schema name or 'all' (PostgreSQL, default: 'public').
-        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
-        server: Optional server or connection alias.
-        max_tables: Maximum number of tables to include (default: 80, max 150).
-    """
-    info: Optional[Dict[str, Any]] = None
-    safe_max = min(max(1, max_tables), 150)
-    try:
-        info = _get_connection(_resolve_conn(connection, server))
-        if info["engine"] == "postgres":
-            conn = _get_pg_client(info)
-            try:
-                with conn.cursor() as cur:
-                    is_all = (schema or "public").lower() == "all"
-                    sql = """
-                    SELECT n.nspname AS schema, c.relname AS table_name
-                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE c.relkind IN ('r', 'p')
-                    """
-                    params = []
-                    if is_all:
-                        sql += " AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%'"
-                    else:
-                        sql += " AND n.nspname = %s"
-                        params.append(schema or "public")
-                    sql += " ORDER BY n.nspname, c.relname;"
-                    if params:
-                        cur.execute(sql, tuple(params))
-                    else:
-                        cur.execute(sql)
-                    tables = _fetch_all(cur)
-
-                    display_tables = tables[:safe_max]
-                    compact_lines = []
-
-                    for tbl in display_tables:
+                    compact_lines: List[str] = []
+                    for tbl in display_rows:
                         s_name = tbl["schema"]
                         t_name = tbl["table_name"]
                         cur.execute(
@@ -3482,11 +3422,10 @@ def compact_schema_overview(
 
                         compact_lines.append(f"• {s_name}.{t_name} (" + ", ".join(parts) + ")")
 
-                    has_more = len(tables) > safe_max
                     return {
                         "connection": info["name"],
                         "database": info["database"],
-                        "totalTables": len(tables),
+                        "totalTables": len(rows),
                         "returnedTables": len(compact_lines),
                         "truncated": has_more,
                         "compactSummary": compact_lines,
@@ -3497,15 +3436,38 @@ def compact_schema_overview(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name;"
-                    )
-                    tables = [r.get("table_name") or r.get("TABLE_NAME") for r in _fetch_all(cur)]
+                    if detail_mode == "summary":
+                        cur.execute(
+                            "SELECT table_name, table_rows AS estimated_rows, ROUND((data_length + index_length) / 1024, 2) AS total_size_kb FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name;"
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name;"
+                        )
+                    rows = _fetch_all(cur)
 
-                    display_tables = tables[:safe_max]
+                    has_more = len(rows) > safe_max
+                    display_rows = rows[:safe_max]
+
+                    if detail_mode == "summary":
+                        res = {
+                            "connection": info["name"],
+                            "database": info["database"],
+                            "totalTableCount": len(rows),
+                            "returnedTableCount": len(display_rows),
+                            "limitReached": has_more,
+                            "tables": display_rows,
+                        }
+                        if has_more:
+                            res["notice"] = (
+                                f"... [TRUNCATED: Showing first {safe_max} of {len(rows)} tables. "
+                                f"Use search_schema or describe_table for targeted inspection] ..."
+                            )
+                        return res
+
                     compact_lines = []
-
-                    for t_name in display_tables:
+                    for r in display_rows:
+                        t_name = r.get("table_name") or r.get("TABLE_NAME")
                         cur.execute(f"DESCRIBE {_quote_mysql_ident(str(t_name))};")
                         cols = _fetch_all(cur)
                         parts = []
@@ -3526,9 +3488,9 @@ def compact_schema_overview(
                     return {
                         "connection": info["name"],
                         "database": info["database"],
-                        "totalTables": len(tables),
+                        "totalTables": len(rows),
                         "returnedTables": len(compact_lines),
-                        "truncated": len(tables) > safe_max,
+                        "truncated": has_more,
                         "compactSummary": compact_lines,
                     }
             finally:
@@ -3536,6 +3498,34 @@ def compact_schema_overview(
     except Exception as e:
         engine = info.get("engine", "unknown") if (info is not None) else "unknown"
         return _format_db_error(e, engine)
+
+
+@mcp.tool()
+def compact_schema_overview(
+    schema: Optional[str] = "public",
+    connection: Optional[str] = None,
+    server: Optional[str] = None,
+    max_tables: int = 80,
+) -> Dict[str, Any]:
+    """
+    [DEPRECATED: Use schema_overview(detail='compact') instead.]
+    Token-optimized compact schema overview returning ultra-concise 1-line table definitions.
+    Example: '• props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)'
+    Preserved as a compatibility wrapper with default max_tables=80; delegates directly to schema_overview.
+
+    Args:
+        schema: Target schema name or 'all' (PostgreSQL, default: 'public').
+        connection: Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection.
+        server: Optional server or connection alias.
+        max_tables: Maximum number of tables to include (default: 80, max 150).
+    """
+    return schema_overview(
+        schema=schema,
+        connection=connection,
+        server=server,
+        max_tables=max_tables,
+        detail="compact",
+    )
 
 
 @mcp.tool()

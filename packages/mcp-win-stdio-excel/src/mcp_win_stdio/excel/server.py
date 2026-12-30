@@ -675,6 +675,7 @@ def preview_sheet(
     """
     Preview the first N rows of a sheet. Loads only requested rows for speed and minimal token consumption.
     Automatically detects header row if not specified and cleans duplicate or missing column names.
+    Use 'read_range' for arbitrary row slices (e.g. rows 100-150), or 'query_rows' for filtering/pagination.
 
     Args:
         file_path: Path to the Excel file (.xlsx, .xls, .xlsm).
@@ -715,7 +716,8 @@ def query_rows(
     format: Literal["records", "compact", "tsv"] = "records",
 ) -> Dict[str, Any]:
     """
-    Query, filter, and paginate through Excel rows using Pandas vectorized expressions.
+    Query, filter, and paginate through Excel rows using safe Pandas-style expressions.
+    Use 'preview_sheet' to quickly inspect the first rows with header auto-detection, or 'read_range' for positional row slices without filtering.
     To protect chat context window from credit-draining token bloat, responses are safety-capped.
     For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.
 
@@ -794,7 +796,8 @@ def read_range(
     format: Literal["records", "compact", "tsv"] = "records",
 ) -> Dict[str, Any]:
     """
-    Read a specific slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet.
+    Read a specific positional slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet.
+    Use 'preview_sheet' for quick top-N header-auto-detected inspection, or 'query_rows' for filtering and offset pagination.
     Capped to prevent context window bloat.
 
     Args:

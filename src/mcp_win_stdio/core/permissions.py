@@ -55,7 +55,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("db", "search_schema"),
     ("db", "test_connection"),
 
-    # excel (16 tools)
+    # excel (16 safe read tools)
     ("excel", "analyze_reconciliation_keys"),
     ("excel", "audit_formulas"),
     ("excel", "compare_column_values"),
@@ -78,7 +78,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("excel_db", "query_unified_sources"),
     ("excel_db", "reconcile_db_vs_excel"),
 
-    # explorer
+    # explorer (16 safe read tools)
     ("explorer", "find_duplicate_files"),
     ("explorer", "find_files"),
     ("explorer", "find_references"),
@@ -96,7 +96,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("explorer", "read_head_tail"),
     ("explorer", "workspace_summary"),
 
-    # git (19 tools)
+    # git (18 safe read tools)
     ("git", "gh_auth_status"),
     ("git", "gh_issue_list"),
     ("git", "gh_issue_view"),
@@ -116,7 +116,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("git", "list_repos"),
     ("git", "repo_overview"),
 
-    # rag (6 tools)
+    # rag (6 safe read tools)
     ("rag", "find_related_chunks"),
     ("rag", "get_chunk_context"),
     ("rag", "get_knowledge_tree"),
@@ -124,7 +124,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("rag", "query_knowledge_base"),
     ("rag", "rag_status"),
 
-    # ssh (16 tools)
+    # ssh (15 safe read tools)
     ("ssh", "list_active_connections"),
     ("ssh", "list_hosts"),
     ("ssh", "sftp_list_dir"),
@@ -400,9 +400,11 @@ UNAUTHENTICATED_RESTRICTED_TOOLS: Set[Tuple[str, str]] = {
     ("excel_db", "query_unified_sources"),
     ("excel_db", "compare_master_datasets"),
     ("excel_db", "reconcile_db_vs_excel"),
-    # Document content reading (typography and metadata remain safe)
+    # Document content reading and structural element inspection (typography and metadata remain safe)
     ("word", "read_word_document"),
     ("word", "search_word_document"),
+    ("word", "find_text"),
+    ("word", "inspect_document"),
     ("word", "get_document_tables"),
     ("word", "get_document_images"),
     ("word", "inspect_revisions_and_comments"),

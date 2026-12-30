@@ -1146,77 +1146,124 @@ def search_word_document(
     file_path: str, search_term: str, match_case: bool = False, max_matches: int = 50
 ) -> Dict[str, Any]:
     """
-    Search for a text term or pattern across paragraphs, headers, footers, and table cells in a Word document.
+    [DEPRECATED: Use 'find_text' instead.]
+    Search for a literal text term across body paragraphs, nested tables, headers, and footers.
+    Compatibility wrapper delegating to canonical ``find_text`` (preserving split-run matching,
+    stable paragraph anchors, legacy ``search_term`` parameter, and legacy response keys).
 
     Args:
         file_path: Path to the .docx or .doc file.
-        search_term: String or pattern to search for.
+        search_term: Literal string to search for.
         match_case: Case-sensitive search flag (default: False).
         max_matches: Maximum number of matches to return (default: 50, max: 200).
     """
-    try:
-        doc = load_document(file_path)
-        matches = []
-        flags = 0 if match_case else re.IGNORECASE
-        pattern = re.compile(re.escape(search_term), flags)
-        safe_max = min(max(1, max_matches), 200)
+    canonical = find_text(
+        file_path=file_path,
+        search_text=search_term,
+        match_case=match_case,
+        max_matches=max_matches,
+    )
+    if "error" in canonical:
+        return {"error": canonical["error"]}
 
-        for p_idx, p in enumerate(doc.paragraphs):
-            if pattern.search(p.text):
-                matches.append(
-                    {
-                        "location": f"Paragraph #{p_idx + 1}",
-                        "style": p.style.name if p.style else "",
-                        "text": p.text.strip(),
-                    }
-                )
-                if len(matches) >= safe_max:
-                    break
+    legacy_matches: List[Dict[str, Any]] = []
+    canonical_matches = canonical.get("matches", [])
+    if canonical_matches:
+        try:
+            doc = load_document(canonical.get("file_path", file_path))
+        except Exception as e:
+            return {"error": str(e)}
 
-        if len(matches) < safe_max:
-            for s_idx, section in enumerate(doc.sections, 1):
-                h_text = " ".join(p.text for p in section.header.paragraphs)
-                if pattern.search(h_text):
-                    matches.append({"location": f"Section {s_idx} Header", "text": h_text.strip()})
-                f_text = " ".join(p.text for p in section.footer.paragraphs)
-                if pattern.search(f_text):
-                    matches.append({"location": f"Section {s_idx} Footer", "text": f_text.strip()})
-                if len(matches) >= safe_max:
-                    break
-
-        if len(matches) < safe_max:
-            for t_idx, table in enumerate(doc.tables, 1):
-                for r_idx, row in enumerate(table.rows):
-                    for c_idx, cell in enumerate(row.cells):
-                        if pattern.search(cell.text):
-                            matches.append(
-                                {
-                                    "location": f"Table {t_idx}, Row {r_idx + 1}, Col {c_idx + 1}",
-                                    "text": cell.text.strip(),
-                                }
-                            )
-                            if len(matches) >= safe_max:
-                                break
-                    if len(matches) >= safe_max:
-                        break
-                if len(matches) >= safe_max:
-                    break
-
-        result_dict: Dict[str, Any] = {
-            "file_path": os.path.abspath(file_path),
-            "search_term": search_term,
-            "total_matches": len(matches),
-            "limit_reached": len(matches) >= safe_max,
-            "matches": matches,
+        body_by_index: Dict[int, tuple[str, str]] = {
+            idx: (p.style.name if p.style else "", p.text.strip())
+            for idx, p in enumerate(doc.paragraphs, 1)
         }
-        if len(matches) >= safe_max:
-            result_dict["notice"] = (
-                f"... [TRUNCATED: Showing first {safe_max} matches. Narrow your search term for more specific results] ..."
-            )
+        top_level_tbl_by_el = {t._tbl: i for i, t in enumerate(doc.tables, 1)}
+        recursive_to_top_level: Dict[int, int] = {}
+        full_text_by_pid: Dict[str, str] = {}
+        for p in doc.paragraphs:
+            pid_val = get_paragraph_id(p)
+            if pid_val:
+                full_text_by_pid[pid_val] = p.text.strip()
+        for rec_idx, table in enumerate(iter_all_tables_recursive(doc), 1):
+            if table._tbl in top_level_tbl_by_el:
+                recursive_to_top_level[rec_idx] = top_level_tbl_by_el[table._tbl]
+            for row in table.rows:
+                for cell in row.cells:
+                    for p in cell.paragraphs:
+                        pid_val = get_paragraph_id(p)
+                        if pid_val:
+                            full_text_by_pid.setdefault(pid_val, p.text.strip())
+        for sec in doc.sections:
+            for hf in (
+                sec.header,
+                sec.first_page_header,
+                getattr(sec, "even_page_header", None),
+                sec.footer,
+                sec.first_page_footer,
+                getattr(sec, "even_page_footer", None),
+            ):
+                if hf:
+                    for p in hf.paragraphs:
+                        pid_val = get_paragraph_id(p)
+                        if pid_val:
+                            full_text_by_pid.setdefault(pid_val, p.text.strip())
 
-        return result_dict
-    except Exception as e:
-        return {"error": str(e)}
+        for m in canonical_matches:
+            loc = str(m.get("location", ""))
+            pid = m.get("paragraph_id")
+            if loc == "body" and isinstance(m.get("paragraph_index"), int):
+                p_idx = m["paragraph_index"]
+                style_name, full_text = body_by_index.get(
+                    p_idx,
+                    ("", m.get("context", m.get("matched_text", ""))),
+                )
+                entry: Dict[str, Any] = {
+                    "location": f"Paragraph #{p_idx}",
+                    "style": style_name,
+                    "text": full_text,
+                }
+            else:
+                legacy_loc = loc
+                tbl_match = re.match(r"^table:(\d+):r(\d+):c(\d+):p\d+$", loc)
+                sec_match = re.match(r"^section:(\d+):(header|footer):p\d+$", loc)
+                if tbl_match:
+                    rec_t = int(tbl_match.group(1))
+                    top_t = recursive_to_top_level.get(rec_t)
+                    if top_t is not None:
+                        legacy_loc = f"Table {top_t}, Row {tbl_match.group(2)}, Col {tbl_match.group(3)}"
+                elif sec_match:
+                    sec_num = sec_match.group(1)
+                    kind_label = "Header" if sec_match.group(2) == "header" else "Footer"
+                    legacy_loc = f"Section {sec_num} {kind_label}"
+
+                entry = {
+                    "location": legacy_loc,
+                    "text": (
+                        full_text_by_pid.get(pid)
+                        if isinstance(pid, str) and pid in full_text_by_pid
+                        else m.get("context", m.get("matched_text", ""))
+                    ),
+                }
+            for extra_key in ("paragraph_index", "paragraph_id", "start", "end", "matched_text"):
+                if extra_key in m:
+                    entry[extra_key] = m[extra_key]
+            legacy_matches.append(entry)
+
+    safe_max = min(max(1, max_matches), 200)
+    limit_reached = bool(canonical.get("limit_reached", False))
+    result_dict: Dict[str, Any] = {
+        "file_path": canonical.get("file_path", os.path.abspath(file_path)),
+        "search_term": search_term,
+        "total_matches": canonical.get("total_matches", len(legacy_matches)),
+        "limit_reached": limit_reached,
+        "matches": legacy_matches,
+    }
+    if limit_reached:
+        result_dict["notice"] = (
+            f"... [TRUNCATED: Showing first {safe_max} matches. Narrow your search term for more specific results] ..."
+        )
+    return result_dict
 
 
 @mcp.tool()
