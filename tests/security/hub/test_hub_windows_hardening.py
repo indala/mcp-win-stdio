@@ -113,7 +113,7 @@ def test_remediate_permissive_directory(temp_sec_dir):
     test_dir.mkdir()
 
     # Pre-check initial SDDL (inherits from temp dir, usually includes broad ACEs)
-    initial_sddl = get_sddl_string(test_dir)
+    get_sddl_string(test_dir)
 
     # Secure the directory
     secure_directory(test_dir)
@@ -305,7 +305,7 @@ def test_pid_reuse_creation_time_detection(temp_sec_dir):
     mgr = HubInstanceManager(metadata_path=meta_path)
 
     # Acquire instance
-    meta = mgr.acquire(pid=os.getpid(), pipe_name="\\\\.\\pipe\\test-reuse-pipe")
+    mgr.acquire(pid=os.getpid(), pipe_name="\\\\.\\pipe\\test-reuse-pipe")
     assert meta_path.is_file()
 
     # Simulate that OS kernel PID is alive, but its creation time is different (PID was reused)

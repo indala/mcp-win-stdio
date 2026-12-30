@@ -854,8 +854,6 @@ def test_tunnel_auth_middleware_identical_in_both_modes(stateless_flag):
     from starlette.routing import Route
     from starlette.testclient import TestClient
 
-    from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware
-    from mcp_win_stdio.core.tunnel_auth.bearer import BearerAuthProvider
 
     captured_app = {}
 
@@ -901,7 +899,6 @@ def test_tunnel_concurrent_requests_isolate_principal_and_session():
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
     from starlette.routing import Route
-    from starlette.testclient import TestClient
 
     from mcp_win_stdio.core.permissions import CURRENT_PRINCIPAL_ID
     from mcp_win_stdio.core.tunnel import TunnelAuthMiddleware

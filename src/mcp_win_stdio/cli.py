@@ -866,7 +866,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             else:
                 print(f"Error: Module '{module_name}' does not expose 'mcp'.", file=sys.stderr)
                 sys.exit(1)
-        except ModuleNotFoundError as e:
+        except ModuleNotFoundError:
             pkg = srv.get("package", f"mcp-win-stdio-{server_name}")
             print(f"Error: Server package '{pkg}' is not installed in the current environment.", file=sys.stderr)
             print(

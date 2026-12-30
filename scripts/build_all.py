@@ -55,7 +55,7 @@ def build_all():
     for pkg in PACKAGES:
         rel_name = pkg.name if pkg != ROOT_DIR else "mcp-win-stdio (root)"
         print(f"\n📦 Building: {rel_name} ({pkg})...")
-        res = subprocess.run([sys.executable, "-m", "build", str(pkg)], check=True)
+        subprocess.run([sys.executable, "-m", "build", str(pkg)], check=True)
         built_count += 1
 
         # Move artifacts to central dist directory

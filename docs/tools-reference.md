@@ -24,12 +24,12 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 | **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |
 | **SSH** | `mcp-win-stdio-ssh` | 34 | Multi-host connection pool, PTY terminal sessions, background jobs, SFTP |
 | **Word** | `mcp-win-stdio-word` | 30 | Multi-unit geometry, typography, tables, stable anchors, run-preserving edits, atomic transactions, template filling, COM PDF export |
-| **Explorer** | `mcp-win-stdio-explorer` | 16 | Token-safe collapsible tree, AST code outlines, regex grep, fuzzy search, targeted edits |
+| **Explorer** | `mcp-win-stdio-explorer` | 25 | Token-safe navigation, code intelligence, project dependency graph, safe multi-file refactoring |
 | **TypeScript** | `mcp-win-stdio-tsc` | 12 | 0ms in-memory cache, multi-project watchers, actionable diagnostic fixes |
 | **RAG** | `mcp-win-stdio-rag` | 11 | Web crawling, local & remote repository indexing, hybrid BM25 + TF-IDF search |
 | **Excel & DB** | `mcp-win-stdio-excel-db` | 11 | Zero-context streaming from DB to Excel, chunked upserts, cross-source joins |
 | **Arch** | `mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution tracing, ERD diagrams |
-| **Terminal** | `mcp-win-stdio-terminal` | 6 | Session-isolated local command execution & workspace aliases across supported shells |
+| **Terminal** | `mcp-win-stdio-terminal` | 11 | Session-isolated command execution, workspace aliases, and managed persistent process sessions |
 
 ---
 
@@ -69,13 +69,14 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 * **Precision Editing & Transactions (v2)**: `inspect_document`, `find_text`, `format_paragraph`, `format_text_range`, `replace_text_range`, `insert_paragraph_at`, `delete_paragraph`, `move_paragraphs`, `edit_hyperlink`, `apply_document_edits`.
 * **Inspection & Conversion**: `read_word_document`, `search_word_document`, `get_document_outline`, `get_document_metadata`, `get_headers_and_footers`, `inspect_revisions_and_comments`, `export_to_pdf` (Word COM automation).
 
-### 6. Workspace Explorer MCP (`mcp-win-stdio-explorer`) — 18 Tools
+### 6. Workspace Explorer MCP (`mcp-win-stdio-explorer`) — 25 Tools
 * **Token-Safe Directory Navigation**: `list_dir`, `get_directory_tree` (collapses heavy dependencies like `node_modules`, `.next`, `dist`, `.git`), `workspace_summary`, `export_tree_to_file`.
 * **Fast Search**: `find_files` (glob matching), `fuzzy_find` (RapidFuzz typo-tolerant filename searching), `grep_search` (in-file regex grep with context windows).
 * **Code Intelligence**: `get_code_outline` (AST extraction of Python classes/functions and JS/TS signatures), `get_file_info`, `find_symbol`, `get_code_stats`, `find_duplicate_files`.
 * **Content Access**: `read_file` (windowed line slicing with binary protection), `read_head_tail`.
 * **File Authoring (Mutating)**: `replace_in_file` (exact contiguous text replacement), `write_file` (file creation, overwrite, or append at the supplied host path).
 * **Structured Replacement (Mutating)**: `replace_text` (find and replace text or multi-line sentences across files, with preview diffs by default), `replace_symbol` (AST-aware replacement of Python and TypeScript/JavaScript declarations, with syntax validation and preview diffs by default).
+* **Project Graph & Refactoring**: `get_imports` (resolve static and dynamic imports), `get_dependents` (find files importing a target), `find_references` (locate symbol references), `edit_files` (atomic multi-file targeted edits with unified diffs), `move_path` (move files/directories and update relative TS/JS imports), `delete_path` (dependency-aware deletion), `rename_symbol` (atomic cross-file symbol rename). Mutating operations default to preview/dry-run where supported.
 
 Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox.
 
@@ -100,6 +101,7 @@ Explorer file tools accept explicit host paths; the active workspace context is 
 * **Tracing & Blast-Radius**: `blueprint_trace` (traces entry points through service layers down to database entities), `blueprint_impact` (dependency impact analysis for proposed refactors).
 * **Diagramming & Auditing**: `blueprint_erd` (generates entity-relationship diagrams from schema models), `blueprint_audit` (audits workspace architecture health and cross-layer mismatches).
 
-### 11. Workspace Terminal MCP (`mcp-win-stdio-terminal`) — 6 Tools
-* **Session & Alias Management**: `terminal_configure`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.
-* **Execution**: `terminal_run` for bounded foreground command and multi-step execution across supported shells.
+### 11. Workspace Terminal MCP (`mcp-win-stdio-terminal`) — 11 Tools
+* **Session & Alias Management**: `terminal_configure` (persistent shell/workspace/environment configuration), `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.
+* **Foreground Execution**: `terminal_run` for bounded foreground commands and multi-step execution across supported shells.
+* **Managed Process Sessions**: `terminal_start` (launch a persistent process and return its process ID), `terminal_read` (read incremental stdout/stderr using byte cursors), `terminal_write` (send stdin, EOF, or supported interrupt signals), `terminal_status` (inspect process state and exit information), `terminal_stop` (terminate a process and its descendants).

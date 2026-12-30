@@ -57,7 +57,7 @@ Compatibility notes & defense in depth:
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 import pandas as pd
 from sqlalchemy import text

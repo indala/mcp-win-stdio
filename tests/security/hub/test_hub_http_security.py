@@ -691,7 +691,7 @@ def test_bind_address_ipaddress_validation_policy(monkeypatch):
     sup = ProcessSupervisor(registry=reg, auto_start_monitor=False)
     bridge = StreamableHttpBridge(supervisor=sup, registry=reg)
     try:
-        app = bridge.create_asgi_app()
+        bridge.create_asgi_app()
         # Verify bridge transport_security settings
         ts_settings = bridge.transport_security
         assert ts_settings is not None

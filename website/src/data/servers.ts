@@ -380,7 +380,7 @@ export const SERVER_META: Record<string, ServerMeta> = {
   },
 };
 
-// Synchronize SERVER_META toolsCount with canonical tools-catalog.json (253 total).
+// Synchronize SERVER_META toolsCount with the canonical generated tool catalog.
 const CANONICAL_COUNTS = getServerToolCounts();
 for (const slug of Object.keys(SERVER_META)) {
   const canonical = CANONICAL_COUNTS.bySlug[slug];

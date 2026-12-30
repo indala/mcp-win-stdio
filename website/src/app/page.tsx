@@ -13,7 +13,6 @@ const jsonLd = {
   name: SITE_INFO.name,
   applicationCategory: "DeveloperApplication",
   operatingSystem: "Windows 10, Windows 11",
-  softwareVersion: SITE_INFO.version,
   url: SITE_INFO.url,
   description: SITE_INFO.description,
 };

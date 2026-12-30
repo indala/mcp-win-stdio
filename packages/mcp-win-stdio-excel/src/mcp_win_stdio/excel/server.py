@@ -3626,7 +3626,6 @@ def create_table(
     min_c = min_col or 1
     min_r = min_row or 1
     max_c = max_col or min_c
-    max_r = max_row or min_r
     for col_i in range(min_c, max_c + 1):
         c_val = ws.cell(row=min_r, column=col_i).value
         if c_val is None or not isinstance(c_val, str):

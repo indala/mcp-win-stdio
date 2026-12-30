@@ -548,7 +548,7 @@ def test_oauth_permission_ceiling_enforcement():
             "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}},
         }
         init_resp = client_ro.post("/mcp", json=init_payload, headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"})
-        sess_id = init_resp.headers.get("mcp-session-id")
+        init_resp.headers.get("mcp-session-id")
 
         assert 'stop_server' not in mcp._tool_manager._tools
 
@@ -1420,7 +1420,7 @@ def test_phase3_corrupted_or_missing_state_fails_closed(tmp_path):
     from mcp_win_stdio.core.hub.security import write_secure_json_file
 
     state_file = tmp_path / "corrupt_state.json"
-    provider = OAuthProvider(permission_mode="read_only", state_path=state_file)
+    OAuthProvider(permission_mode="read_only", state_path=state_file)
     valid_payload = json.loads(state_file.read_text(encoding="utf-8"))
 
     # 1. Invalid JSON

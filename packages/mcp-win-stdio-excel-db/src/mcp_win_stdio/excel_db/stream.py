@@ -313,7 +313,6 @@ def py_template_pipeline(
         targets: Placement targets mapping table names to sheets, start cells, and table styles.
         db_resolver_func: Function to resolve connection names to URLs.
     """
-    import numpy as np
     from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
     t_start = datetime.now()
@@ -397,7 +396,6 @@ def py_template_pipeline(
                 ws.cell(row=current_row, column=start_col_idx + c_idx, value=str(col_name))
             current_row += 1
 
-        data_start_row = current_row
 
         # Write Data Rows
         for r_idx, row_vals in enumerate(df_target.itertuples(index=False, name=None)):

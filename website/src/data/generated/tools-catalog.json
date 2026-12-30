@@ -1,9 +1,8 @@
 {
   "generatedFrom": "docs/tools-reference.md",
-  "version": "0.6.2",
   "totalServers": 11,
-  "totalDeclaredTools": 255,
-  "totalParsedTools": 255,
+  "totalDeclaredTools": 267,
+  "totalParsedTools": 267,
   "servers": [
     {
       "slug": "git",
@@ -953,7 +952,7 @@
       "slug": "explorer",
       "pkg": "mcp-win-stdio-explorer",
       "title": "Workspace Explorer MCP",
-      "declaredTools": 18,
+      "declaredTools": 25,
       "categories": [
         {
           "name": "Token-Safe Directory Navigation",
@@ -1062,12 +1061,46 @@
               "note": "AST-aware replacement of Python and TypeScript/JavaScript declarations, with syntax validation and preview diffs by default"
             }
           ]
+        },
+        {
+          "name": "Project Graph & Refactoring",
+          "summary": "`get_imports` (resolve static and dynamic imports), `get_dependents` (find files importing a target), `find_references` (locate symbol references), `edit_files` (atomic multi-file targeted edits with unified diffs), `move_path` (move files/directories and update relative TS/JS imports), `delete_path` (dependency-aware deletion), `rename_symbol` (atomic cross-file symbol rename). Mutating operations default to preview/dry-run where supported.",
+          "tools": [
+            {
+              "name": "get_imports",
+              "note": "resolve static and dynamic imports"
+            },
+            {
+              "name": "get_dependents",
+              "note": "find files importing a target"
+            },
+            {
+              "name": "find_references",
+              "note": "locate symbol references"
+            },
+            {
+              "name": "edit_files",
+              "note": "atomic multi-file targeted edits with unified diffs"
+            },
+            {
+              "name": "move_path",
+              "note": "move files/directories and update relative TS/JS imports"
+            },
+            {
+              "name": "delete_path",
+              "note": "dependency-aware deletion"
+            },
+            {
+              "name": "rename_symbol",
+              "note": "atomic cross-file symbol rename"
+            }
+          ]
         }
       ],
       "notes": [
         "Explorer file tools accept explicit host paths; the active workspace context is not an allowed-root boundary. Do not treat it as a filesystem sandbox."
       ],
-      "parsedTools": 18
+      "parsedTools": 25
     },
     {
       "slug": "tsc",
@@ -1347,15 +1380,15 @@
       "slug": "terminal",
       "pkg": "mcp-win-stdio-terminal",
       "title": "Workspace Terminal MCP",
-      "declaredTools": 6,
+      "declaredTools": 11,
       "categories": [
         {
           "name": "Session & Alias Management",
-          "summary": "`terminal_configure`, `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.",
+          "summary": "`terminal_configure` (persistent shell/workspace/environment configuration), `terminal_workspace_add`, `terminal_workspace_list`, `terminal_workspace_remove`, `terminal_workspace_select`.",
           "tools": [
             {
               "name": "terminal_configure",
-              "note": ""
+              "note": "persistent shell/workspace/environment configuration"
             },
             {
               "name": "terminal_workspace_add",
@@ -1376,18 +1409,44 @@
           ]
         },
         {
-          "name": "Execution",
-          "summary": "`terminal_run` for bounded foreground command and multi-step execution across supported shells.",
+          "name": "Foreground Execution",
+          "summary": "`terminal_run` for bounded foreground commands and multi-step execution across supported shells.",
           "tools": [
             {
               "name": "terminal_run",
               "note": ""
             }
           ]
+        },
+        {
+          "name": "Managed Process Sessions",
+          "summary": "`terminal_start` (launch a persistent process and return its process ID), `terminal_read` (read incremental stdout/stderr using byte cursors), `terminal_write` (send stdin, EOF, or supported interrupt signals), `terminal_status` (inspect process state and exit information), `terminal_stop` (terminate a process and its descendants).",
+          "tools": [
+            {
+              "name": "terminal_start",
+              "note": "launch a persistent process and return its process ID"
+            },
+            {
+              "name": "terminal_read",
+              "note": "read incremental stdout/stderr using byte cursors"
+            },
+            {
+              "name": "terminal_write",
+              "note": "send stdin, EOF, or supported interrupt signals"
+            },
+            {
+              "name": "terminal_status",
+              "note": "inspect process state and exit information"
+            },
+            {
+              "name": "terminal_stop",
+              "note": "terminate a process and its descendants"
+            }
+          ]
         }
       ],
       "notes": [],
-      "parsedTools": 6
+      "parsedTools": 11
     }
   ]
 }

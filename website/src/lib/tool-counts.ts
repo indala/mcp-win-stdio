@@ -1,7 +1,6 @@
 import catalog from "@/data/generated/tools-catalog.json";
 
 export interface ServerToolCounts {
-  version: string;
   totalServers: number;
   totalTools: number;
   bySlug: Record<string, number>;
@@ -16,7 +15,6 @@ export function getServerToolCounts(): ServerToolCounts {
     bySlug[srv.slug] = srv.declaredTools;
   }
   return {
-    version: catalog.version,
     totalServers: catalog.totalServers,
     totalTools: catalog.totalDeclaredTools,
     bySlug,

@@ -180,7 +180,7 @@ def test_call_tool_json_string_argument_parsing():
         mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
         # Valid JSON string should be auto-parsed into dict
-        res = call_tool(
+        call_tool(
             server="db",
             tool="read_query",
             arguments='{"sql": "SELECT 1;"}',
@@ -212,7 +212,7 @@ def test_call_tool_stacking_fallback():
             mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
             # Calling call_tool with only arguments (no server, no tool)
-            res = call_tool(arguments={"sql": "SELECT 1;"})
+            call_tool(arguments={"sql": "SELECT 1;"})
             assert mock_proc.call_tool.called
             tool_called = mock_proc.call_tool.call_args[0][0]
             assert tool_called == "read_query"
@@ -227,7 +227,7 @@ def test_call_tool_and_describe_tool_accepts_clean_name():
         mock_proc.call_tool.return_value = {"success": True}
         mock_pool.lease.return_value.__enter__.return_value = mock_proc
 
-        res = call_tool(name="read_query", arguments={"sql": "SELECT 1;"})
+        call_tool(name="read_query", arguments={"sql": "SELECT 1;"})
         assert mock_proc.call_tool.called
         assert mock_proc.call_tool.call_args[0][0] == "read_query"
 
@@ -402,7 +402,7 @@ def test_execute_query_blocks_naked_delete(tmp_path):
 
 
 def test_undo_query_and_audit_log(tmp_path):
-    audit_file = tmp_path / "db_audit.jsonl"
+    tmp_path / "db_audit.jsonl"
     with patch("mcp_win_stdio.db.server.DB_CONNECTIONS_FILE", tmp_path / "db_connections.json"):
         # Log a mutating write record with before_image
         audit_id = _log_statement_audit(

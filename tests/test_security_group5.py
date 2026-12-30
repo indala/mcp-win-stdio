@@ -7,7 +7,7 @@ import asyncio
 import logging
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from mcp_win_stdio.explorer import server as explorer_server

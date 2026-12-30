@@ -5,7 +5,6 @@ Zero-Clone Remote Git Streaming, and Section-Aware Hybrid Vector Search.
 Part of mcp-win-stdio.
 """
 
-import asyncio
 import concurrent.futures
 import json
 import math
@@ -336,7 +335,7 @@ def index_remote_repo(
         total_new_chunks = store.update_files_batch(collection=col_id, files_data=files_to_update)
         updated_count = len(files_to_update)
 
-        pruned_count = store.prune_orphaned_files(collection=col_id, live_file_paths=live_paths)
+        store.prune_orphaned_files(collection=col_id, live_file_paths=live_paths)
 
         resolved_branch = stream_res.get("repo_meta", {}).get("branch") or parsed.get("branch") or "main"
         store.set_collection_meta(

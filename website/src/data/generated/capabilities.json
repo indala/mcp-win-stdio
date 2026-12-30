@@ -263,29 +263,36 @@
       },
       {
         "name": "audit_database_health",
-        "summary": "Comprehensive database-wide health audit for PostgreSQL. Returns three categories of actionable findings: 1. unindexed_foreign_keys  \u2014 FK columns with no supporting index (causes slow JOINs). 2. unused_indexes          \u2014 Truly unused indexes with zero scans (excludes Primary Keys & Unique Constraints). 3. bloated_tables          \u2014 Tables with >20% dead tuples that need VACUUM.",
-        "description": "Comprehensive database-wide health audit for PostgreSQL. Returns three categories of actionable findings: 1. unindexed_foreign_keys  \u2014 FK columns with no supporting index (causes slow JOINs). 2. unused_indexes          \u2014 Truly unused indexes with zero scans (excludes Primary Keys & Unique Constraints). 3. bloated_tables          \u2014 Tables with >20% dead tuples that need VACUUM.",
+        "summary": "Read-only database health audit for PostgreSQL, MySQL, and MariaDB. PostgreSQL returns unindexed foreign keys, unused indexes, and bloated tables. MySQL/MariaDB detects the server variant and runs privilege-aware checks in 'quick' or 'deep' mode.",
+        "description": "Read-only database health audit for PostgreSQL, MySQL, and MariaDB. PostgreSQL returns unindexed foreign keys, unused indexes, and bloated tables. MySQL/MariaDB detects the server variant and runs privilege-aware checks in 'quick' or 'deep' mode.",
         "parameters": [
           {
             "name": "schema",
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Schema to audit. Default None (or '*'/'all') audits all non-system schemas."
+            "description": "Schema/database to audit. Default None (or '*'/'all') audits all non-system schemas (PostgreSQL) or active DB (MySQL/MariaDB)."
           },
           {
             "name": "detail",
             "type": "bool",
             "required": false,
             "default": "False",
-            "description": "If True, returns full list of all unused indexes. Default False caps at top 15 by size."
+            "description": "If True, returns full list of all unused indexes (PostgreSQL). Default False caps at top 15 by size."
+          },
+          {
+            "name": "mode",
+            "type": "str",
+            "required": false,
+            "default": "'quick'",
+            "description": "Audit depth: 'quick' (default) or 'deep'."
           },
           {
             "name": "connection",
             "type": "Optional[str]",
             "required": false,
             "default": "None",
-            "description": "Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context); passing a value overrides it for this call only without changing the active connection."
+            "description": "Optional database connection alias or URL. Omit to use the active connection from use_database (or session manage_context)."
           },
           {
             "name": "server",
@@ -361,8 +368,8 @@
       },
       {
         "name": "compact_schema_overview",
-        "summary": "Token-optimized compact schema overview returning ultra-concise 1-line table definitions. Example: '\u2022 props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)' Condenses 50+ enterprise tables into <1000 tokens to protect context windows.",
-        "description": "Token-optimized compact schema overview returning ultra-concise 1-line table definitions. Example: '\u2022 props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)' Condenses 50+ enterprise tables into <1000 tokens to protect context windows.",
+        "summary": "[DEPRECATED: Use schema_overview(detail='compact') instead.] Token-optimized compact schema overview returning ultra-concise 1-line table definitions. Example: '\u2022 props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)' Preserved as a compatibility wrapper with default max_tables=80; delegates directly to schema_overview.",
+        "description": "[DEPRECATED: Use schema_overview(detail='compact') instead.] Token-optimized compact schema overview returning ultra-concise 1-line table definitions. Example: '\u2022 props_management.materials (id: uuid PK, material_number: varchar UQ, department_id: uuid FK->departments)' Preserved as a compatibility wrapper with default max_tables=80; delegates directly to schema_overview.",
         "parameters": [
           {
             "name": "schema",
@@ -648,8 +655,8 @@
       },
       {
         "name": "dump_database",
-        "summary": "Export an SQL dump snapshot of the database using native pg_dump or mysqldump. Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').",
-        "description": "Export an SQL dump snapshot of the database using native pg_dump or mysqldump. Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').",
+        "summary": "Export a database snapshot using native pg_dump/mysqldump or SQLite online backup API. Supports PostgreSQL formats: 'plain' (-Fp), 'custom' (-Fc), and 'directory' (-Fd). Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').",
+        "description": "Export a database snapshot using native pg_dump/mysqldump or SQLite online backup API. Supports PostgreSQL formats: 'plain' (-Fp), 'custom' (-Fc), and 'directory' (-Fd). Accepts both snake_case ('output_path', 'schema_only') and camelCase ('outputPath', 'schemaOnly').",
         "parameters": [
           {
             "name": "database",
@@ -684,6 +691,20 @@
             "type": "Optional[bool]",
             "required": false,
             "default": "None",
+            "description": ""
+          },
+          {
+            "name": "format",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "strategy",
+            "type": "str",
+            "required": false,
+            "default": "'auto'",
             "description": ""
           },
           {
@@ -1599,8 +1620,8 @@
       },
       {
         "name": "restore_database",
-        "summary": "Restore a database from a .sql dump file using native psql or mysql. Accepts both snake_case ('dump_file_path', 'file_path') and camelCase ('dumpFilePath').",
-        "description": "Restore a database from a .sql dump file using native psql or mysql. Accepts both snake_case ('dump_file_path', 'file_path') and camelCase ('dumpFilePath').",
+        "summary": "Restore a database from a dump file/directory using psql, pg_restore, or mysql. Detects PostgreSQL archive formats (plain SQL vs custom -Fc / directory -Fd) automatically. Uses a protected temp option file for MySQL/MariaDB credentials (no password on argv).",
+        "description": "Restore a database from a dump file/directory using psql, pg_restore, or mysql. Detects PostgreSQL archive formats (plain SQL vs custom -Fc / directory -Fd) automatically. Uses a protected temp option file for MySQL/MariaDB credentials (no password on argv).",
         "parameters": [
           {
             "name": "database",
@@ -1631,6 +1652,13 @@
             "description": ""
           },
           {
+            "name": "format",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
             "name": "server",
             "type": "Optional[str]",
             "required": false,
@@ -1648,8 +1676,8 @@
       },
       {
         "name": "schema_overview",
-        "summary": "High-level architecture map of tables, column summaries, estimated row counts, and disk sizes. Capped to prevent context window bloat in large enterprise databases.",
-        "description": "High-level architecture map of tables, column summaries, estimated row counts, and disk sizes. Capped to prevent context window bloat in large enterprise databases.",
+        "summary": "High-level architecture map of database tables. Supports two presentation modes: - ``detail='summary'`` (default): structured table rows with estimated row counts and disk sizes. - ``detail='compact'``: token-optimized 1-line table definitions with columns, PK/UQ/IDX/FK tags.",
+        "description": "High-level architecture map of database tables. Supports two presentation modes: - ``detail='summary'`` (default): structured table rows with estimated row counts and disk sizes. - ``detail='compact'``: token-optimized 1-line table definitions with columns, PK/UQ/IDX/FK tags. Capped to prevent context window bloat in large enterprise databases.",
         "parameters": [
           {
             "name": "schema",
@@ -1678,6 +1706,13 @@
             "required": false,
             "default": "60",
             "description": "Maximum number of tables to detail (default 60, max 150)."
+          },
+          {
+            "name": "detail",
+            "type": "Literal['summary', 'compact']",
+            "required": false,
+            "default": "'summary'",
+            "description": "Presentation mode: 'summary' (default) or 'compact'."
           }
         ]
       },
@@ -3291,8 +3326,8 @@
       },
       {
         "name": "preview_sheet",
-        "summary": "Preview the first N rows of a sheet. Loads only requested rows for speed and minimal token consumption. Automatically detects header row if not specified and cleans duplicate or missing column names.",
-        "description": "Preview the first N rows of a sheet. Loads only requested rows for speed and minimal token consumption. Automatically detects header row if not specified and cleans duplicate or missing column names.",
+        "summary": "Preview the first N rows of a sheet. Loads only requested rows for speed and minimal token consumption. Automatically detects header row if not specified and cleans duplicate or missing column names. Use 'read_range' for arbitrary row slices (e.g. rows 100-150), or 'query_rows' for filtering/pagination.",
+        "description": "Preview the first N rows of a sheet. Loads only requested rows for speed and minimal token consumption. Automatically detects header row if not specified and cleans duplicate or missing column names. Use 'read_range' for arbitrary row slices (e.g. rows 100-150), or 'query_rows' for filtering/pagination.",
         "parameters": [
           {
             "name": "file_path",
@@ -3410,8 +3445,8 @@
       },
       {
         "name": "query_rows",
-        "summary": "Query, filter, and paginate through Excel rows using Pandas vectorized expressions. To protect chat context window from credit-draining token bloat, responses are safety-capped. For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.",
-        "description": "Query, filter, and paginate through Excel rows using Pandas vectorized expressions. To protect chat context window from credit-draining token bloat, responses are safety-capped. For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.",
+        "summary": "Query, filter, and paginate through Excel rows using safe Pandas-style expressions. Use 'preview_sheet' to quickly inspect the first rows with header auto-detection, or 'read_range' for positional row slices without filtering. To protect chat context window from credit-draining token bloat, responses are safety-capped. For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.",
+        "description": "Query, filter, and paginate through Excel rows using safe Pandas-style expressions. Use 'preview_sheet' to quickly inspect the first rows with header auto-detection, or 'read_range' for positional row slices without filtering. To protect chat context window from credit-draining token bloat, responses are safety-capped. For bulk data (>100 rows), use 'get_column_values', 'compare_column_values', 'export_to_csv', or format='compact' / 'tsv'.",
         "parameters": [
           {
             "name": "file_path",
@@ -3473,8 +3508,8 @@
       },
       {
         "name": "read_range",
-        "summary": "Read a specific slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet. Capped to prevent context window bloat.",
-        "description": "Read a specific slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet. Capped to prevent context window bloat.",
+        "summary": "Read a specific positional slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet. Use 'preview_sheet' for quick top-N header-auto-detected inspection, or 'query_rows' for filtering and offset pagination. Capped to prevent context window bloat.",
+        "description": "Read a specific positional slice of rows (e.g. rows 100 to 150) without loading the entire spreadsheet. Use 'preview_sheet' for quick top-N header-auto-detected inspection, or 'query_rows' for filtering and offset pagination. Capped to prevent context window bloat.",
         "parameters": [
           {
             "name": "file_path",
@@ -4445,8 +4480,8 @@
       },
       {
         "name": "py_template_pipeline",
-        "summary": "Execute custom Python/Pandas logic across multiple data sources to construct structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them into a styled Excel template workbook as styled tables.",
-        "description": "Execute custom Python/Pandas logic across multiple data sources to construct structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them into a styled Excel template workbook as styled tables.",
+        "summary": "Execute custom Python/Pandas logic across multiple read-only data sources to construct structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them into a styled Excel template workbook as styled tables.",
+        "description": "Execute custom Python/Pandas logic across multiple read-only data sources to construct structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them into a styled Excel template workbook as styled tables. Security contract: - User-supplied python_script executes strictly inside an OS-enforced isolation boundary (hardened Docker container with --network=none and read-only rootfs, or zero-capability Windows AppContainer + hardened Win32 Job Object). - Fails closed (raises SandboxUnavailableError) if no OS isolation backend is available or if MWS_EXCEL_DB_ALLOW_PYTHON_PIPELINE=0. Never falls back to in-process exec(). - Database source queries execute through read-only enforced boundaries.",
         "parameters": [
           {
             "name": "template_excel_path",
@@ -4660,6 +4695,62 @@
     "slug": "explorer",
     "items": [
       {
+        "name": "delete_path",
+        "summary": "Safely delete a file or directory with optional dependency/reference checks. Blocks deletion when dependents still import target_path unless force=True. Defaults to dry_run=True.",
+        "description": "Safely delete a file or directory with optional dependency/reference checks. Blocks deletion when dependents still import target_path unless force=True. Defaults to dry_run=True.",
+        "parameters": [
+          {
+            "name": "target_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "project_root",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "force",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": ""
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": ""
+          }
+        ]
+      },
+      {
+        "name": "edit_files",
+        "summary": "Apply multiple targeted text edits atomically across one or more files with unified diffs. Each item in edits requires 'file_path', 'target', and 'replacement' (optional 'expected_count', default 1). Rolls back all writes if any file write fails. Defaults to dry_run=True.",
+        "description": "Apply multiple targeted text edits atomically across one or more files with unified diffs. Each item in edits requires 'file_path', 'target', and 'replacement' (optional 'expected_count', default 1). Rolls back all writes if any file write fails. Defaults to dry_run=True.",
+        "parameters": [
+          {
+            "name": "edits",
+            "type": "List[FileEditSpec]",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": ""
+          }
+        ]
+      },
+      {
         "name": "export_tree_to_file",
         "summary": "Export a complete un-truncated directory map or file inventory directly to a file on disk. This avoids consuming chat context window tokens while creating persistent workspace documentation.",
         "description": "Export a complete un-truncated directory map or file inventory directly to a file on disk. This avoids consuming chat context window tokens while creating persistent workspace documentation.",
@@ -4821,6 +4912,41 @@
         ]
       },
       {
+        "name": "find_references",
+        "summary": "Find references to a symbol across files (AST-aware for Python, identifier-aware for TS/JS and others).",
+        "description": "Find references to a symbol across files (AST-aware for Python, identifier-aware for TS/JS and others).",
+        "parameters": [
+          {
+            "name": "symbol_name",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "search_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "max_files",
+            "type": "int",
+            "required": false,
+            "default": "500",
+            "description": ""
+          },
+          {
+            "name": "max_results",
+            "type": "int",
+            "required": false,
+            "default": "200",
+            "description": ""
+          }
+        ]
+      },
+      {
         "name": "find_symbol",
         "summary": "Search for symbol definitions (functions, classes, methods, interfaces, types) across codebase files. Honors .gitignore and smart ignore rules.",
         "description": "Search for symbol definitions (functions, classes, methods, interfaces, types) across codebase files. Honors .gitignore and smart ignore rules.",
@@ -4961,6 +5087,41 @@
         ]
       },
       {
+        "name": "get_dependents",
+        "summary": "Find files within project_root that import target_path.",
+        "description": "Find files within project_root that import target_path.",
+        "parameters": [
+          {
+            "name": "target_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "project_root",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "tsconfig_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "max_files",
+            "type": "int",
+            "required": false,
+            "default": "1000",
+            "description": ""
+          }
+        ]
+      },
+      {
         "name": "get_directory_tree",
         "summary": "Render a clean, token-safe directory hierarchy with smart collapsing and .gitignore awareness. Instead of blowing context on node_modules or .git, it collapses them into informative summary nodes.",
         "description": "Render a clean, token-safe directory hierarchy with smart collapsing and .gitignore awareness. Instead of blowing context on node_modules or .git, it collapses them into informative summary nodes.",
@@ -5055,6 +5216,34 @@
             "required": false,
             "default": "False",
             "description": "Compute SHA256 and MD5 hashes (files only, default False)."
+          }
+        ]
+      },
+      {
+        "name": "get_imports",
+        "summary": "List static and dynamic imports in a Python or TS/JS file with resolved target paths.",
+        "description": "List static and dynamic imports in a Python or TS/JS file with resolved target paths.",
+        "parameters": [
+          {
+            "name": "file_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "project_root",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "tsconfig_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
           }
         ]
       },
@@ -5192,9 +5381,58 @@
         ]
       },
       {
+        "name": "move_path",
+        "summary": "Move or rename a file or directory and update relative TS/JS imports in both moved files and dependents. Detects unresolved dynamic imports, checks collisions before writing, returns unified diffs, and rolls back if import rewriting fails. Defaults to dry_run=True.",
+        "description": "Move or rename a file or directory and update relative TS/JS imports in both moved files and dependents. Detects unresolved dynamic imports, checks collisions before writing, returns unified diffs, and rolls back if import rewriting fails. Defaults to dry_run=True.",
+        "parameters": [
+          {
+            "name": "source",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "destination",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "project_root",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "update_imports",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": ""
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": ""
+          },
+          {
+            "name": "tsconfig_path",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          }
+        ]
+      },
+      {
         "name": "read_file",
-        "summary": "Read text from a file with precise line range windowing and token protection. Detects and protects against binary file dumps.",
-        "description": "Read text from a file with precise line range windowing and token protection. Detects and protects against binary file dumps.",
+        "summary": "Read text from a file with line range windowing, byte-offset pagination, and token protection. Detects and protects against binary file dumps.",
+        "description": "Read text from a file with line range windowing, byte-offset pagination, and token protection. Detects and protects against binary file dumps.",
         "parameters": [
           {
             "name": "file_path",
@@ -5229,7 +5467,7 @@
             "type": "int",
             "required": false,
             "default": "250",
-            "description": "Safety cap on number of lines returned (default 250, max 500)."
+            "description": "Safety cap on number of lines returned (default 250, max 2000)."
           },
           {
             "name": "encoding",
@@ -5237,6 +5475,20 @@
             "required": false,
             "default": "None",
             "description": "Optional explicit character encoding. Auto-detects if None."
+          },
+          {
+            "name": "byte_offset",
+            "type": "int",
+            "required": false,
+            "default": "0",
+            "description": "Byte offset into the formatted line window for pagination (default 0)."
+          },
+          {
+            "name": "max_bytes",
+            "type": "int",
+            "required": false,
+            "default": "46080",
+            "description": "Maximum UTF-8 bytes returned per call (default 46080, max 262144)."
           }
         ]
       },
@@ -5272,6 +5524,48 @@
             "required": false,
             "default": "True",
             "description": "Prepend line numbers (default True)."
+          }
+        ]
+      },
+      {
+        "name": "rename_symbol",
+        "summary": "Rename a symbol identifier atomically across files with unified diffs. Defaults to dry_run=True.",
+        "description": "Rename a symbol identifier atomically across files with unified diffs. Defaults to dry_run=True.",
+        "parameters": [
+          {
+            "name": "symbol_name",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "new_name",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "search_path",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "dry_run",
+            "type": "bool",
+            "required": false,
+            "default": "True",
+            "description": ""
+          },
+          {
+            "name": "max_files",
+            "type": "int",
+            "required": false,
+            "default": "500",
+            "description": ""
           }
         ]
       },
@@ -8288,6 +8582,62 @@
         ]
       },
       {
+        "name": "terminal_read",
+        "summary": "Read incremental stdout/stderr output from a managed process using monotonic byte cursors.",
+        "description": "Read incremental stdout/stderr output from a managed process using monotonic byte cursors.",
+        "parameters": [
+          {
+            "name": "process_id",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "stdout_cursor",
+            "type": "int",
+            "required": false,
+            "default": "0",
+            "description": ""
+          },
+          {
+            "name": "stderr_cursor",
+            "type": "int",
+            "required": false,
+            "default": "0",
+            "description": ""
+          },
+          {
+            "name": "wait_timeout",
+            "type": "Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)]",
+            "required": false,
+            "default": "DEFAULT_WAIT_TIMEOUT_SECONDS",
+            "description": ""
+          },
+          {
+            "name": "output_idle_seconds",
+            "type": "Annotated[float, Field(ge=0.05, le=10.0)]",
+            "required": false,
+            "default": "0.2",
+            "description": ""
+          },
+          {
+            "name": "max_bytes",
+            "type": "Annotated[int, Field(ge=1024, le=1048576)]",
+            "required": false,
+            "default": "65536",
+            "description": ""
+          },
+          {
+            "name": "session_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          }
+        ]
+      },
+      {
         "name": "terminal_run",
         "summary": "Execute a single command or a sequential list of command steps in the session's workspace.",
         "description": "Execute a single command or a sequential list of command steps in the session's workspace. Session Persistence & Overrides: - Shell runtime (type), workspace, and env configured via terminal_configure or terminal_workspace_select persist for the current MWS gateway session and are inherited automatically when omitted. Do not repeat them on every call. - Supplying type, workspace, or env on terminal_run overrides that setting for this invocation only (env merges on top of session env) and never mutates the session's saved configuration. Execution Rules: - Provide either 'command' or 'steps' (not both). - Each call runs in a fresh foreground process ('cd' and shell variables do not persist across separate terminal_run calls; use 'steps' for sequential commands or 'workspace' for directory). - Uses direct process execution with 'args' by default; set shell=True only when shell syntax (pipes, redirection, shell builtins) is required.",
@@ -8361,6 +8711,153 @@
             "required": false,
             "default": "False",
             "description": "If True, interpret 'command' through the configured shell adapter instead of direct exec."
+          },
+          {
+            "name": "stdin",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          }
+        ]
+      },
+      {
+        "name": "terminal_start",
+        "summary": "Start a persistent managed process (interactive or long-running) and return an opaque process_id along with any initial output. Use terminal_read / terminal_write / terminal_status / terminal_stop to interact with the running process. No 'interactive' boolean is required. The currently supported backend is pipe; PTY/ConPTY is not available in this build.",
+        "description": "Start a persistent managed process (interactive or long-running) and return an opaque process_id along with any initial output. Use terminal_read / terminal_write / terminal_status / terminal_stop to interact with the running process. No 'interactive' boolean is required. The currently supported backend is pipe; PTY/ConPTY is not available in this build.",
+        "parameters": [
+          {
+            "name": "command",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "args",
+            "type": "Optional[List[str]]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "type",
+            "type": "Optional[ShellType]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "workspace",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "env",
+            "type": "Optional[Dict[str, str]]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "shell",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": ""
+          },
+          {
+            "name": "backend",
+            "type": "Literal['pipe']",
+            "required": false,
+            "default": "'pipe'",
+            "description": ""
+          },
+          {
+            "name": "wait_timeout",
+            "type": "Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)]",
+            "required": false,
+            "default": "DEFAULT_WAIT_TIMEOUT_SECONDS",
+            "description": ""
+          },
+          {
+            "name": "output_idle_seconds",
+            "type": "Annotated[float, Field(ge=0.05, le=10.0)]",
+            "required": false,
+            "default": "0.25",
+            "description": ""
+          },
+          {
+            "name": "hard_timeout",
+            "type": "Optional[float]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          },
+          {
+            "name": "idle_ttl_seconds",
+            "type": "Annotated[float, Field(ge=5.0, le=3600.0)]",
+            "required": false,
+            "default": "DEFAULT_IDLE_TTL_SECONDS",
+            "description": ""
+          },
+          {
+            "name": "max_buffer_bytes",
+            "type": "Annotated[int, Field(ge=4096, le=2097152)]",
+            "required": false,
+            "default": "DEFAULT_MAX_BUFFER_BYTES",
+            "description": ""
+          },
+          {
+            "name": "session_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          }
+        ]
+      },
+      {
+        "name": "terminal_status",
+        "summary": "Return running/exited/failed/terminated status, exit code, uptime, and cursors for a managed process.",
+        "description": "Return running/exited/failed/terminated status, exit code, uptime, and cursors for a managed process.",
+        "parameters": [
+          {
+            "name": "process_id",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "session_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
+          }
+        ]
+      },
+      {
+        "name": "terminal_stop",
+        "summary": "Terminate a managed process and all of its descendants.",
+        "description": "Terminate a managed process and all of its descendants.",
+        "parameters": [
+          {
+            "name": "process_id",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "session_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
           }
         ]
       },
@@ -8423,6 +8920,69 @@
             "required": true,
             "default": null,
             "description": "Registered workspace alias name to activate."
+          }
+        ]
+      },
+      {
+        "name": "terminal_write",
+        "summary": "Write text to a managed process's stdin (or send EOF / Ctrl+C), wait briefly for newly produced output, and return it with updated cursors. On Windows, Ctrl+C is unavailable for the pipe backend because it has no console input; use terminal_stop to terminate it.",
+        "description": "Write text to a managed process's stdin (or send EOF / Ctrl+C), wait briefly for newly produced output, and return it with updated cursors. On Windows, Ctrl+C is unavailable for the pipe backend because it has no console input; use terminal_stop to terminate it.",
+        "parameters": [
+          {
+            "name": "process_id",
+            "type": "str",
+            "required": true,
+            "default": null,
+            "description": ""
+          },
+          {
+            "name": "input",
+            "type": "str",
+            "required": false,
+            "default": "''",
+            "description": ""
+          },
+          {
+            "name": "eof",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": ""
+          },
+          {
+            "name": "ctrl_c",
+            "type": "bool",
+            "required": false,
+            "default": "False",
+            "description": ""
+          },
+          {
+            "name": "wait_timeout",
+            "type": "Annotated[float, Field(ge=0, le=MAX_WAIT_TIMEOUT_SECONDS)]",
+            "required": false,
+            "default": "DEFAULT_WAIT_TIMEOUT_SECONDS",
+            "description": ""
+          },
+          {
+            "name": "output_idle_seconds",
+            "type": "Annotated[float, Field(ge=0.05, le=10.0)]",
+            "required": false,
+            "default": "0.2",
+            "description": ""
+          },
+          {
+            "name": "max_bytes",
+            "type": "Annotated[int, Field(ge=1024, le=1048576)]",
+            "required": false,
+            "default": "65536",
+            "description": ""
+          },
+          {
+            "name": "session_id",
+            "type": "Optional[str]",
+            "required": false,
+            "default": "None",
+            "description": ""
           }
         ]
       }
@@ -10090,8 +10650,8 @@
       },
       {
         "name": "search_word_document",
-        "summary": "Search for a text term or pattern across paragraphs, headers, footers, and table cells in a Word document.",
-        "description": "Search for a text term or pattern across paragraphs, headers, footers, and table cells in a Word document.",
+        "summary": "[DEPRECATED: Use 'find_text' instead.] Search for a literal text term across body paragraphs, nested tables, headers, and footers. Compatibility wrapper delegating to canonical ``find_text`` (preserving split-run matching, stable paragraph anchors, legacy ``search_term`` parameter, and legacy response keys).",
+        "description": "[DEPRECATED: Use 'find_text' instead.] Search for a literal text term across body paragraphs, nested tables, headers, and footers. Compatibility wrapper delegating to canonical ``find_text`` (preserving split-run matching, stable paragraph anchors, legacy ``search_term`` parameter, and legacy response keys).",
         "parameters": [
           {
             "name": "file_path",
@@ -10105,7 +10665,7 @@
             "type": "str",
             "required": true,
             "default": null,
-            "description": "String or pattern to search for."
+            "description": "Literal string to search for."
           },
           {
             "name": "match_case",

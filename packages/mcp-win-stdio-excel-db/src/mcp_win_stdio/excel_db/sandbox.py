@@ -32,7 +32,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import pandas as pd
 
@@ -361,7 +361,6 @@ def _create_hardened_win32_job(limits: SandboxLimits) -> Any:
     import ctypes
     from ctypes import wintypes
 
-    JOB_OBJECT_LIMIT_WORKINGSET = 0x00000001
     JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
     JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100

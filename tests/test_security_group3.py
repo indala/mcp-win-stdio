@@ -25,9 +25,8 @@ from mcp_win_stdio.ssh import server as ssh_server
 from starlette.requests import Request
 from starlette.responses import Response
 
-from mcp_win_stdio.core.hub.security import WindowsSecurityError, verify_security_descriptor
+from mcp_win_stdio.core.hub.security import verify_security_descriptor
 from mcp_win_stdio.core.tunnel import (
-    MwsTunnelManager,
     TunnelAuthMiddleware,
     _validate_cert_host_or_san,
     generate_direct_self_signed_cert,

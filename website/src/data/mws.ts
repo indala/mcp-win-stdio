@@ -1,10 +1,6 @@
-import releaseJson from "./generated/release.json";
-
 export const SITE_INFO = {
   name: "mcp-win-stdio",
   shortName: "MWS",
-  version: releaseJson.version,
-  versionSource: releaseJson.source,
   tagline: "The unified, on-demand MCP gateway for AI assistants.",
   description:
     "Universal Windows-optimized Model Context Protocol (MCP) suite & dynamic on-demand tool gateway for AI IDEs, CLI agents, and web clients.",

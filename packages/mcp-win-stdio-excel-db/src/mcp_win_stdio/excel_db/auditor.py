@@ -235,13 +235,13 @@ def compare_master_datasets(
         # Styles
         font_title = Font(name="Calibri", size=14, bold=True, color="1F497D")
         font_header = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        font_bold = Font(name="Calibri", size=11, bold=True)
+        Font(name="Calibri", size=11, bold=True)
         fill_header_navy = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
         fill_header_green = PatternFill(start_color="27AE60", end_color="27AE60", fill_type="solid")
         fill_header_orange = PatternFill(start_color="E67E22", end_color="E67E22", fill_type="solid")
         fill_diff_yellow = PatternFill(start_color="FFF3CD", end_color="FFF3CD", fill_type="solid")
-        fill_diff_red = PatternFill(start_color="F8D7DA", end_color="F8D7DA", fill_type="solid")
-        border_thin = Border(
+        PatternFill(start_color="F8D7DA", end_color="F8D7DA", fill_type="solid")
+        Border(
             left=Side(style="thin", color="D3D3D3"),
             right=Side(style="thin", color="D3D3D3"),
             top=Side(style="thin", color="D3D3D3"),

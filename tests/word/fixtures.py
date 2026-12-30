@@ -74,11 +74,11 @@ def create_rich_docx(path: Path) -> Tuple[Path, str]:
     p_mixed = doc.add_paragraph()
     fixed_pid = "1A2B3C4D"
     p_mixed._p.set(W14_PARA_ID, fixed_pid)
-    r1 = p_mixed.add_run("This is ")
+    p_mixed.add_run("This is ")
     r2 = p_mixed.add_run("important")
     r2.bold = True
     r2.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
-    r3 = p_mixed.add_run(" information for ")
+    p_mixed.add_run(" information for ")
     r4 = p_mixed.add_run("ACME")
     r4.italic = True
     r5 = p_mixed.add_run(".")

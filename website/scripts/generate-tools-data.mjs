@@ -4,45 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
-const pyprojectPath = path.join(repoRoot, "pyproject.toml");
 const toolsRefPath = path.join(repoRoot, "docs", "tools-reference.md");
 const outDir = path.join(__dirname, "..", "src", "data", "generated");
 const outPath = path.join(outDir, "tools-catalog.json");
-const releaseOutPath = path.join(outDir, "release.json");
-
-async function resolveReleaseVersion() {
-  let localVersion = "0.0.0";
-  if (fs.existsSync(pyprojectPath)) {
-    const pyproject = fs.readFileSync(pyprojectPath, "utf8");
-    const match = pyproject.match(/^version\s*=\s*"([^"]+)"/m);
-    if (match) {
-      localVersion = match[1].trim();
-    }
-  }
-
-  // Optionally check PyPI when explicitly enabled or building on Vercel
-  if (process.env.VERCEL || process.env.FETCH_PYPI_VERSION === "true") {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch("https://pypi.org/pypi/mcp-win-stdio/json", {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (res.ok) {
-        const data = await res.json();
-        const pypiVersion = data?.info?.version;
-        if (typeof pypiVersion === "string" && pypiVersion.trim()) {
-          return { version: pypiVersion.trim(), source: "pypi" };
-        }
-      }
-    } catch {
-      // Fall back silently to pyproject.toml
-    }
-  }
-
-  return { version: localVersion, source: "pyproject.toml" };
-}
 
 const PKG_TO_SLUG = {
   "mcp-win-stdio-git": "git",
@@ -169,16 +133,12 @@ if (servers.length === 0) {
 
 const totalDeclared = servers.reduce((acc, s) => acc + s.declaredTools, 0);
 const totalParsed = servers.reduce((acc, s) => acc + s.parsedTools, 0);
-const release = await resolveReleaseVersion();
-
 fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(releaseOutPath, JSON.stringify(release, null, 2));
 fs.writeFileSync(
   outPath,
   JSON.stringify(
     {
       generatedFrom: "docs/tools-reference.md",
-      version: release.version,
       totalServers: servers.length,
       totalDeclaredTools: totalDeclared,
       totalParsedTools: totalParsed,
@@ -189,5 +149,4 @@ fs.writeFileSync(
   )
 );
 
-console.log(`✓ Release version: v${release.version} (source: ${release.source})`);
 console.log(`✓ Wrote ${path.relative(repoRoot, outPath)} (${servers.length} servers indexed from docs/tools-reference.md).`);

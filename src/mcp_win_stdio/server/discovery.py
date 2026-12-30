@@ -170,7 +170,6 @@ def discover_builtin_and_plugin_servers(refresh: bool = False) -> Dict[str, Dict
         for item in core_config.PLUGINS_DIR.glob("*.py"):
             if item.name.startswith("__"):
                 continue
-            plugin_name = item.stem
             doc = f"User plugin script: {item.name}"
             try:
                 content = item.read_text(encoding="utf-8")

@@ -1,7 +1,7 @@
 """
 Extract real, in-depth documentation (purpose, description, parameters, types, defaults)
 directly from Python @mcp.tool() docstrings across packages/ using AST (no imports, no side effects).
-Merges into website/src/data/generated/capabilities.json and dynamically reads version from pyproject.toml.
+Merges the extracted capability data into website/src/data/generated/capabilities.json.
 """
 
 import ast
@@ -11,19 +11,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = REPO_ROOT / "packages"
-PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 OUT_DIR = Path(__file__).resolve().parents[1] / "src" / "data" / "generated"
 OUT_CAPABILITIES = OUT_DIR / "capabilities.json"
 OUT_CATALOG = OUT_DIR / "tools-catalog.json"
-OUT_RELEASE = OUT_DIR / "release.json"
-
-
-def read_pyproject_version() -> str:
-    if not PYPROJECT_PATH.exists():
-        return "0.0.0"
-    text = PYPROJECT_PATH.read_text(encoding="utf-8")
-    m = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.MULTILINE)
-    return m.group(1).strip() if m else "0.0.0"
 
 
 def parse_docstring(doc: str) -> tuple[str, str, dict[str, str]]:
@@ -201,22 +191,8 @@ def main() -> None:
                 "Update docs/tools-reference.md or the package implementation."
             )
 
-    version = read_pyproject_version()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     OUT_CAPABILITIES.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    keep_existing_release = False
-    if OUT_RELEASE.exists():
-        try:
-            existing = json.loads(OUT_RELEASE.read_text(encoding="utf-8"))
-            if existing.get("source") == "pypi" and existing.get("version"):
-                keep_existing_release = True
-        except (OSError, json.JSONDecodeError):
-            pass
-    if not keep_existing_release:
-        OUT_RELEASE.write_text(
-            json.dumps({"version": version, "source": "pyproject.toml"}, indent=2),
-            encoding="utf-8",
-        )
     print(f"[OK] Extracted {total_extracted} capabilities with full docstrings & parameters -> {OUT_CAPABILITIES}")
 
 

@@ -52,7 +52,7 @@ def _build_complex_ooxml_docx(path: Path) -> Path:
     doc.sections[0].footer.paragraphs[0].text = "Footer Line"
 
     # P1: No w14:paraId (synthetic ID test)
-    p1 = doc.add_paragraph("Paragraph without paraId.")
+    doc.add_paragraph("Paragraph without paraId.")
 
     # P2: Duplicate w14:paraId pair (P2 & P3 share DEADBEEF)
     p2 = doc.add_paragraph("First duplicate paragraph.")

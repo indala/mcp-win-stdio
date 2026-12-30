@@ -660,7 +660,6 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), make_handler(placeholder))
     base_url = f"http://{args.host}:{server.server_address[1]}"
     placeholder.base_url = base_url
-    state = placeholder
     print(f"MCP conformance fixture: {base_url}/mcp")
     print("Upload target: loopback HTTP; operator allowlist is required by the draft.")
     print(f"Redacted trace: {args.trace.resolve()}")
