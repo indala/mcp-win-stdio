@@ -20,7 +20,7 @@ CURRENT_PRINCIPAL_ID: ContextVar[Optional[str]] = ContextVar("current_principal_
 CURRENT_SESSION_ID: ContextVar[Optional[str]] = ContextVar("current_session_id", default=None)
 CURRENT_AUTHENTICATED: ContextVar[bool] = ContextVar("current_authenticated", default=False)
 
-# Strict server-qualified allowlist of audited safe read-only tools (130 tools).
+# Strict server-qualified allowlist of audited safe read-only tools.
 # Any tool NOT explicitly in this set is treated as mutating and BLOCKED in read_only mode (fail-closed).
 SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # arch (5 tools)
@@ -30,9 +30,10 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("arch", "blueprint_impact"),
     ("arch", "blueprint_trace"),
 
-    # db (23 tools)
+    # db
     ("db", "analyze_table_indexes"),
     ("db", "audit_database_health"),
+    ("db", "backup_capabilities"),
     ("db", "compact_schema_overview"),
     ("db", "compare_schemas"),
     ("db", "describe_table"),
@@ -77,15 +78,18 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("excel_db", "query_unified_sources"),
     ("excel_db", "reconcile_db_vs_excel"),
 
-    # explorer (13 tools)
+    # explorer
     ("explorer", "find_duplicate_files"),
     ("explorer", "find_files"),
+    ("explorer", "find_references"),
     ("explorer", "find_symbol"),
     ("explorer", "fuzzy_find"),
     ("explorer", "get_code_outline"),
     ("explorer", "get_code_stats"),
+    ("explorer", "get_dependents"),
     ("explorer", "get_directory_tree"),
     ("explorer", "get_file_info"),
+    ("explorer", "get_imports"),
     ("explorer", "grep_search"),
     ("explorer", "list_dir"),
     ("explorer", "read_file"),
@@ -146,7 +150,9 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("tsc", "list_watched_projects"),
     ("tsc", "suggest_error_fixes"),
 
-    # terminal (1 safe read tool: listing session workspace aliases)
+    # terminal (safe read-only tools: listing aliases and inspecting managed process output/status)
+    ("terminal", "terminal_read"),
+    ("terminal", "terminal_status"),
     ("terminal", "terminal_workspace_list"),
 
     # word (13 tools)
@@ -164,8 +170,7 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("word", "read_word_document"),
     ("word", "search_word_document"),
 
-    # gateway (13 safe tools)
-    ("gateway", "parallel_execute"),
+    # gateway (safe read-only tools)
     ("gateway", "describe_tool"),
     ("gateway", "get_server_prompt"),
     ("gateway", "list_server_prompts"),
@@ -174,12 +179,14 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     ("gateway", "list_servers"),
     ("gateway", "list_workflows"),
     ("gateway", "manage_context"),
+    ("gateway", "parallel_execute"),
+    ("gateway", "plan_engineering_task"),
     ("gateway", "read_artifact"),
     ("gateway", "read_server_resource"),
     ("gateway", "search_tools"),
 }
 
-# Explicit catalog of known mutating tools (127 tools).
+# Explicit catalog of known mutating tools.
 # Any runtime tool not in SAFE_READ_TOOLS is also treated as mutating (fail-closed).
 MUTATING_TOOLS: Set[Tuple[str, str]] = {
     # db (15 tools)
@@ -240,13 +247,20 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("excel_db", "sync_master_to_db"),
     ("excel_db", "sync_multi_table_to_db"),
 
-    # explorer (3 tools)
+    # explorer
+    ("explorer", "delete_path"),
+    ("explorer", "edit_files"),
     ("explorer", "export_tree_to_file"),
+    ("explorer", "move_path"),
+    ("explorer", "rename_symbol"),
     ("explorer", "replace_in_file"),
+    ("explorer", "replace_symbol"),
+    ("explorer", "replace_text"),
     ("explorer", "write_file"),
 
-    # gateway (4 tools)
+    # gateway
     ("gateway", "call_tool"),
+    ("gateway", "create_engineering_report"),
     ("gateway", "delete_workflow"),
     ("gateway", "run_workflow"),
     ("gateway", "save_workflow"),
@@ -316,12 +330,15 @@ MUTATING_TOOLS: Set[Tuple[str, str]] = {
     ("tsc", "use_project"),
     ("tsc", "watch_project"),
 
-    # terminal (6 tools - workspace alias listing is read-only; execution/mutation is mutating)
+    # terminal (execution, process lifecycle, and workspace mutation)
     ("terminal", "terminal_configure"),
     ("terminal", "terminal_run"),
+    ("terminal", "terminal_start"),
+    ("terminal", "terminal_stop"),
     ("terminal", "terminal_workspace_add"),
     ("terminal", "terminal_workspace_remove"),
     ("terminal", "terminal_workspace_select"),
+    ("terminal", "terminal_write"),
 
     # word (17 tools)
     ("word", "add_heading"),
@@ -359,10 +376,16 @@ UNAUTHENTICATED_RESTRICTED_TOOLS: Set[Tuple[str, str]] = {
     ("explorer", "read_file"),
     ("explorer", "read_head_tail"),
     ("explorer", "grep_search"),
-    # Direct database query execution and data sampling
+    ("explorer", "get_imports"),
+    ("explorer", "get_dependents"),
+    ("explorer", "find_references"),
+    # Direct database query execution, data sampling, and query/audit logs (may contain SQL literals/PII)
     ("db", "read_query"),
     ("db", "get_table_sample"),
     ("db", "diff_data"),
+    ("db", "list_active_queries"),
+    ("db", "list_slow_queries"),
+    ("db", "get_audit_log"),
     # Spreadsheet content and row-level data reading (metadata like get_workbook_info / list_tables remains safe)
     ("excel", "preview_sheet"),
     ("excel", "read_range"),
@@ -409,9 +432,14 @@ UNAUTHENTICATED_RESTRICTED_TOOLS: Set[Tuple[str, str]] = {
     ("ssh", "list_hosts"),
     ("ssh", "list_active_connections"),
     ("ssh", "test_host"),
-    # Terminal tools expose local shell execution and workspace configuration
+    # Terminal tools expose local shell execution, managed process I/O, and workspace configuration
     ("terminal", "terminal_configure"),
     ("terminal", "terminal_run"),
+    ("terminal", "terminal_start"),
+    ("terminal", "terminal_read"),
+    ("terminal", "terminal_write"),
+    ("terminal", "terminal_status"),
+    ("terminal", "terminal_stop"),
     ("terminal", "terminal_workspace_add"),
     ("terminal", "terminal_workspace_list"),
     ("terminal", "terminal_workspace_remove"),
@@ -476,14 +504,7 @@ def check_tool_permission(
         else CURRENT_ALLOW_SENSITIVE_READS.get()
     )
 
-    if eff_auth == "none" and srv == "terminal" and tool in {
-        "terminal_configure",
-        "terminal_run",
-        "terminal_workspace_add",
-        "terminal_workspace_list",
-        "terminal_workspace_remove",
-        "terminal_workspace_select",
-    }:
+    if eff_auth == "none" and srv == "terminal":
         return (
             False,
             "Access Denied: Terminal tools require authentication and are restricted on unauthenticated "
@@ -617,10 +638,10 @@ class ToolScopeFilter:
             {normalize_server_name(s) for s in disallow_servers} if disallow_servers is not None else set()
         )
         self.allow_tools: Optional[Set[str]] = (
-            {t.lower().strip() for t in allow_tools} if allow_tools is not None else None
+            {self._normalize_tool_rule(t) for t in allow_tools} if allow_tools is not None else None
         )
         self.disallow_tools: Set[str] = (
-            {t.lower().strip() for t in disallow_tools} if disallow_tools is not None else set()
+            {self._normalize_tool_rule(t) for t in disallow_tools} if disallow_tools is not None else set()
         )
         self.allow_capabilities: Optional[Set[str]] = (
             {self._normalize_capability_rule(rule) for rule in allow_capabilities}
@@ -643,6 +664,14 @@ class ToolScopeFilter:
             else set()
         )
         self._is_active: bool = True
+
+    @staticmethod
+    def _normalize_tool_rule(rule: str) -> str:
+        cleaned = (rule or "").lower().strip()
+        if "." in cleaned:
+            srv_part, tool_part = cleaned.split(".", 1)
+            return f"{normalize_server_name(srv_part)}.{tool_part.strip()}"
+        return cleaned
 
     @staticmethod
     def _normalize_capability_rule(rule: str) -> str:

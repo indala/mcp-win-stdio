@@ -470,9 +470,17 @@ def py_template_pipeline(
     template_excel_path: str, output_excel_path: str, pipeline_spec_json: Union[Dict[str, Any], str]
 ) -> Dict[str, Any]:
     """
-    Execute custom Python/Pandas logic across multiple data sources to construct
+    Execute custom Python/Pandas logic across multiple read-only data sources to construct
     structured DataFrames (e.g. Materials Summary + Inventory Details), and inject them
     into a styled Excel template workbook as styled tables.
+
+    Security contract:
+      - User-supplied python_script executes strictly inside an OS-enforced isolation boundary
+        (hardened Docker container with --network=none and read-only rootfs, or zero-capability
+        Windows AppContainer + hardened Win32 Job Object).
+      - Fails closed (raises SandboxUnavailableError) if no OS isolation backend is available
+        or if MWS_EXCEL_DB_ALLOW_PYTHON_PIPELINE=0. Never falls back to in-process exec().
+      - Database source queries execute through read-only enforced boundaries.
 
     Args:
         template_excel_path: Path to master/template Excel workbook.

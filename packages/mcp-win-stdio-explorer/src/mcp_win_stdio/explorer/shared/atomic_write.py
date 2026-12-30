@@ -76,6 +76,10 @@ def atomic_write_text(
             shutil.copymode(path, tmp_path)
         except OSError:
             pass
+        # Re-verify path containment right before replacing (mitigates replacement races)
+        from .path_guard import validate_explorer_path
+
+        validate_explorer_path(path, allow_nonexistent=True, reject_reparse_target=True, label="write target")
         os.replace(tmp_path, path)
     except BaseException:
         try:

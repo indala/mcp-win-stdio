@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .atomic_write import check_write_mode
 from .diff import make_unified_diff
+from .path_guard import check_explorer_path, validate_explorer_path
 from .transaction import apply_file_writes_transactionally, rollback_moves
 
 PYTHON_EXTS = {".py", ".pyi"}
@@ -231,10 +232,25 @@ def execute_get_imports(
     project_root: Optional[str] = None,
     tsconfig_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    fp = Path(file_path).resolve()
+    root_resolved: Optional[Path] = None
+    if project_root:
+        root_resolved, root_err = check_explorer_path(project_root, label="project_root")
+        if root_err or root_resolved is None:
+            return root_err or {"error": "Invalid project_root."}
+    fp, fp_err = check_explorer_path(
+        file_path,
+        project_root=root_resolved,
+        label="file_path",
+    )
+    if fp_err or fp is None:
+        return fp_err or {"error": "Invalid file_path."}
     if not fp.is_file():
         return {"error": f"File not found: {fp}"}
-    root = Path(project_root).resolve() if project_root else fp.parent
+    root = root_resolved if root_resolved is not None else fp.parent
+    if tsconfig_path:
+        _, ts_err = check_explorer_path(tsconfig_path, project_root=root, label="tsconfig_path")
+        if ts_err:
+            return ts_err
     ts_base, ts_paths = _load_tsconfig_paths(root, tsconfig_path)
     records = extract_file_imports(fp, root, ts_base, ts_paths)
     return {
@@ -260,12 +276,20 @@ def execute_get_dependents(
     tsconfig_path: Optional[str] = None,
     max_files: int = 1000,
 ) -> Dict[str, Any]:
-    target = Path(target_path).resolve()
-    root = Path(project_root).resolve()
+    root, root_err = check_explorer_path(project_root, label="project_root")
+    if root_err or root is None:
+        return root_err or {"error": "Invalid project_root."}
+    target, tgt_err = check_explorer_path(target_path, project_root=root, label="target_path")
+    if tgt_err or target is None:
+        return tgt_err or {"error": "Invalid target_path."}
     if not target.exists():
         return {"error": f"Target path not found: {target}"}
     if not root.is_dir():
         return {"error": f"Project root is not a directory: {root}"}
+    if tsconfig_path:
+        _, ts_err = check_explorer_path(tsconfig_path, project_root=root, label="tsconfig_path")
+        if ts_err:
+            return ts_err
     ts_base, ts_paths = _load_tsconfig_paths(root, tsconfig_path)
     dependents: List[Dict[str, Any]] = []
     target_is_dir = target.is_dir()
@@ -301,7 +325,9 @@ def execute_find_references(
 ) -> Dict[str, Any]:
     if not symbol_name or not re.match(r"^[A-Za-z_]\w*$", symbol_name):
         return {"error": f"Invalid symbol identifier: {symbol_name!r}"}
-    root = Path(search_path).resolve()
+    root, root_err = check_explorer_path(search_path, label="search_path")
+    if root_err or root is None:
+        return root_err or {"error": "Invalid search_path."}
     if not root.exists():
         return {"error": f"Path not found: {root}"}
     files = [root] if root.is_file() else _iter_project_files(root, max_files=max_files)
@@ -379,7 +405,9 @@ def execute_edit_files(
         raw_path = item.get("file_path") or item.get("path")
         if not raw_path or "target" not in item or "replacement" not in item:
             return {"error": True, "message": f"Edit {idx} requires 'file_path', 'target', and 'replacement'."}
-        p = Path(str(raw_path)).resolve()
+        p, p_err = check_explorer_path(str(raw_path), label=f"edit[{idx}].file_path")
+        if p_err or p is None:
+            return p_err or {"error": True, "message": f"Invalid path for edit {idx}."}
         if not p.is_file():
             return {"error": True, "message": f"File not found for edit {idx}: {p}"}
         by_file.setdefault(p, []).append(item)
@@ -446,8 +474,30 @@ def execute_move_path(
     tsconfig_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Move/rename a file or directory and update relative/package imports safely."""
-    src = Path(source).resolve()
-    dst = Path(destination).resolve()
+    root_resolved: Optional[Path] = None
+    if project_root:
+        root_resolved, root_err = check_explorer_path(project_root, label="project_root")
+        if root_err or root_resolved is None:
+            return root_err or {"error": True, "message": "Invalid project_root."}
+    src, src_err = check_explorer_path(
+        source,
+        project_root=root_resolved,
+        reject_reparse_target=True,
+        disallow_root_itself=True,
+        label="source",
+    )
+    if src_err or src is None:
+        return src_err or {"error": True, "message": "Invalid source path."}
+    dst, dst_err = check_explorer_path(
+        destination,
+        project_root=root_resolved,
+        allow_nonexistent=True,
+        reject_reparse_target=True,
+        disallow_root_itself=True,
+        label="destination",
+    )
+    if dst_err or dst is None:
+        return dst_err or {"error": True, "message": "Invalid destination path."}
     if not src.exists():
         return {"error": True, "message": f"Source path not found: {src}"}
     if dst.exists():
@@ -457,7 +507,11 @@ def execute_move_path(
         if denied:
             return denied
 
-    root = Path(project_root).resolve() if project_root else src.parent
+    root = root_resolved if root_resolved is not None else src.parent
+    if tsconfig_path:
+        _, ts_err = check_explorer_path(tsconfig_path, project_root=root, label="tsconfig_path")
+        if ts_err:
+            return ts_err
     ts_base, ts_paths = _load_tsconfig_paths(root, tsconfig_path)
     src_is_dir = src.is_dir()
 
@@ -521,6 +575,22 @@ def execute_move_path(
     if not dry_run:
         moved: List[Tuple[Path, Path]] = []
         try:
+            # Re-verify source and destination immediately before mutating filesystem
+            validate_explorer_path(
+                source,
+                project_root=root_resolved,
+                reject_reparse_target=True,
+                disallow_root_itself=True,
+                label="source",
+            )
+            validate_explorer_path(
+                destination,
+                project_root=root_resolved,
+                allow_nonexistent=True,
+                reject_reparse_target=True,
+                disallow_root_itself=True,
+                label="destination",
+            )
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             moved.append((src, dst))
@@ -551,7 +621,20 @@ def execute_delete_path(
     dry_run: bool = True,
 ) -> Dict[str, Any]:
     """Delete a file or directory with optional dependency/reference safety checks."""
-    target = Path(target_path).resolve()
+    root_resolved: Optional[Path] = None
+    if project_root:
+        root_resolved, root_err = check_explorer_path(project_root, label="project_root")
+        if root_err or root_resolved is None:
+            return root_err or {"error": True, "message": "Invalid project_root."}
+    target, tgt_err = check_explorer_path(
+        target_path,
+        project_root=root_resolved,
+        reject_reparse_target=True,
+        disallow_root_itself=True,
+        label="target_path",
+    )
+    if tgt_err or target is None:
+        return tgt_err or {"error": True, "message": "Invalid target_path."}
     if not target.exists():
         return {"error": True, "message": f"Path not found: {target}"}
     if not dry_run:
@@ -560,8 +643,8 @@ def execute_delete_path(
             return denied
 
     dependents: List[Dict[str, Any]] = []
-    if project_root:
-        dep_res = execute_get_dependents(str(target), project_root)
+    if root_resolved is not None:
+        dep_res = execute_get_dependents(str(target), str(root_resolved))
         dependents = dep_res.get("dependents", [])
 
     if dependents and not force:
@@ -573,6 +656,14 @@ def execute_delete_path(
         }
 
     if not dry_run:
+        # Re-verify target containment immediately before deletion
+        validate_explorer_path(
+            target_path,
+            project_root=root_resolved,
+            reject_reparse_target=True,
+            disallow_root_itself=True,
+            label="target_path",
+        )
         if target.is_dir():
             shutil.rmtree(target)
         else:
@@ -602,7 +693,9 @@ def execute_rename_symbol(
         if denied:
             return denied
 
-    root = Path(search_path).resolve()
+    root, root_err = check_explorer_path(search_path, label="search_path")
+    if root_err or root is None:
+        return root_err or {"error": "Invalid search_path."}
     if not root.exists():
         return {"error": True, "message": f"Path not found: {root}"}
     files = [root] if root.is_file() else _iter_project_files(root, max_files=max_files)

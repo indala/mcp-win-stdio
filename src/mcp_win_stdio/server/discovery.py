@@ -14,7 +14,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from mcp_win_stdio.core import config as core_config
 
-from .config import canonicalize_server_name, load_foreign_mcp_servers, validate_foreign_server_name
+from .config import (
+    canonicalize_server_name,
+    load_foreign_mcp_servers,
+    validate_foreign_mcp_entry,
+)
 
 _DISCOVERY_LOCK = threading.RLock()
 _BUILTIN_PLUGIN_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
@@ -221,11 +225,8 @@ def discover_available_servers(refresh: bool = False) -> Dict[str, Dict[str, Any
     foreign_servers = load_foreign_mcp_servers()
     seen_foreign_canonical: Dict[str, str] = {}
     for name, srv_def in foreign_servers.items():
-        canonical_name = validate_foreign_server_name(name)
-        if not isinstance(srv_def, dict) or "command" not in srv_def:
-            raise ValueError(
-                f"Invalid foreign MCP entry '{name}': must be a JSON object with a 'command' field."
-            )
+        validated = validate_foreign_mcp_entry(name, srv_def)
+        canonical_name = validated["canonical_name"]
         if canonical_name in seen_foreign_canonical:
             raise ValueError(
                 f"Duplicate foreign MCP '{name}' collides with '{seen_foreign_canonical[canonical_name]}' "
@@ -239,20 +240,18 @@ def discover_available_servers(refresh: bool = False) -> Dict[str, Dict[str, Any
                 f"Foreign MCP '{name}' collides with {existing['type']} server '{existing_label}' "
                 f"(both normalize to '{canonical_name}')."
             )
-        if srv_def.get("disabled") is True:
+        if validated["disabled"]:
             continue
         discovered[canonical_name] = {
             "name": canonical_name,
             "display_name": name,
             "configured_name": name,
             "type": "foreign",
-            "command": srv_def["command"],
-            "args": list(srv_def.get("args") or []),
-            "env": {str(k): str(v) for k, v in (srv_def.get("env") or {}).items()}
-            if isinstance(srv_def.get("env"), dict)
-            else {},
-            "cwd": srv_def.get("cwd"),
-            "description": srv_def.get("description", f"MCP server: {name}"),
+            "command": validated["command"],
+            "args": validated["args"],
+            "env": validated["env"],
+            "cwd": validated["cwd"],
+            "description": validated["description"],
         }
 
     with _DISCOVERY_LOCK:

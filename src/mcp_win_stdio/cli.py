@@ -3906,18 +3906,26 @@ def cmd_tunnel_mfa_reset(args: argparse.Namespace) -> None:
 
 def _test_foreign_mcp_spec(name: str, spec: Dict[str, Any]) -> bool:
     """Spawn a foreign MCP spec, run initialize + tools/list, and report result."""
+    from mcp_win_stdio.server.config import validate_foreign_mcp_entry
     from mcp_win_stdio.server.process_pool import MCPProcess
 
-    safe_args = _format_redacted_args(list(spec.get("args") or []))
-    print(f"Testing '{name}' ({spec.get('command')} {safe_args})...".rstrip())
+    try:
+        validated = validate_foreign_mcp_entry(name, spec)
+    except ValueError as e:
+        print(f"Test failed for '{name}': {e}", file=sys.stderr)
+        return False
+
+    safe_args = _format_redacted_args(validated["args"])
+    print(f"Testing '{name}' ({validated['command']} {safe_args})...".rstrip())
     proc = None
     try:
         proc = MCPProcess(
-            name=name,
-            command=spec["command"],
-            args=list(spec.get("args") or []),
-            env_overrides=spec.get("env") if isinstance(spec.get("env"), dict) else None,
-            cwd=spec.get("cwd"),
+            name=validated["canonical_name"],
+            command=validated["command"],
+            args=validated["args"],
+            env_overrides=validated["env"] or None,
+            cwd=validated["cwd"],
+            server_type="foreign",
         )
         proc.initialize()
         tools = proc.list_tools()

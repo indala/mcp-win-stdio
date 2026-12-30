@@ -48,6 +48,79 @@ def validate_foreign_server_name(name: str) -> str:
     return canonicalize_server_name(name)
 
 
+def validate_foreign_mcp_entry(name: str, srv_def: Any) -> Dict[str, Any]:
+    """Validate a foreign MCP server definition before discovery or execution.
+
+    Enforces explicit structural and path/env trust boundaries without spawning processes.
+    """
+    canonical_name = validate_foreign_server_name(name)
+    if not isinstance(srv_def, dict) or "command" not in srv_def:
+        raise ValueError(
+            f"Invalid foreign MCP entry '{name}': must be a JSON object with a 'command' field."
+        )
+
+    command = srv_def.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(f"Invalid foreign MCP entry '{name}': 'command' must be a non-empty string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in command):
+        raise ValueError(f"Invalid foreign MCP entry '{name}': 'command' contains control characters.")
+    cmd_clean = command.strip()
+    if cmd_clean.startswith(("\\\\?\\", "\\\\.\\")):
+        raise ValueError(
+            f"Invalid foreign MCP entry '{name}': device/UNC prefix paths are not allowed for 'command'."
+        )
+
+    raw_args = srv_def.get("args")
+    args: list[str] = []
+    if raw_args is not None:
+        if not isinstance(raw_args, list):
+            raise ValueError(f"Invalid foreign MCP entry '{name}': 'args' must be a list of strings.")
+        for idx, arg in enumerate(raw_args):
+            if not isinstance(arg, str):
+                raise ValueError(f"Invalid foreign MCP entry '{name}': args[{idx}] must be a string.")
+            if "\x00" in arg:
+                raise ValueError(f"Invalid foreign MCP entry '{name}': args[{idx}] contains invalid NUL byte.")
+            args.append(arg)
+
+    raw_env = srv_def.get("env")
+    env: Dict[str, str] = {}
+    if raw_env is not None:
+        if not isinstance(raw_env, dict):
+            raise ValueError(f"Invalid foreign MCP entry '{name}': 'env' must be a JSON object.")
+        for k, v in raw_env.items():
+            if not isinstance(k, str) or not k.strip() or "=" in k or "\x00" in k:
+                raise ValueError(f"Invalid foreign MCP entry '{name}': invalid env key {k!r}.")
+            if not isinstance(v, str) or "\x00" in v:
+                raise ValueError(
+                    f"Invalid foreign MCP entry '{name}': env value for {k!r} must be a string without NUL bytes."
+                )
+            env[k] = v
+
+    raw_cwd = srv_def.get("cwd")
+    cwd: str | None = None
+    if raw_cwd is not None:
+        if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+            raise ValueError(f"Invalid foreign MCP entry '{name}': 'cwd' must be a non-empty string.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_cwd):
+            raise ValueError(f"Invalid foreign MCP entry '{name}': 'cwd' contains control characters.")
+        cwd_clean = raw_cwd.strip()
+        if cwd_clean.startswith(("\\\\?\\", "\\\\.\\")):
+            raise ValueError(
+                f"Invalid foreign MCP entry '{name}': device/UNC prefix paths are not allowed for 'cwd'."
+            )
+        cwd = cwd_clean
+
+    return {
+        "canonical_name": canonical_name,
+        "command": cmd_clean,
+        "args": args,
+        "env": env,
+        "cwd": cwd,
+        "disabled": srv_def.get("disabled") is True,
+        "description": srv_def.get("description", f"MCP server: {name}"),
+    }
+
+
 @contextmanager
 def foreign_mcp_transaction() -> Generator[None, None, None]:
     """

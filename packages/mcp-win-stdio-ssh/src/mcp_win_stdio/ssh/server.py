@@ -128,6 +128,34 @@ def _truncate_output(
     return res
 
 
+_ENV_VAR_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+_INTERPRETER_RE = re.compile(r"\A[A-Za-z0-9_./-]+\Z")
+_KILL_SIGNAL_FLAGS = {
+    "SIGTERM": "-15",
+    "SIGKILL": "-9",
+    "SIGHUP": "-1",
+    "SIGINT": "-2",
+}
+
+
+def _validate_env_vars(env: Dict[str, str]) -> Dict[str, str]:
+    """Validate SSH environment override names and values before shell export."""
+    if not isinstance(env, dict):
+        raise ValueError("Environment overrides ('env') must be a dictionary.")
+    validated: Dict[str, str] = {}
+    for key, value in env.items():
+        if not isinstance(key, str) or not _ENV_VAR_NAME_RE.match(key):
+            raise ValueError(
+                f"Invalid environment variable name {key!r}: must match ^[A-Za-z_][A-Za-z0-9_]*$."
+            )
+        if not isinstance(value, str):
+            raise ValueError(f"Environment variable '{key}' value must be a string.")
+        if "\x00" in value:
+            raise ValueError(f"Environment variable '{key}' value contains invalid NUL byte.")
+        validated[key] = value
+    return validated
+
+
 def _run_exec_channel(
     client: paramiko.SSHClient,
     command: str,
@@ -140,10 +168,13 @@ def _run_exec_channel(
     """Execute command over SSH channel with timeout, cwd, environment variables, and token-safe output truncation."""
     cmd = command
     if cwd:
+        if "\x00" in cwd:
+            raise ValueError("Working directory ('cwd') contains invalid NUL byte.")
         cmd = f"cd {shlex.quote(cwd)} && {cmd}"
 
     if env:
-        exports = " ".join([f"{k}={shlex.quote(v)}" for k, v in env.items()])
+        validated_env = _validate_env_vars(env)
+        exports = " ".join([f"{k}={shlex.quote(v)}" for k, v in validated_env.items()])
         cmd = f"export {exports} && {cmd}"
 
     start_t = time.time()
@@ -518,7 +549,17 @@ def ssh_exec_script(
     actual_script = script_content or script or content
     if not actual_script:
         return {"error": True, "message": "Missing script content. Please specify 'script' or 'script_content'."}
-    actual_interpreter = shell or interpreter or "bash"
+    actual_interpreter = (shell or interpreter or "bash").strip()
+    if (
+        not actual_interpreter
+        or actual_interpreter.startswith("-")
+        or ".." in actual_interpreter.split("/")
+        or not _INTERPRETER_RE.match(actual_interpreter)
+    ):
+        return {
+            "error": True,
+            "message": f"Invalid interpreter {actual_interpreter!r}: must be a safe executable name or path.",
+        }
     try:
         host_info = resolve_host_info(host)
         client = get_cached_or_connect(host_info["name"])
@@ -539,7 +580,7 @@ def ssh_exec_script(
         sftp.close()
 
         # Execute
-        run_cmd = f"{actual_interpreter} {shlex.quote(remote_tmp)}"
+        run_cmd = f"{shlex.quote(actual_interpreter)} {shlex.quote(remote_tmp)}"
         res = _run_exec_channel(client, run_cmd, timeout=timeout)
 
         # Cleanup
@@ -652,8 +693,15 @@ def ssh_kill_job(pid: int, signal: str = "SIGTERM", host: Optional[str] = None) 
         host_info = resolve_host_info(host)
         client = get_cached_or_connect(host_info["name"])
 
-        sig_flag = "-9" if signal == "SIGKILL" else ("-15" if signal == "SIGTERM" else "-1")
-        kill_cmd = f"kill {sig_flag} {pid}"
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            raise ValueError(f"Invalid PID {pid!r}: must be a positive integer.")
+        sig_key = (signal or "").strip().upper()
+        sig_flag = _KILL_SIGNAL_FLAGS.get(sig_key)
+        if sig_flag is None:
+            raise ValueError(
+                f"Unsupported signal {signal!r}: allowed values are {', '.join(sorted(_KILL_SIGNAL_FLAGS))}."
+            )
+        kill_cmd = f"kill {sig_flag} {int(pid)}"
         res = _run_exec_channel(client, kill_cmd, timeout=10)
         return {
             "success": res["is_success"],
@@ -991,14 +1039,16 @@ def ssh_list_services(
         host_info = resolve_host_info(host)
         client = get_cached_or_connect(host_info["name"])
 
+        if filter is not None and "\x00" in filter:
+            raise ValueError("Service filter contains invalid NUL byte.")
         if service_type == "systemd":
             cmd = "systemctl list-units --type=service --state=running --no-pager --no-legend"
             if filter:
-                cmd += f" | grep -i {shlex.quote(filter)}"
+                cmd += f" | grep -i -F -e {shlex.quote(filter)}"
         elif service_type == "docker":
             cmd = "docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'"
             if filter:
-                cmd += f" | grep -i {shlex.quote(filter)}"
+                cmd += f" | grep -i -F -e {shlex.quote(filter)}"
         else:
             cmd = "pm2 jlist 2>/dev/null || pm2 list"
 
@@ -1103,11 +1153,15 @@ def ssh_tail_logs(
         host_info = resolve_host_info(host)
         client = get_cached_or_connect(host_info["name"])
 
+        if "\x00" in target or "\n" in target or "\r" in target:
+            raise ValueError("Log target contains invalid control characters.")
         safe_lines = min(max(1, lines), 200)
         if is_journal:
+            if target.startswith("-"):
+                raise ValueError(f"Invalid systemd unit name {target!r}: must not start with '-'.")
             cmd = f"sudo journalctl -u {shlex.quote(target)} -n {safe_lines} --no-pager"
         else:
-            cmd = f"sudo tail -n {safe_lines} {shlex.quote(target)}"
+            cmd = f"sudo tail -n {safe_lines} -- {shlex.quote(target)}"
 
         res = _run_exec_channel(client, cmd, timeout=15, max_lines=safe_lines, max_chars=15000)
         return {
@@ -1146,12 +1200,14 @@ def ssh_list_processes(
         host_info = resolve_host_info(host)
         client = get_cached_or_connect(host_info["name"])
 
+        if filter is not None and "\x00" in filter:
+            raise ValueError("Process filter contains invalid NUL byte.")
         safe_limit = min(max(1, limit), 100)
         safe_offset = max(0, offset)
         sort_col = "%cpu" if sort_by == "cpu" else "%mem"
         cmd = f"ps -eo pid,user,%cpu,%mem,stat,time,command --sort=-{sort_col}"
         if filter:
-            cmd += f" | grep -E 'PID|{shlex.quote(filter)}'"
+            cmd += f" | grep -F -e PID -e {shlex.quote(filter)}"
 
         stdin, stdout, stderr = client.exec_command(cmd, timeout=10)
         raw_out = stdout.read().decode("utf-8", errors="replace").strip()

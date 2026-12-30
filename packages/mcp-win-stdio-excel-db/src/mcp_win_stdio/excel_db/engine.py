@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+from mcp_win_stdio.excel_db.sql_guard import execute_readonly_dataframe, execute_readonly_sqlite_df
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 
 
 def run_cross_source_query(
@@ -58,9 +59,10 @@ def run_cross_source_query(
                     raise ValueError(f"Could not resolve database connection '{conn_id}'.")
                 resolved_url = resolve_sqlalchemy_url(db_url)
                 eng = create_engine(resolved_url)
-
-                with eng.connect() as c:
-                    df = pd.read_sql_query(text(raw_sql), c)
+                try:
+                    df = execute_readonly_dataframe(eng, raw_sql)
+                finally:
+                    eng.dispose()
 
             elif s_type in ("excel", "xlsx", "csv"):
                 file_path = Path(src.get("path", "")).resolve()
@@ -81,13 +83,23 @@ def run_cross_source_query(
             df.to_sql(s_name, mem_conn, index=False, if_exists="replace")
             loaded_sources_info.append(f"{s_name} ({len(df)} rows, {len(df.columns)} cols)")
 
-        # 2. Execute unified transformation query
-        result_df = pd.read_sql_query(transformation_sql, mem_conn)
+        # 2. Execute unified transformation query under SQLite read-only authorizer
+        result_df = execute_readonly_sqlite_df(mem_conn, transformation_sql)
         res_rows, res_cols = result_df.shape
 
         # 3. Export to target or return summary
         output_summary = {}
         if target:
+            try:
+                from mcp_win_stdio.core.config import get_effective_mode
+
+                if get_effective_mode() == "read_only":
+                    raise PermissionError(
+                        "Permission Denied: query_unified_sources cannot write to an export target "
+                        f"(type={target.get('type', 'excel')!r}) in read_only mode."
+                    )
+            except ImportError:
+                pass
             t_type = target.get("type", "excel").lower()
             if t_type == "excel":
                 out_path = Path(target.get("path", "unified_report.xlsx")).resolve()
@@ -108,8 +120,10 @@ def run_cross_source_query(
                     raise ValueError(f"Could not resolve database connection '{conn_id}'.")
                 resolved_url = resolve_sqlalchemy_url(db_url)
                 eng = create_engine(resolved_url)
-
-                result_df.to_sql(tbl_name, con=eng, if_exists=if_exists, index=False, chunksize=1000)
+                try:
+                    result_df.to_sql(tbl_name, con=eng, if_exists=if_exists, index=False, chunksize=1000)
+                finally:
+                    eng.dispose()
                 output_summary = {"type": "db", "table": tbl_name, "rows_inserted": res_rows}
 
         duration = (datetime.now() - t_start).total_seconds()

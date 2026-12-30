@@ -6,6 +6,7 @@ to access local mws tools securely.
 """
 
 import collections
+import ipaddress
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC
@@ -30,6 +32,12 @@ from mcp_win_stdio.core.config import (
     CURRENT_PERMISSION_MODE,
 )
 from mcp_win_stdio.core.hub.secrets import redact_sensitive_data
+from mcp_win_stdio.core.hub.security import (
+    _reject_symlink_or_junction_ancestors,
+    secure_directory,
+    secure_file,
+    verify_security_descriptor,
+)
 from mcp_win_stdio.core.permissions import (
     CURRENT_ALLOW_SENSITIVE_READS,
     CURRENT_AUTH_MODE,
@@ -66,18 +74,149 @@ class _ProcessWithPipes(Protocol):
     def stderr(self) -> Optional[_ReadableStream]: ...
 
 
+_DNS_HOSTNAME_RE = re.compile(
+    r"\A(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z"
+)
+_MAX_CERT_VALIDITY_DAYS = 825
+
+
+def _normalize_origin(origin: str) -> Optional[str]:
+    """Normalize an HTTP(S) Origin header value to 'scheme://host[:port]', rejecting wildcards."""
+    if not isinstance(origin, str):
+        return None
+    raw = origin.strip()
+    if not raw or raw == "*" or any(ch.isspace() for ch in raw):
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except Exception:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def parse_allowed_cors_origins(allowed_origins: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """Build an explicit normalized CORS allowlist (never allowing '*')."""
+    raw_items: List[str] = []
+    if allowed_origins is not None:
+        raw_items.extend(str(item) for item in allowed_origins)
+    else:
+        env_raw = os.environ.get("MWS_TUNNEL_ALLOWED_ORIGINS", "")
+        if env_raw:
+            raw_items.extend(part.strip() for part in env_raw.split(",") if part.strip())
+    normalized: List[str] = []
+    for item in raw_items:
+        norm = _normalize_origin(item)
+        if norm and norm not in normalized:
+            normalized.append(norm)
+    return tuple(normalized)
+
+
+def _validate_cert_host_or_san(value: str, *, label: str = "hostname/IP") -> Tuple[str, Any]:
+    """Validate a TLS certificate CN/SAN target as a strict IP address or RFC 1123 DNS name.
+
+    Prevents OpenSSL -subj / -addext option injection and malformed SAN entries.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid TLS {label}: must be a string.")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"Invalid TLS {label}: must not be empty.")
+    if any(ch in cleaned for ch in ("/", "\\", ",", ";", "=", "@", '"', "'", "\x00", "\n", "\r")) or any(
+        ch.isspace() for ch in cleaned
+    ):
+        raise ValueError(f"Invalid TLS {label} {value!r}: contains disallowed characters.")
+    if cleaned.startswith("-"):
+        raise ValueError(f"Invalid TLS {label} {value!r}: must not start with '-'.")
+
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+        return ("ip", ip_obj)
+    except ValueError:
+        pass
+
+    if not _DNS_HOSTNAME_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid TLS {label} {value!r}: must be a valid IP address or RFC 1123 DNS hostname."
+        )
+    return ("dns", cleaned.lower())
+
+
+def _write_secure_private_key(path: Path, data: bytes) -> None:
+    """Atomically write a TLS private key with restrictive ACLs/0600 applied BEFORE secrets touch disk."""
+    target = Path(os.path.abspath(path))
+    _reject_symlink_or_junction_ancestors(target, "TLS private key path")
+    secure_directory(target.parent)
+
+    rand_suffix = os.urandom(12).hex()
+    tmp_path = target.parent / f".tmp.{target.name}.{os.getpid()}.{rand_suffix}.tmp"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if sys.platform == "win32":
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+    else:
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise RuntimeError("Platform lacks os.O_NOFOLLOW required for safe private key creation.")
+        flags |= os.O_NOFOLLOW
+
+    try:
+        fd = os.open(str(tmp_path), flags, 0o600)
+        os.close(fd)
+        secure_file(tmp_path)
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        secure_file(tmp_path)
+        _reject_symlink_or_junction_ancestors(target, "TLS private key path")
+        tmp_path.replace(target)
+        secure_file(target)
+        verify_security_descriptor(target, is_directory=False)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _verify_private_key_permissions(path: Path) -> None:
+    """Fail closed if a TLS private key is a symlink/junction or has permissive ACLs/mode."""
+    target = Path(os.path.abspath(path))
+    _reject_symlink_or_junction_ancestors(target, "TLS private key path")
+    verify_security_descriptor(target, is_directory=False)
+
+
 def get_stored_direct_certs(certs_dir: Optional[Path] = None) -> Optional[Tuple[Path, Path]]:
-    """Return (cert_path, key_path) from ~/.mcp-win-stdio/certs if both exist, else None."""
+    """Return (cert_path, key_path) from ~/.mcp-win-stdio/certs if both exist and key perms are secure."""
     base = certs_dir or CERTS_DIR
     cert_path = base / "direct_cert.pem"
     key_path = base / "direct_key.pem"
     if cert_path.is_file() and key_path.is_file():
+        _verify_private_key_permissions(key_path)
         return cert_path, key_path
     return None
 
 
 def import_direct_certs(cert_src: Path, key_src: Path, certs_dir: Optional[Path] = None) -> Tuple[Path, Path]:
-    """Copy user-provided TLS cert and key into ~/.mcp-win-stdio/certs/."""
+    """Copy user-provided TLS cert and key into ~/.mcp-win-stdio/certs/ with hardened key permissions."""
     cert_src = Path(cert_src).expanduser()
     key_src = Path(key_src).expanduser()
     if not cert_src.is_file():
@@ -86,11 +225,13 @@ def import_direct_certs(cert_src: Path, key_src: Path, certs_dir: Optional[Path]
         raise FileNotFoundError(f"Private key file not found: {key_src}")
 
     base = certs_dir or CERTS_DIR
-    base.mkdir(parents=True, exist_ok=True)
+    secure_directory(base)
     cert_dst = base / "direct_cert.pem"
     key_dst = base / "direct_key.pem"
+    _reject_symlink_or_junction_ancestors(cert_dst, "TLS certificate path")
+    key_bytes = key_src.read_bytes()
+    _write_secure_private_key(key_dst, key_bytes)
     shutil.copy2(cert_src, cert_dst)
-    shutil.copy2(key_src, key_dst)
     return cert_dst, key_dst
 
 
@@ -101,49 +242,62 @@ def generate_direct_self_signed_cert(
     extra_sans: Optional[Sequence[str]] = None,
 ) -> Tuple[Path, Path]:
     """
-    Generate a 90-day self-signed TLS certificate + key in ~/.mcp-win-stdio/certs/
-    using OpenSSL CLI if available, falling back to Python cryptography.
+    Generate a self-signed TLS certificate + key in ~/.mcp-win-stdio/certs/
+    with strict input validation and hardened private-key permissions.
+    Uses OpenSSL CLI if available, falling back to Python cryptography.
     """
-    import ipaddress
+    if not isinstance(days, int) or isinstance(days, bool) or not (1 <= days <= _MAX_CERT_VALIDITY_DAYS):
+        raise ValueError(
+            f"Invalid certificate validity period {days!r}: must be an integer between 1 and {_MAX_CERT_VALIDITY_DAYS}."
+        )
 
-    target = (host_or_ip or "127.0.0.1").strip()
-    san_targets: List[str] = [target]
+    raw_target = (host_or_ip if host_or_ip is not None else "127.0.0.1").strip() or "127.0.0.1"
+    target_kind, target_val = _validate_cert_host_or_san(raw_target, label="subject host/IP")
+    target = str(target_val)
+
+    parsed_sans: List[Tuple[str, Any]] = [(target_kind, target_val)]
+    seen_sans = {(target_kind, str(target_val))}
     for extra in extra_sans or ():
-        if isinstance(extra, str) and extra.strip():
-            san_targets.append(extra.strip())
-    san_targets = list(dict.fromkeys(san_targets))
+        if not isinstance(extra, str) or not extra.strip():
+            raise ValueError(f"Invalid TLS SAN entry {extra!r}: must be a non-empty string.")
+        kind, val = _validate_cert_host_or_san(extra, label="SAN")
+        sig = (kind, str(val))
+        if sig not in seen_sans:
+            seen_sans.add(sig)
+            parsed_sans.append((kind, val))
 
     base = certs_dir or CERTS_DIR
-    base.mkdir(parents=True, exist_ok=True)
+    secure_directory(base)
     cert_path = base / "direct_cert.pem"
     key_path = base / "direct_key.pem"
-
-    parsed_sans: List[Tuple[str, Any]] = []
-    for san_target in san_targets:
-        try:
-            ip_obj = ipaddress.ip_address(san_target)
-            parsed_sans.append(("ip", ip_obj))
-        except ValueError:
-            parsed_sans.append(("dns", san_target))
+    _reject_symlink_or_junction_ancestors(cert_path, "TLS certificate path")
 
     if shutil.which("openssl"):
         openssl_sans = [
             f"IP:{val}" if kind == "ip" else f"DNS:{val}"
             for kind, val in parsed_sans
         ]
-        cmd = [
-            "openssl", "req", "-x509",
-            "-newkey", "rsa:2048",
-            "-keyout", str(key_path),
-            "-out", str(cert_path),
-            "-days", str(days),
-            "-nodes",
-            "-subj", f"/CN={target}",
-            "-addext", f"subjectAltName={','.join(openssl_sans)}",
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
-        if res.returncode == 0 and cert_path.is_file() and key_path.is_file():
-            return cert_path, key_path
+        # Generate inside an isolated user-only temporary directory so the key is never world-readable
+        with tempfile.TemporaryDirectory(prefix="mws_tls_", dir=str(base)) as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            secure_directory(tmp_dir)
+            tmp_key = tmp_dir / "key.pem"
+            tmp_cert = tmp_dir / "cert.pem"
+            cmd = [
+                "openssl", "req", "-x509",
+                "-newkey", "rsa:2048",
+                "-keyout", str(tmp_key),
+                "-out", str(tmp_cert),
+                "-days", str(days),
+                "-nodes",
+                "-subj", f"/CN={target}",
+                "-addext", f"subjectAltName={','.join(openssl_sans)}",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15.0)
+            if res.returncode == 0 and tmp_cert.is_file() and tmp_key.is_file():
+                _write_secure_private_key(key_path, tmp_key.read_bytes())
+                cert_path.write_bytes(tmp_cert.read_bytes())
+                return cert_path, key_path
 
     # Fallback: pure-Python cryptography (works even when openssl CLI is not in PATH)
     from datetime import datetime, timedelta
@@ -171,13 +325,12 @@ def generate_direct_self_signed_cert(
         .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
         .sign(key, hashes.SHA256())
     )
-    key_path.write_bytes(
-        key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
+    key_bytes = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
     )
+    _write_secure_private_key(key_path, key_bytes)
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return cert_path, key_path
 
@@ -195,22 +348,55 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
         auth_provider: AuthProvider,
         permission_mode: str = "read_only",
         scope_filter: Optional[ToolScopeFilter] = None,
+        allowed_origins: Optional[Sequence[str]] = None,
     ):
         super().__init__(app)
         self.auth_provider = auth_provider
         # Ensure middleware always has an initialized ToolScopeFilter (defaulting to clean pass-through if omitted)
         self.scope_filter = scope_filter if scope_filter is not None else ToolScopeFilter()
+        self.allowed_origins = parse_allowed_cors_origins(allowed_origins)
         self._start_time = time.time()
         if auth_provider.requires_read_only:
             self.permission_mode = "read_only"
         else:
             self.permission_mode = (permission_mode or "read_only").lower().strip()
 
+    def _allowed_origin_for(self, request: Any) -> Optional[str]:
+        raw_origin = request.headers.get("origin")
+        if not raw_origin:
+            return None
+        norm = _normalize_origin(raw_origin)
+        if norm and norm in self.allowed_origins:
+            return norm
+        return None
+
+    def _apply_cors_headers(self, request: Any, response: Any) -> None:
+        if not hasattr(response, "headers"):
+            return
+        # Replace any wildcard origin header set downstream on authenticated endpoints
+        if response.headers.get("access-control-allow-origin") == "*":
+            del response.headers["access-control-allow-origin"]
+        allowed = self._allowed_origin_for(request)
+        if allowed:
+            response.headers["Access-Control-Allow-Origin"] = allowed
+            existing_vary = response.headers.get("vary", "")
+            vary_parts = [p.strip() for p in existing_vary.split(",") if p.strip()]
+            if not any(p.lower() == "origin" for p in vary_parts):
+                vary_parts.append("Origin")
+                response.headers["Vary"] = ", ".join(vary_parts)
+            response.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate, Content-Type"
+
     async def dispatch(self, request: Any, call_next: Callable[..., Any]) -> Any:
         from starlette.responses import Response
 
-        # Handle CORS preflight requests for web-based AI clients (e.g. Gemini Custom Connected Apps)
+        # Handle CORS preflight requests using explicit origin allowlist (no wildcard '*')
         if request.method == "OPTIONS":
+            allowed = self._allowed_origin_for(request)
+            if not allowed:
+                return Response(
+                    status_code=403,
+                    headers={"Vary": "Origin"},
+                )
             req_headers = request.headers.get(
                 "access-control-request-headers",
                 "Authorization, Content-Type, Mcp-Session-Id, Last-Event-Id, Accept",
@@ -218,11 +404,12 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
             return Response(
                 status_code=204,
                 headers={
-                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Origin": allowed,
                     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS, PUT",
                     "Access-Control-Allow-Headers": req_headers,
                     "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate, Content-Type",
                     "Access-Control-Max-Age": "86400",
+                    "Vary": "Origin",
                 },
             )
 
@@ -235,35 +422,27 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
 
         if path in ("/health", "/status"):
             uptime = time.time() - getattr(self, "_start_time", time.time())
-            return JSONResponse({
+            resp = JSONResponse({
                 "status": "ok",
                 "service": "mws-tunnel",
-                "auth_mode": self.auth_provider.auth_mode,
-                "permission_mode": self.permission_mode,
                 "uptime_seconds": round(uptime, 2),
                 "timestamp": time.time(),
             }, headers={
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-                "Access-Control-Allow-Headers": "*",
-                "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate, Content-Type",
                 "Cache-Control": "no-cache, no-store, must-revalidate",
             })
+            self._apply_cors_headers(request, resp)
+            return resp
 
         # Intercept OAuth endpoints (discovery, registration, authorization, token, revocation)
         if hasattr(self.auth_provider, "is_oauth_path") and self.auth_provider.is_oauth_path(path):
             oauth_handler = getattr(self.auth_provider, "handle_oauth_request")
             resp = await oauth_handler(request)
-            if hasattr(resp, "headers"):
-                resp.headers["Access-Control-Allow-Origin"] = "*"
-                resp.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate, Content-Type"
+            self._apply_cors_headers(request, resp)
             return resp
 
         auth_response = await self.auth_provider.authenticate(request)
         if auth_response is not None:
-            if hasattr(auth_response, "headers"):
-                auth_response.headers["Access-Control-Allow-Origin"] = "*"
-                auth_response.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate, Content-Type"
+            self._apply_cors_headers(request, auth_response)
             return auth_response
 
         # Request-scoped permission context isolation: calculate effective permission bounded by server ceiling
@@ -290,8 +469,7 @@ class TunnelAuthMiddleware(BaseHTTPMiddleware):
             from starlette.responses import Response
 
             if isinstance(response, Response):
-                response.headers["Access-Control-Allow-Origin"] = "*"
-                response.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate, Content-Type"
+                self._apply_cors_headers(request, response)
                 # Prevent reverse proxy buffering on StreamableHTTP / SSE
                 response.headers["X-Accel-Buffering"] = "no"
                 orig_bg = getattr(response, "background", None)
@@ -350,6 +528,7 @@ class MwsTunnelManager:
         refresh_policy: str = "rotating",
         client_refresh_policies: Optional[Dict[str, str]] = None,
         stateless_http: bool = False,
+        allowed_origins: Optional[Sequence[str]] = None,
     ):
         if not isinstance(stateless_http, bool):
             raise ValueError("stateless_http must be a boolean.")
@@ -359,6 +538,7 @@ class MwsTunnelManager:
         self.host = host
         self.workspace_dir = workspace_dir
         self.allow_sensitive_reads = allow_sensitive_reads
+        self.allowed_origins = parse_allowed_cors_origins(allowed_origins)
         self.provider = (provider or "cloudflare").lower().strip()
         self.stateless_http = stateless_http
         self.domain = domain.strip() if isinstance(domain, str) and domain.strip() else None
@@ -372,8 +552,11 @@ class MwsTunnelManager:
             raise ValueError("Both ssl_certfile and ssl_keyfile must be provided together.")
         if self.ssl_certfile and not Path(self.ssl_certfile).is_file():
             raise FileNotFoundError(f"SSL certificate file not found: {self.ssl_certfile}")
-        if self.ssl_keyfile and not Path(self.ssl_keyfile).is_file():
-            raise FileNotFoundError(f"SSL key file not found: {self.ssl_keyfile}")
+        if self.ssl_keyfile:
+            key_path_obj = Path(self.ssl_keyfile)
+            if not key_path_obj.is_file():
+                raise FileNotFoundError(f"SSL key file not found: {self.ssl_keyfile}")
+            _verify_private_key_permissions(key_path_obj)
         # Ensure tunnel bridge always holds an explicit ToolScopeFilter instance (never uninitialized None)
         self.scope_filter = scope_filter if scope_filter is not None else ToolScopeFilter()
 
@@ -728,6 +911,7 @@ class MwsTunnelManager:
             auth_provider=self.auth_provider,
             permission_mode=self.mode,
             scope_filter=self.scope_filter,
+            allowed_origins=self.allowed_origins,
         )
 
         config_kwargs: Dict[str, Any] = {

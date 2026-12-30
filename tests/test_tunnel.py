@@ -174,10 +174,13 @@ def test_direct_tunnel_modes_and_ssl_validation(tmp_path):
     assert mgr.get_client_config()["mcpServers"]["mws"]["url"] == "https://123.45.67.89:3000/mcp"
 
     # 2. HTTPS scheme inferred when ssl_certfile and ssl_keyfile are provided
+    from mcp_win_stdio.core.hub.security import secure_file
+
     cert = tmp_path / "cert.pem"
     key = tmp_path / "key.pem"
     cert.write_text("dummy cert", encoding="utf-8")
     key.write_text("dummy key", encoding="utf-8")
+    secure_file(key)
 
     mgr_ssl = MwsTunnelManager(
         port=3000,
@@ -404,6 +407,7 @@ def test_phase6_default_config_and_cli_issuer_precedence(monkeypatch):
 
     monkeypatch.setattr("mcp_win_stdio.cli._ensure_tunnel_provider_binary", lambda *_a, **_kw: None)
     monkeypatch.setattr("mcp_win_stdio.core.tunnel.MwsTunnelManager", _capture_mgr)
+    monkeypatch.setattr("mcp_win_stdio.core.tunnel.get_stored_direct_certs", lambda *_a, **_kw: None)
 
     def _run_cmd_tunnel(**arg_overrides):
         ns = argparse.Namespace(
@@ -653,10 +657,13 @@ def test_phase6_tunnel_manager_positional_constructor_compatibility(tmp_path):
     MwsTunnelManager.__init__ preserves original positional parameter order so
     positional ssl_certfile and ssl_keyfile arguments map correctly.
     """
+    from mcp_win_stdio.core.hub.security import secure_file
+
     cert_file = tmp_path / "cert.pem"
     key_file = tmp_path / "key.pem"
     cert_file.write_text("dummy cert", encoding="utf-8")
     key_file.write_text("dummy key", encoding="utf-8")
+    secure_file(key_file)
 
     mgr = MwsTunnelManager(
         8443,

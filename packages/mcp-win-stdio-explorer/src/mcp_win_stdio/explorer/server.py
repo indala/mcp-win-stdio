@@ -16,13 +16,15 @@ import stat
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Literal, NotRequired, Optional, Set, Tuple, TypedDict, Union
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
 except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
 import pathspec
+from mcp_win_stdio.explorer.shared.atomic_write import check_write_mode
+from mcp_win_stdio.explorer.shared.path_guard import check_explorer_path
 from rapidfuzz import fuzz, process
 
 # Initialize FastMCP Server
@@ -287,7 +289,9 @@ def list_dir(
         offset: Skip first N items (pagination).
         limit: Maximum number of items to return (default 100, max 500).
     """
-    p = Path(path).resolve()
+    p, p_err = check_explorer_path(path, label="path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid path."}
     if not p.exists():
         return {"error": f"Path not found: {p}"}
     if not p.is_dir():
@@ -404,7 +408,9 @@ def get_directory_tree(
         tree_style: 'ascii' (|--, \\--) or 'unicode' (├──, └──).
         format: Output format: 'tree' (formatted indented text) or 'json'.
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return f"Error: {r_err['message'] if r_err else 'Invalid path.'}"
     if not root.exists():
         return f"Error: Path not found: {root}"
     if not root.is_dir():
@@ -613,7 +619,9 @@ def find_files(
         max_depth: Optional maximum search depth.
         max_results: Limit results count (default 50, max 300).
     """
-    root = Path(search_path).resolve()
+    root, r_err = check_explorer_path(search_path, label="search_path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid search_path."}
     if not root.exists():
         return {"error": f"Path not found: {root}"}
     if not root.is_dir():
@@ -774,7 +782,9 @@ def fuzzy_find(
         ignore_mode: 'smart', 'git_only', or 'none'.
         respect_gitignore: Honor .gitignore if present.
     """
-    root = Path(search_path).resolve()
+    root, r_err = check_explorer_path(search_path, label="search_path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid search_path."}
     if not root.exists() or not root.is_dir():
         return {"error": f"Invalid directory: {root}"}
 
@@ -885,7 +895,9 @@ def grep_search(
         max_file_size_mb: Maximum file size to scan (default 5MB).
         max_matches: Maximum number of matching lines to return (default 50, max 200).
     """
-    target = Path(search_path).resolve()
+    target, t_err = check_explorer_path(search_path, label="search_path")
+    if t_err or target is None:
+        return t_err or {"error": "Invalid search_path."}
     if not target.exists():
         return {"error": f"Path not found: {target}"}
 
@@ -1016,7 +1028,9 @@ def get_code_outline(
     Args:
         file_path: Path to the source file (.py, .js, .ts, .jsx, .tsx, .json).
     """
-    p = Path(file_path).resolve()
+    p, p_err = check_explorer_path(file_path, label="file_path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid file_path."}
     if not p.exists() or not p.is_file():
         return {"error": f"File not found: {p}"}
 
@@ -1156,7 +1170,9 @@ def read_file(
         byte_offset: Byte offset into the formatted line window for pagination (default 0).
         max_bytes: Maximum UTF-8 bytes returned per call (default 46080, max 262144).
     """
-    p = Path(file_path).resolve()
+    p, p_err = check_explorer_path(file_path, label="file_path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid file_path."}
     if not p.exists():
         return {"error": f"File not found: {p}"}
     if not p.is_file():
@@ -1256,7 +1272,9 @@ def read_head_tail(
         line_numbers: Prepend line numbers (default True).
     """
     lines = min(max(1, lines), 500)
-    p = Path(file_path).resolve()
+    p, p_err = check_explorer_path(file_path, label="file_path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid file_path."}
     if not p.exists() or not p.is_file():
         return {"error": f"File not found or not a regular file: {p}"}
 
@@ -1308,7 +1326,9 @@ def get_file_info(
         path: File or directory path.
         include_hash: Compute SHA256 and MD5 hashes (files only, default False).
     """
-    p = Path(path).resolve()
+    p, p_err = check_explorer_path(path, label="path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid path."}
     if not p.exists():
         return {"error": f"Path not found: {p}"}
 
@@ -1384,7 +1404,9 @@ def workspace_summary(
         ignore_mode: 'smart', 'git_only', or 'none'.
         respect_gitignore: Honor .gitignore if present.
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid path."}
     if not root.exists() or not root.is_dir():
         return {"error": f"Invalid workspace directory: {root}"}
 
@@ -1516,12 +1538,16 @@ def export_tree_to_file(
         include_files: Whether to include files (default True).
         format: 'markdown' or 'json'.
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid path."}
     if not root.exists() or not root.is_dir():
         return {"error": f"Invalid directory: {root}"}
 
     if output_file_path:
-        out_p = Path(output_file_path).resolve()
+        out_p, out_err = check_explorer_path(output_file_path, allow_nonexistent=True, reject_reparse_target=True, label="output_file_path")
+        if out_err or out_p is None:
+            return out_err or {"error": "Invalid output_file_path."}
     else:
         ext = "json" if format == "json" else "md"
         out_p = root / f"workspace_map.{ext}"
@@ -1590,7 +1616,9 @@ def find_symbol(
         language: Optional language filter ('python', 'typescript', 'javascript', 'go', 'rust').
         max_results: Max results to return (default 50, max 150).
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid path."}
     if not root.exists():
         return {"error": f"Path not found: {root}"}
 
@@ -1761,7 +1789,9 @@ def get_code_stats(
         respect_gitignore: Whether to ignore files in .gitignore (default True).
         max_file_size_mb: Skip files larger than this threshold (default 2MB).
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid path."}
     if not root.exists() or not root.is_dir():
         return {"error": f"Invalid directory: {root}"}
 
@@ -1872,7 +1902,9 @@ def find_duplicate_files(
         min_size_bytes: Minimum file size in bytes to consider (default 512).
         max_results: Maximum duplicate groups to return (default 30).
     """
-    root = Path(path).resolve()
+    root, r_err = check_explorer_path(path, label="path")
+    if r_err or root is None:
+        return r_err or {"error": "Invalid path."}
     if not root.exists() or not root.is_dir():
         return {"error": f"Invalid directory: {root}"}
 
@@ -1978,17 +2010,13 @@ def replace_in_file(
         replacement: The replacement text to insert.
         encoding: Optional explicit file encoding (default auto-detects utf-8).
     """
-    try:
-        from mcp_win_stdio.core.config import get_effective_mode
-        if get_effective_mode() == "read_only":
-            return {
-                "error": True,
-                "message": "File editing is disabled because system/workspace configuration is set to read-only (mode='read_only'). Run 'mws config set mode read_write' to permit edits.",
-            }
-    except Exception:
-        pass
+    denied = check_write_mode()
+    if denied:
+        return denied
 
-    p = Path(file_path).resolve()
+    p, p_err = check_explorer_path(file_path, reject_reparse_target=True, label="file_path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid file_path."}
     if not p.exists():
         return {"error": f"File not found: {p}"}
     if not p.is_file():
@@ -2062,17 +2090,13 @@ def write_file(
         append: Set to True to append content to the end of the file.
         encoding: File character encoding (default utf-8).
     """
-    try:
-        from mcp_win_stdio.core.config import get_effective_mode
-        if get_effective_mode() == "read_only":
-            return {
-                "error": True,
-                "message": "File writing is disabled because system/workspace configuration is set to read-only (mode='read_only'). Run 'mws config set mode read_write' to permit edits.",
-            }
-    except Exception:
-        pass
+    denied = check_write_mode()
+    if denied:
+        return denied
 
-    p = Path(file_path).resolve()
+    p, p_err = check_explorer_path(file_path, allow_nonexistent=True, reject_reparse_target=True, label="file_path")
+    if p_err or p is None:
+        return p_err or {"error": "Invalid file_path."}
 
     if p.exists() and p.is_dir():
         return {"error": f"Path is an existing directory: {p}"}
@@ -2211,9 +2235,16 @@ def replace_symbol(
     )
 
 
+class FileEditSpec(TypedDict):
+    file_path: str
+    target: str
+    replacement: str
+    expected_count: NotRequired[Optional[int]]
+
+
 @mcp.tool()
 def edit_files(
-    edits: List[Dict[str, Any]],
+    edits: List[FileEditSpec],
     dry_run: bool = True,
 ) -> Dict[str, Any]:
     """

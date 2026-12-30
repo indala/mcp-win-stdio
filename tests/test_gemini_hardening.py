@@ -62,7 +62,7 @@ def test_extract_mysql_matched_changed_rows():
 
 @pytest.mark.anyio
 async def test_tunnel_health_and_buffering_headers():
-    """Verify /health endpoint returns uptime, permission_mode, and CORS headers."""
+    """Verify /health endpoint returns minimal monitoring metadata without leaking auth/permission modes or wildcard CORS."""
     auth_provider = BearerAuthProvider(token="test-token")
     app = MagicMock()
 
@@ -85,7 +85,8 @@ async def test_tunnel_health_and_buffering_headers():
     body = json.loads(resp.body.decode("utf-8"))
     assert body["status"] == "ok"
     assert body["service"] == "mws-tunnel"
-    assert body["permission_mode"] == "read_write"
+    assert "auth_mode" not in body
+    assert "permission_mode" not in body
     assert "uptime_seconds" in body
-    assert resp.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-origin" not in resp.headers
     assert resp.headers["cache-control"] == "no-cache, no-store, must-revalidate"

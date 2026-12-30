@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 import weakref
-from typing import Annotated, Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, NotRequired, Optional, TypedDict, Union
 
 from pydantic import Field
 
@@ -34,6 +34,7 @@ except ImportError:
     ToolAnnotations = None  # type: ignore[assignment,misc]
 
 from mcp_win_stdio.core.context import GLOBAL_CONTEXT
+from mcp_win_stdio.core.errors import make_error_envelope
 from mcp_win_stdio.core.gateway_authorization import (
     GATEWAY_TOOL_POLICIES,
     authorize_child_tool,
@@ -45,6 +46,7 @@ from mcp_win_stdio.core.permissions import (
     CURRENT_AUTH_MODE,
     CURRENT_AUTHENTICATED,
     CURRENT_PRINCIPAL_ID,
+    CURRENT_SCOPE_FILTER,
     CURRENT_SESSION_ID,
 )
 from mcp_win_stdio.core.workflows import (
@@ -71,7 +73,9 @@ from .catalog import (
     find_servers_for_tool,
     generate_compact_signature,
     get_server_catalog,
+    normalize_and_validate_arguments,
     normalize_arguments,
+    search_tools_paginated,
 )
 from .catalog import (
     search_tools as catalog_search_tools,
@@ -85,6 +89,62 @@ from .process_pool import GLOBAL_POOL
 _MAX_DESC_CHARS = 160
 _MAX_TOTAL_SUMMARY_CHARS = 2500
 _MAX_INSTRUCTIONS_SUMMARY_CHARS = 4500
+
+
+class SourceRefItem(TypedDict):
+    path: str
+    line_start: NotRequired[int]
+    line_end: NotRequired[int]
+    note: NotRequired[str]
+
+
+class EvidenceItem(TypedDict):
+    stage_id: str
+    server: str
+    tool: str
+    status: str
+    summary: str
+    source_refs: NotRequired[List[SourceRefItem]]
+
+
+class FindingItem(TypedDict):
+    title: str
+    severity: str
+    status: str
+    description: str
+    evidence_ids: List[str]
+
+
+class TestResultItem(TypedDict):
+    suite: str
+    status: str
+    summary: str
+    passed: NotRequired[int]
+    failed: NotRequired[int]
+    skipped: NotRequired[int]
+
+
+class WorkflowStepSpec(TypedDict):
+    server: str
+    tool: str
+    id: NotRequired[str]
+    arguments: NotRequired[Dict[str, Any]]
+    depends_on: NotRequired[List[str]]
+
+
+class WorkflowDefinition(TypedDict):
+    steps: List[WorkflowStepSpec]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    parameters: NotRequired[Dict[str, Any]]
+
+
+class ParallelCallSpec(TypedDict):
+    id: str
+    server: str
+    tool: str
+    arguments: NotRequired[Dict[str, Any]]
+    depends_on: NotRequired[List[str]]
 _CONTEXT_SESSION_CLEANUP_LOCK = threading.Lock()
 _CONTEXT_SESSION_CLEANUP_STATE_KEY = "_mws_context_cleanup_session_id"
 _MODERN_STREAM_SESSIONS_LOCK = threading.Lock()
@@ -881,15 +941,15 @@ def create_engineering_report(
         Field(description="Stage IDs from the plan; when supplied, every evidence record's stage_id must be in this list."),
     ] = None,
     evidence: Annotated[
-        Optional[List[Dict[str, Any]]],
+        Optional[List[EvidenceItem]],
         Field(description="Up to 100 evidence objects: {stage_id, server, tool, status, summary, source_refs?}. Each source_refs entry (max 20) is {path, line_start?, line_end?, note?} with project-relative path (no '..'), 1-based line bounds within file length, and line_start required when line_end is set."),
     ] = None,
     findings: Annotated[
-        Optional[List[Dict[str, Any]]],
+        Optional[List[FindingItem]],
         Field(description="Up to 100 finding objects: {title, severity, status, description, evidence_ids} referencing generated evidence IDs (E001, E002, ...)."),
     ] = None,
     test_results: Annotated[
-        Optional[List[Dict[str, Any]]],
+        Optional[List[TestResultItem]],
         Field(description="Up to 100 test result summaries: {suite, status, summary, passed?, failed?, skipped?}."),
     ] = None,
     unresolved_questions: Annotated[
@@ -997,18 +1057,29 @@ def search_tools(
         bool,
         Field(description="If True, include full JSON parameter schemas; default False returns compact signatures."),
     ] = False,
-) -> List[Dict[str, Any]]:
+    offset: Annotated[
+        int,
+        Field(description="0-based result offset for paginating large catalogs (default: 0)."),
+    ] = 0,
+    include_pagination: Annotated[
+        bool,
+        Field(description="If True, return {results, total, offset, limit, has_more, next_offset}; default False returns the results list."),
+    ] = False,
+) -> Union[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Search for child tools across available MCP servers by keyword (read-only).
 
     Returns compact signatures by default to conserve context tokens (up to 25 matches). Set
-    detail=True to include full JSON parameter schemas. Returns an empty list if no tools match or
-    if the filtered server is unknown.
+    detail=True to include full JSON parameter schemas. Use offset/limit to paginate larger
+    catalogs and set include_pagination=True for total/has_more/next_offset metadata. Returns an
+    empty list (or empty paginated results) if no tools match or if the filtered server is unknown.
 
     Use list_servers to browse available servers and tool counts, and use describe_tool once you
     already know a tool's name and want its complete parameter schema.
     """
-    return catalog_search_tools(query=query, server=server, limit=limit, detail=detail)
+    if include_pagination:
+        return search_tools_paginated(query=query, server=server, limit=limit, offset=offset, detail=detail)
+    return catalog_search_tools(query=query, server=server, limit=limit, offset=offset, detail=detail)
 
 
 @mcp.tool(
@@ -1059,8 +1130,13 @@ def describe_tool(
     available_servers = discover_available_servers()
 
     # Smart Recovery 1: If 'name' is actually a registered server name (e.g. agent called describe_tool(name="db"))
+    scope_filter = CURRENT_SCOPE_FILTER.get()
     clean_target = canonicalize_server_name(target_tool)
     if clean_target in available_servers:
+        if scope_filter is not None and not scope_filter.is_server_allowed(clean_target):
+            return {
+                "error": f"Scope Denied: Discovery of server '{clean_target}' is outside the active scope.",
+            }
         cat_data = get_server_catalog(
             server=clean_target,
             include_tools=True,
@@ -1102,6 +1178,13 @@ def describe_tool(
         else:
             return {
                 "error": f"Tool '{target_tool}' not found on any registered server. Use search_tools to discover available tools."
+            }
+
+    if scope_filter is not None:
+        permitted, scope_err = scope_filter.check_scope(target_server, target_tool)
+        if not permitted:
+            return {
+                "error": scope_err or f"Scope Denied: Tool '{target_server}.{target_tool}' is outside the active scope.",
             }
 
     res = catalog_describe_tool(target_server, target_tool)
@@ -1258,6 +1341,13 @@ def call_tool(
     # The agent confused a server with a tool!
     if target_tool.lower() in available_servers:
         confused_server = target_tool.lower()
+        scope_filter = CURRENT_SCOPE_FILTER.get()
+        if scope_filter is not None and not scope_filter.is_server_allowed(confused_server):
+            return {
+                "isError": True,
+                "error": f"Scope Denied: Server '{confused_server}' is outside the active scope.",
+                "server": confused_server,
+            }
         cat_data = get_server_catalog(
             server=confused_server,
             include_tools=True,
@@ -1318,7 +1408,21 @@ def call_tool(
             "hint": "Call list_servers() to inspect available servers.",
         }
 
-    # 4. Context resolution: auto-inject contextual params (connection, host, workspace, workbook)
+    # 4. Early authorization check BEFORE schema introspection or child-process startup.
+    # Final authorization is retained immediately before dispatch as defense in depth.
+    from mcp_win_stdio.core.config import get_effective_mode
+
+    eff_mode = get_effective_mode()
+    permitted, perm_err = authorize_child_tool(target_server, target_tool, mode=eff_mode)
+    if not permitted:
+        return {
+            "isError": True,
+            "error": perm_err,
+            "server": target_server,
+            "tool": target_tool,
+        }
+
+    # 5. Context resolution: auto-inject contextual params (connection, host, workspace, workbook)
     meta = catalog_describe_tool(target_server, target_tool)
     expected_params = []
     if meta and isinstance(meta.get("parameters"), dict):
@@ -1332,10 +1436,21 @@ def call_tool(
         expected_params=expected_params,
     )
 
-    norm_args = normalize_arguments(target_server, target_tool, resolved_args)
+    norm_args, val_err = normalize_and_validate_arguments(
+        target_server,
+        target_tool,
+        resolved_args,
+        tool_meta=meta,
+    )
+    if val_err is not None:
+        return make_error_envelope(
+            "invalid_arguments",
+            val_err,
+            server=target_server,
+            tool=target_tool,
+        )
 
-    from mcp_win_stdio.core.config import get_effective_mode
-
+    # 6. Final defense-in-depth authorization immediately before dispatch.
     eff_mode = get_effective_mode()
     permitted, perm_err = authorize_child_tool(target_server, target_tool, mode=eff_mode)
     if not permitted:
@@ -1637,7 +1752,7 @@ def save_workflow(
         Field(description="Unique workflow identifier (normalized to lowercase [a-z0-9_-]; e.g. 'deploy_staging')."),
     ],
     definition: Annotated[
-        Dict[str, Any],
+        WorkflowDefinition,
         Field(description="Workflow dict with required non-empty 'steps' list (each step needs 'server', 'tool', and optional 'arguments' with {{ param }} templating) plus optional 'title', 'description', and 'parameters'."),
     ],
     scope: Annotated[
@@ -1669,7 +1784,7 @@ def save_workflow(
 )
 def parallel_execute(
     calls: Annotated[
-        List[Dict[str, Any]],
+        List[ParallelCallSpec],
         Field(description="Ordered list of 1-32 call objects: {id, server, tool, arguments?, depends_on?}. 'id' must match [A-Za-z][A-Za-z0-9_-]{0,63} and be unique; 'depends_on' lists earlier call IDs."),
     ],
     ctx: Optional[Context] = None,
@@ -1731,7 +1846,13 @@ def parallel_execute(
         tool_name = raw_tool.strip()
         if server_name not in available_servers:
             return {"status": "error", "error": f"Unknown or unavailable server '{server_name}' in call '{call_id}'."}
-        if not catalog_describe_tool(server_name, tool_name):
+        scope_filter = CURRENT_SCOPE_FILTER.get()
+        if scope_filter is not None:
+            scope_ok, scope_err = scope_filter.check_scope(server_name, tool_name)
+            if not scope_ok:
+                return {"status": "error", "error": scope_err or f"Scope Denied for '{server_name}.{tool_name}' in call '{call_id}'."}
+        permitted, _ = authorize_child_tool(server_name, tool_name)
+        if permitted and not catalog_describe_tool(server_name, tool_name):
             return {"status": "error", "error": f"Unknown tool '{server_name}.{tool_name}' in call '{call_id}'."}
 
         arguments = item.get("arguments", {})
@@ -1756,9 +1877,14 @@ def parallel_execute(
         "execution_mode": "dag",
         "steps": steps,
     }
+    def _authorized_describe_tool(s: str, t: str) -> Optional[Dict[str, Any]]:
+        if not authorize_child_tool(s, t)[0]:
+            return None
+        return catalog_describe_tool(s, t)
+
     preflight_errors = validate_workflow_preflight(
         workflow,
-        catalog_describe_fn=catalog_describe_tool,
+        catalog_describe_fn=_authorized_describe_tool,
         validate_required_arguments=False,
     )
     if preflight_errors:

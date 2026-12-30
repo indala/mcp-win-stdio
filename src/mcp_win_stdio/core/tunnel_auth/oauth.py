@@ -950,7 +950,7 @@ class OAuthProvider(AuthProvider):
                 "error_description": "OAuth server is waiting for canonical MCP resource URL configuration.",
             },
             status_code=503,
-            headers={"Access-Control-Allow-Origin": "*"},
+            headers={"Cache-Control": "no-store"},
         )
 
     def _get_resource_base_url(self, request: Request) -> str:
@@ -1148,14 +1148,7 @@ class OAuthProvider(AuthProvider):
     async def handle_oauth_request(self, request: Request) -> Response:
         """Dispatch incoming request to appropriate OAuth endpoint handler."""
         if request.method == "OPTIONS":
-            return Response(
-                status_code=204,
-                headers={
-                    "Access-Control-Allow-Origin": "*",
-                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-                },
-            )
+            return Response(status_code=403, headers={"Vary": "Origin"})
 
         if self._has_unresolved_resource_with_custom_issuer():
             return self._resource_unavailable_response()
@@ -1360,7 +1353,7 @@ class OAuthProvider(AuthProvider):
             self._refresh_tokens = pruned_refresh
             self._prune_state()
 
-        return JSONResponse(client_record, status_code=201, headers={"Access-Control-Allow-Origin": "*"})
+        return JSONResponse(client_record, status_code=201)
 
     async def _resolve_client(self, client_id: Any, *, force_cimd_refresh: bool = False) -> Optional[Dict[str, Any]]:
         """
@@ -2122,7 +2115,6 @@ class OAuthProvider(AuthProvider):
             headers={
                 "Cache-Control": "no-store",
                 "Pragma": "no-cache",
-                "Access-Control-Allow-Origin": "*",
             },
         )
 
@@ -2133,7 +2125,6 @@ class OAuthProvider(AuthProvider):
             headers={
                 "Cache-Control": "no-store",
                 "Pragma": "no-cache",
-                "Access-Control-Allow-Origin": "*",
             },
         )
 
@@ -2812,7 +2803,6 @@ class OAuthProvider(AuthProvider):
             return JSONResponse(
                 {"error": "invalid_request"},
                 status_code=405,
-                headers={"Access-Control-Allow-Origin": "*"},
             )
 
         content_type = request.headers.get("content-type", "")
@@ -2859,7 +2849,6 @@ class OAuthProvider(AuthProvider):
                                     "error_description": "Token revocation store is at capacity.",
                                 },
                                 status_code=503,
-                                headers={"Access-Control-Allow-Origin": "*"},
                             )
                         if r_jti not in pruned_revoked and len(pruned_revoked) >= self.max_revoked_tokens:
                             logger.warning(
@@ -2872,7 +2861,6 @@ class OAuthProvider(AuthProvider):
                                     "error_description": "Token revocation store is at capacity.",
                                 },
                                 status_code=503,
-                                headers={"Access-Control-Allow-Origin": "*"},
                             )
                         pruned_revoked[r_jti] = max(exp_ts, pruned_revoked.get(r_jti, 0.0))
                         state_payload = self._build_state_payload(disk_key, disk_clients, pruned_revoked, pruned_refresh)
@@ -2882,7 +2870,7 @@ class OAuthProvider(AuthProvider):
                             raise OAuthStateError(f"Failed to persist OAuth token revocation: {exc}") from exc
                         self._revoked_tokens = pruned_revoked
                         self._refresh_tokens = pruned_refresh
-                return JSONResponse({"status": "revoked"}, headers={"Access-Control-Allow-Origin": "*"})
+                return JSONResponse({"status": "revoked"})
 
             # Otherwise check access token
             is_valid, payload, _ = self._verify_token(
@@ -2908,7 +2896,6 @@ class OAuthProvider(AuthProvider):
                                     "error_description": "Token revocation store is at capacity.",
                                 },
                                 status_code=503,
-                                headers={"Access-Control-Allow-Origin": "*"},
                             )
                         exp_ts = float(payload.get("exp", now + self.token_ttl_seconds))
                         pruned_revoked[jti] = exp_ts
@@ -2920,7 +2907,7 @@ class OAuthProvider(AuthProvider):
                         self._revoked_tokens = pruned_revoked
                         self._refresh_tokens = pruned_refresh
                         self._active_tokens.pop(jti, None)
-        return JSONResponse({"status": "revoked"}, headers={"Access-Control-Allow-Origin": "*"})
+        return JSONResponse({"status": "revoked"})
 
     # ---------------------------------------------------------------------------
     # MCP Protected Endpoint Authentication & Permission Management
@@ -2951,7 +2938,6 @@ class OAuthProvider(AuthProvider):
         if not auth_header.startswith("Bearer "):
             headers = {
                 "WWW-Authenticate": f'Bearer realm="mcp-win-stdio", resource_metadata="{resource_metadata_url}"',
-                "Access-Control-Allow-Origin": "*",
                 "Access-Control-Expose-Headers": "WWW-Authenticate, Mcp-Session-Id, Content-Type",
             }
             return JSONResponse(
@@ -2973,7 +2959,6 @@ class OAuthProvider(AuthProvider):
         if not is_valid or not payload:
             headers = {
                 "WWW-Authenticate": f'Bearer error="invalid_token", error_description="{err_desc or "Invalid token"}", resource_metadata="{resource_metadata_url}"',
-                "Access-Control-Allow-Origin": "*",
                 "Access-Control-Expose-Headers": "WWW-Authenticate, Mcp-Session-Id, Content-Type",
             }
             return JSONResponse(

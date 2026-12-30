@@ -225,6 +225,9 @@ def test_audited_explorer_read_tools_are_parallel_and_mutators_remain_serialized
         "find_symbol",
         "get_code_stats",
         "find_duplicate_files",
+        "get_imports",
+        "get_dependents",
+        "find_references",
     }
     explicit = {
         policy.tool: policy
@@ -263,6 +266,10 @@ def test_audited_excel_inspection_tools_are_parallel_and_writers_remain_serializ
         "summarize_column",
         "search_text",
         "profile_sheet",
+        "list_tables",
+        "audit_formulas",
+        "get_cell_formatting",
+        "analyze_reconciliation_keys",
     }
     explicit = {
         policy.tool: policy

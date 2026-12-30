@@ -14,7 +14,9 @@ import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from sqlalchemy import create_engine, text
+from mcp_win_stdio.excel_db.sandbox import run_sandboxed_python_transform
+from mcp_win_stdio.excel_db.sql_guard import execute_readonly_dataframe
+from sqlalchemy import create_engine
 
 
 class StreamDbToExcelResult(TypedDict):
@@ -114,11 +116,12 @@ def stream_db_to_excel(
     """Execute SQL query against database and stream directly to Excel workbook file."""
     t_start = datetime.now()
     db_url = resolve_sqlalchemy_url(db_url_or_config)
+    # Read data directly from database via read-only enforced execution boundary
     engine = create_engine(db_url)
-
-    # Read data directly from database via SQLAlchemy engine
-    with engine.connect() as conn:
-        df = pd.read_sql_query(text(sql_query), conn)
+    try:
+        df = execute_readonly_dataframe(engine, sql_query)
+    finally:
+        engine.dispose()
 
     row_count, col_count = df.shape
     target_path = Path(target_excel_path).resolve()
@@ -256,9 +259,10 @@ def stream_db_to_template(
 
     db_url = resolve_sqlalchemy_url(db_url_or_config)
     engine = create_engine(db_url)
-
-    with engine.connect() as conn:
-        df = pd.read_sql_query(text(sql_query), conn)
+    try:
+        df = execute_readonly_dataframe(engine, sql_query)
+    finally:
+        engine.dispose()
 
     wb = load_workbook(tpl_path)
     if sheet_name not in wb.sheetnames:
@@ -337,8 +341,10 @@ def py_template_pipeline(
             if not db_url:
                 raise ValueError(f"Could not resolve database connection '{conn_id}'.")
             engine = create_engine(resolve_sqlalchemy_url(db_url))
-            with engine.connect() as conn:
-                loaded_sources[s_name] = pd.read_sql_query(text(raw_sql), conn)
+            try:
+                loaded_sources[s_name] = execute_readonly_dataframe(engine, raw_sql)
+            finally:
+                engine.dispose()
 
         elif s_type in ("excel", "xlsx"):
             p = Path(src.get("path", "")).resolve()
@@ -349,33 +355,13 @@ def py_template_pipeline(
             p = Path(src.get("path", "")).resolve()
             loaded_sources[s_name] = pd.read_csv(p)
 
-    # 2. Execute Python transformation script
-    exec_scope = {
-        "pd": pd,
-        "np": np,
-        "datetime": datetime,
-        "math": math,
-        "sources": loaded_sources,
-        **loaded_sources,
-        "output_tables": {},
-    }
-
-    try:
-        exec(python_script, exec_scope)
-    except Exception as e:
-        raise RuntimeError(f"Error executing python_script in template pipeline: {str(e)}")
-
-    output_tables = exec_scope.get("output_tables")
-    if not isinstance(output_tables, dict):
-        output_tables = {}
-
-    # Also capture any DataFrames assigned to target table names directly in scope
-    for tgt in targets:
-        t_key = tgt.get("table_name_in_script")
-        if t_key and t_key not in output_tables and t_key in exec_scope:
-            val = exec_scope[t_key]
-            if isinstance(val, pd.DataFrame):
-                output_tables[t_key] = val
+    # 2. Execute Python transformation script strictly inside OS-enforced sandbox
+    # (fails closed with SandboxUnavailableError if no isolation backend is available).
+    output_tables = run_sandboxed_python_transform(
+        loaded_sources=loaded_sources,
+        python_script=python_script,
+        targets=targets,
+    )
 
     wb = load_workbook(tpl_path)
     injected_summary: List[InjectedTableSummary] = []

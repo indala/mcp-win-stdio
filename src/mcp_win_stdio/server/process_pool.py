@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, NotRequired, Optional, Tuple, TypedDict
@@ -63,6 +64,114 @@ class ProcessLifecycleState(str, Enum):
     CLOSED = "CLOSED"
 
 
+# Strict minimal environment allowlist inherited by foreign MCP child processes (SEC-13).
+_FOREIGN_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "SYSTEMDRIVE",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "OS",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "TZ",
+        "USER",
+        "USERNAME",
+        "LOGNAME",
+        "SHELL",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+        "NODE_PATH",
+        "NPM_CONFIG_CACHE",
+        "PYTHONUNBUFFERED",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+    }
+)
+
+# Parent secrets stripped when spawning built-in/plugin child MCP servers (SEC-13).
+_BUILTIN_DENY_ENV_KEYS = frozenset(
+    {
+        "MWS_TUNNEL_TOKEN",
+        "NGROK_AUTHTOKEN",
+        "CF_API_TOKEN",
+        "CLOUDFLARE_API_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AZURE_CLIENT_SECRET",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "HUGGINGFACE_TOKEN",
+        "HF_TOKEN",
+        "NPM_TOKEN",
+        "PYPI_TOKEN",
+        "TWINE_PASSWORD",
+        "SMTP_PASSWORD",
+    }
+)
+_BUILTIN_DENY_ENV_PREFIXES = ("MWS_OAUTH_",)
+
+
+_CURRENT_SPAWN_SERVER_TYPE: ContextVar[str] = ContextVar("_CURRENT_SPAWN_SERVER_TYPE", default="builtin")
+
+
+def _build_child_env(
+    *,
+    server_type: str = "builtin",
+    env_overrides: Optional[Dict[str, str]] = None,
+    base_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Construct a filtered child-process environment based on server trust level."""
+    source = base_env if base_env is not None else os.environ
+    if server_type == "foreign":
+        env = {k: v for k, v in source.items() if k.upper() in _FOREIGN_ENV_ALLOWLIST}
+    else:
+        env = {
+            k: v
+            for k, v in source.items()
+            if k.upper() not in _BUILTIN_DENY_ENV_KEYS
+            and not any(k.upper().startswith(p) for p in _BUILTIN_DENY_ENV_PREFIXES)
+        }
+
+    if env_overrides:
+        for k, v in env_overrides.items():
+            if not isinstance(k, str) or not k.strip() or "=" in k or "\x00" in k:
+                raise ValueError(f"Invalid child environment variable name: {k!r}.")
+            if not isinstance(v, str) or "\x00" in v:
+                raise ValueError(f"Invalid child environment variable value for {k!r}.")
+            env[k] = v
+
+    return env
+
+
 class MCPProcess:
     """Manages a single running MCP child server process over stdio."""
 
@@ -81,11 +190,14 @@ class MCPProcess:
         args: List[str],
         env_overrides: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
+        server_type: Optional[str] = None,
     ):
         self.name = name
         self.command = command
         self.args = args
         self.cwd = cwd
+        effective_server_type = server_type if server_type is not None else _CURRENT_SPAWN_SERVER_TYPE.get()
+        self.server_type = effective_server_type
         self.started_at = time.time()
         self.last_active_at = time.time()
         self.tools_called_count = 0
@@ -103,20 +215,18 @@ class MCPProcess:
         self._termination_lock = threading.Lock()
         self._stdout_thread: Optional[threading.Thread] = None
 
-        # Start child process with unbuffered line-based stdio
-        env = os.environ.copy()
-        if env_overrides:
-            for k, v in env_overrides.items():
-                env[k] = v
-        existing_pp = env.get("PYTHONPATH", "")
-        extra_paths = [
-            p
-            for p in sys.path
-            if ("packages" in p or "src" in p) and "site-packages" not in p and "dist-packages" not in p
-        ]
-        if extra_paths:
-            combined = os.pathsep.join(extra_paths)
-            env["PYTHONPATH"] = f"{combined}{os.pathsep}{existing_pp}" if existing_pp else combined
+        # Start child process with trust-scoped environment and unbuffered line-based stdio
+        env = _build_child_env(server_type=effective_server_type, env_overrides=env_overrides)
+        if effective_server_type != "foreign":
+            existing_pp = env.get("PYTHONPATH", "")
+            extra_paths = [
+                p
+                for p in sys.path
+                if ("packages" in p or "src" in p) and "site-packages" not in p and "dist-packages" not in p
+            ]
+            if extra_paths:
+                combined = os.pathsep.join(extra_paths)
+                env["PYTHONPATH"] = f"{combined}{os.pathsep}{existing_pp}" if existing_pp else combined
 
         creationflags = 0
         start_suspended = False
@@ -998,13 +1108,17 @@ class ProcessPool:
                             f"Unknown MCP server '{norm_name}'. Available servers: {', '.join(sorted(available.keys()))}"
                         )
 
-                    proc = MCPProcess(
-                        name=norm_name,
-                        command=srv_spec["command"],
-                        args=srv_spec["args"],
-                        env_overrides=srv_spec.get("env"),
-                        cwd=srv_spec.get("cwd"),
-                    )
+                    spawn_type_token = _CURRENT_SPAWN_SERVER_TYPE.set(srv_spec.get("type", "builtin"))
+                    try:
+                        proc = MCPProcess(
+                            name=norm_name,
+                            command=srv_spec["command"],
+                            args=srv_spec["args"],
+                            env_overrides=srv_spec.get("env"),
+                            cwd=srv_spec.get("cwd"),
+                        )
+                    finally:
+                        _CURRENT_SPAWN_SERVER_TYPE.reset(spawn_type_token)
                     proc.initialize()
                     if not proc.is_available():
                         raise RuntimeError(f"MCP server '{norm_name}' became unavailable during initialization.")

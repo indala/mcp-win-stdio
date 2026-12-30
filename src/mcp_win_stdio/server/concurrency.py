@@ -210,7 +210,8 @@ class ConcurrencyLockManager:
 _GIT_READ_ONLY_TOOLS = ("git_log", "git_blame", "git_grep")
 
 # Excel read-only tools use per-call workbook readers and independent DataFrames.
-# Workbook mutation/export/COM tools remain serialized through the server gate.
+# Workbook mutation/export/COM (get_active_excel_window) and file-writing tools
+# (diff_workbooks with output_report_path) remain serialized through the server gate.
 _EXCEL_READ_ONLY_TOOLS = (
     "get_workbook_info",
     "preview_sheet",
@@ -221,6 +222,10 @@ _EXCEL_READ_ONLY_TOOLS = (
     "summarize_column",
     "search_text",
     "profile_sheet",
+    "list_tables",
+    "audit_formulas",
+    "get_cell_formatting",
+    "analyze_reconciliation_keys",
 )
 
 # Explorer read-only tools were audited as stateless filesystem readers.
@@ -239,6 +244,9 @@ _EXPLORER_READ_ONLY_TOOLS = (
     "find_symbol",
     "get_code_stats",
     "find_duplicate_files",
+    "get_imports",
+    "get_dependents",
+    "find_references",
 )
 
 DEFAULT_CONCURRENCY_POLICIES = ConcurrencyPolicyRegistry(

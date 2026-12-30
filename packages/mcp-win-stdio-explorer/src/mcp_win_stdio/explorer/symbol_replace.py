@@ -97,10 +97,17 @@ def execute_replace_symbol(
         return {"error": "'expected_count' must be non-negative or None."}
 
     safe_max_files = max(1, max_files)
+
+    from mcp_win_stdio.explorer.shared.path_guard import check_explorer_path
+
+    guarded_path, path_err = check_explorer_path(search_path, label="search_path")
+    if path_err or guarded_path is None:
+        return path_err or {"error": "Invalid search_path."}
+
     supported_exts = sorted({ext for adapter in get_adapters() for ext in adapter.extensions})
 
     files, disc_err, limit_reached = discover_files(
-        search_path=search_path,
+        search_path=str(guarded_path),
         file_patterns=file_patterns,
         exclude_patterns=exclude_patterns,
         max_files=safe_max_files,

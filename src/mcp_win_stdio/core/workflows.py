@@ -193,7 +193,25 @@ def validate_workflow_preflight(
         # Save inferred dependencies back to step for execution scheduler
         step["depends_on"] = sorted(inferred_deps)
 
-        # 3. Tool Schema Contract Validation (skipping templated arguments & normalizing aliases)
+        # 3. Scope check & Tool Schema Contract Validation (skipping templated arguments & normalizing aliases)
+        if server and tool:
+            from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
+
+            scope_filter = CURRENT_SCOPE_FILTER.get()
+            if scope_filter is not None:
+                permitted, scope_err = scope_filter.check_scope(server, tool)
+                if not permitted:
+                    errors.append({
+                        "type": "scope_denied",
+                        "step_id": step_id,
+                        "step_index": step_num,
+                        "server": server,
+                        "tool": tool,
+                        "message": scope_err or f"Scope Denied: Step '{step_id}' ({server}.{tool}) is outside the active scope.",
+                    })
+                    seen_step_ids.add(step_id)
+                    continue
+
         if server and tool and catalog_describe_fn:
             tool_meta = catalog_describe_fn(server, tool)
             if not tool_meta:

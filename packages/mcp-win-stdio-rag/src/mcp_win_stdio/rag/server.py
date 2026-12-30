@@ -131,7 +131,7 @@ def _find_chunk_contexts(
 
 
 @mcp.tool()
-def crawl_and_index_url(
+async def crawl_and_index_url(
     target_url: str, collection_name: Optional[str] = None, max_depth: int = 2, max_pages: int = 40
 ) -> str:
     """
@@ -147,12 +147,7 @@ def crawl_and_index_url(
     """
     try:
         crawler = AsyncPlaywrightCrawler(target_url=target_url, max_depth=max_depth, max_pages=max_pages)
-
-        try:
-            loop = asyncio.get_running_loop()
-            crawl_result = asyncio.run_coroutine_threadsafe(crawler.crawl(), loop).result()
-        except RuntimeError:
-            crawl_result = asyncio.run(crawler.crawl())
+        crawl_result = await crawler.crawl()
 
         col_id = collection_name if collection_name else target_url
         col_dir = _get_collection_dir(col_id)

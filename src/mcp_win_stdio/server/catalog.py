@@ -3,25 +3,34 @@ Dynamic Tool Catalog & In-Memory Search Engine for mws server.
 Introspects tool schemas dynamically, caches them to server_cache.json, and provides relevance search.
 """
 
+import hashlib
 import importlib
 import json
+import logging
 import re
 import threading
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, NotRequired, Optional, TypedDict
+from typing import Any, Dict, List, NotRequired, Optional, Tuple, TypedDict
+
+from jsonschema import Draft202012Validator
 
 from mcp_win_stdio.core.config import SERVER_CACHE_FILE, ensure_workspace_dirs
 
 from .discovery import _denormalize_name, _normalize_name, discover_available_servers
 from .process_pool import GLOBAL_POOL
 
+logger = logging.getLogger("mcp_win_stdio.catalog")
+
 # In-memory schema cache: {server_name: {"updated_at": float, "tools": [...]}}
+_IN_MEMORY_CACHE_LOCK = threading.RLock()
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_CACHE_LOCK = threading.RLock()
 _DISK_CACHE_SNAPSHOT: Optional[Dict[str, Any]] = None
 _DISK_CACHE_SIGNATURE: Optional[tuple[Any, ...]] = None
+_SCHEMA_VALIDATOR_LOCK = threading.Lock()
+_SCHEMA_VALIDATOR_CACHE: Dict[str, Draft202012Validator] = {}
 
 
 class ToolSearchResult(TypedDict):
@@ -162,6 +171,29 @@ def generate_compact_signature(tool_name: str, parameters: Dict[str, Any]) -> st
     return f"{tool_name}({', '.join(parts)})"
 
 
+def _resolve_argument_key(key: str, props: Dict[str, Any], valid_props_lower: Dict[str, str], valid_props_clean: Dict[str, str]) -> str:
+    """Resolve an input argument key to its canonical schema property name if matched."""
+    if key in props:
+        return key
+    snake_k = _to_snake_case(key)
+    if snake_k in props:
+        return snake_k
+    camel_k = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), key)
+    if camel_k in props:
+        return camel_k
+    low = key.lower()
+    if low in valid_props_lower:
+        return valid_props_lower[low]
+    clean_k = low.replace("_", "")
+    if clean_k in valid_props_clean:
+        return valid_props_clean[clean_k]
+    if clean_k in COMMON_ALIASES:
+        for candidate in COMMON_ALIASES[clean_k]:
+            if candidate in props:
+                return candidate
+    return key
+
+
 def normalize_arguments(server: str, tool_name: str, arguments: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Intelligently maps parameter aliases, camelCase -> snake_case, and shorthand names
@@ -172,61 +204,118 @@ def normalize_arguments(server: str, tool_name: str, arguments: Optional[Dict[st
 
     tool_meta = describe_tool(server, tool_name)
     if not tool_meta:
-        return arguments
+        return dict(arguments)
 
     params = tool_meta.get("parameters", {})
     props = params.get("properties", {}) if isinstance(params, dict) else {}
     if not props:
-        return arguments
+        return dict(arguments)
 
     normalized: Dict[str, Any] = {}
     valid_props_lower = {k.lower(): k for k in props.keys()}
     valid_props_clean = {k.lower().replace("_", ""): k for k in props.keys()}
 
     for k, v in arguments.items():
-        # 1. Exact match
-        if k in props:
-            normalized[k] = v
-            continue
-
-        # 2. Convert camelCase to snake_case
-        snake_k = _to_snake_case(k)
-        if snake_k in props:
-            normalized[snake_k] = v
-            continue
-
-        # 2b. Convert snake_case to camelCase (e.g. table_name -> tableName, search_term -> searchTerm)
-        camel_k = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), k)
-        if camel_k in props:
-            normalized[camel_k] = v
-            continue
-
-        # 3. Lowercase match
-        if k.lower() in valid_props_lower:
-            normalized[valid_props_lower[k.lower()]] = v
-            continue
-
-        # 4. Clean match (ignoring underscores)
-        clean_k = k.lower().replace("_", "")
-        if clean_k in valid_props_clean:
-            normalized[valid_props_clean[clean_k]] = v
-            continue
-
-        # 5. Semantic alias match
-        mapped = False
-        if clean_k in COMMON_ALIASES:
-            for candidate in COMMON_ALIASES[clean_k]:
-                if candidate in props:
-                    normalized[candidate] = v
-                    mapped = True
-                    break
-        if mapped:
-            continue
-
-        # Fallback: keep original argument
-        normalized[k] = v
+        target_k = _resolve_argument_key(k, props, valid_props_lower, valid_props_clean)
+        normalized[target_k] = v
 
     return normalized
+
+
+def _get_schema_validator(schema: Dict[str, Any]) -> Draft202012Validator:
+    digest = hashlib.sha256(json.dumps(schema, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    with _SCHEMA_VALIDATOR_LOCK:
+        validator = _SCHEMA_VALIDATOR_CACHE.get(digest)
+        if validator is None:
+            if len(_SCHEMA_VALIDATOR_CACHE) >= 512:
+                _SCHEMA_VALIDATOR_CACHE.clear()
+            validator = Draft202012Validator(schema)
+            _SCHEMA_VALIDATOR_CACHE[digest] = validator
+        return validator
+
+
+def normalize_and_validate_arguments(
+    server: str,
+    tool_name: str,
+    arguments: Optional[Dict[str, Any]],
+    *,
+    tool_meta: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Normalize aliases, detect collisions, reject unknown params, and validate JSON Schema.
+
+    Returns ``(validated_args, None)`` on success or ``({}, error_message)`` on failure.
+    When ``tool_meta`` is unavailable (e.g., mocked/unlisted tool), returns a shallow copy
+    unchanged so callers fall back gracefully without silently mutating input dicts.
+    """
+    if arguments is None:
+        raw_args: Dict[str, Any] = {}
+    elif not isinstance(arguments, dict):
+        return {}, f"Invalid arguments for '{server}.{tool_name}': expected an object/dict."
+    else:
+        raw_args = arguments
+
+    meta = tool_meta if tool_meta is not None else describe_tool(server, tool_name)
+    if not meta:
+        return dict(raw_args), None
+
+    schema = meta.get("parameters")
+    if not isinstance(schema, dict):
+        return dict(raw_args), None
+
+    props = schema.get("properties")
+    if not isinstance(props, dict) or not props:
+        # Open schema with no declared properties: still validate top-level constraints if any
+        if schema:
+            validator = _get_schema_validator(schema)
+            err = next(validator.iter_errors(raw_args), None)
+            if err is not None:
+                field_path = ".".join(str(p) for p in err.path) if err.path else "arguments"
+                return {}, f"Invalid parameter '{field_path}' for '{server}.{tool_name}': {err.message}"
+        return dict(raw_args), None
+
+    valid_props_lower = {k.lower(): k for k in props.keys()}
+    valid_props_clean = {k.lower().replace("_", ""): k for k in props.keys()}
+    normalized: Dict[str, Any] = {}
+    mapped_sources: Dict[str, List[str]] = {}
+    unknown_keys: List[str] = []
+
+    for k, v in raw_args.items():
+        target_k = _resolve_argument_key(k, props, valid_props_lower, valid_props_clean)
+        if target_k not in props:
+            unknown_keys.append(k)
+            normalized[k] = v
+            continue
+        mapped_sources.setdefault(target_k, []).append(k)
+        normalized[target_k] = v
+
+    collisions = {target: srcs for target, srcs in mapped_sources.items() if len(srcs) > 1}
+    if collisions:
+        details = "; ".join(f"{target} <- {srcs}" for target, srcs in sorted(collisions.items()))
+        return {}, f"Duplicate/conflicting argument aliases for '{server}.{tool_name}': {details}."
+
+    additional_props = schema.get("additionalProperties")
+    allows_additional = additional_props is True or isinstance(additional_props, dict)
+    if unknown_keys and not allows_additional:
+        allowed_list = ", ".join(sorted(props.keys()))
+        bad_list = ", ".join(sorted(unknown_keys))
+        return (
+            {},
+            f"Unknown argument(s) for '{server}.{tool_name}': {bad_list}. Allowed parameters: {allowed_list}.",
+        )
+
+    # Validate required fields, types, enums, and constraints with JSON Schema Draft 2020-12
+    try:
+        validator = _get_schema_validator(schema)
+        first_err = next(validator.iter_errors(normalized), None)
+    except Exception as exc:
+        logger.debug("JSON Schema validator error for %s.%s: %s", server, tool_name, type(exc).__name__)
+        return {}, f"Schema validation failed for '{server}.{tool_name}': {exc}"
+
+    if first_err is not None:
+        field_path = ".".join(str(p) for p in first_err.path) if first_err.path else "arguments"
+        return {}, f"Invalid parameter '{field_path}' for '{server}.{tool_name}': {first_err.message}"
+
+    return normalized, None
 
 
 def _load_disk_cache() -> Dict[str, Any]:
@@ -266,8 +355,13 @@ def _save_disk_cache(cache_data: Dict[str, Any]) -> None:
         with _DISK_CACHE_LOCK:
             _DISK_CACHE_SNAPSHOT = deepcopy(cache_data)
             _DISK_CACHE_SIGNATURE = signature
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(
+            "Failed to persist tool schema cache to '%s' (%s): %s",
+            SERVER_CACHE_FILE,
+            type(exc).__name__,
+            str(exc),
+        )
 
 
 def _introspect_in_process(server_name: str) -> Optional[List[Dict[str, Any]]]:
@@ -317,6 +411,32 @@ def _introspect_from_schemas(server_name: str) -> Optional[List[Dict[str, Any]]]
     return None
 
 
+def _server_may_have_allowed_tools(scope_filter: Any, server_name: str) -> bool:
+    """Return False when a scope filter definitely permits zero tools on server_name."""
+    if scope_filter is None:
+        return True
+    if not scope_filter.is_server_allowed(server_name):
+        return False
+    allow_tools = scope_filter.allow_tools
+    if allow_tools is None:
+        return True
+    norm_srv = _normalize_name(server_name).replace("-", "_")
+    for entry in allow_tools:
+        if "." not in entry:
+            return True
+        entry_srv = entry.split(".", 1)[0].strip().lower().replace("-", "_")
+        if entry_srv == norm_srv:
+            return True
+    return False
+
+
+def _filter_tools_for_scope(tools: List[Dict[str, Any]], canonical: str, scope_filter: Any) -> List[Dict[str, Any]]:
+    """Apply tool-level scope filtering and return defensive copies so callers cannot mutate cache."""
+    if scope_filter is None:
+        return deepcopy(tools)
+    return [deepcopy(t) for t in tools if scope_filter.is_tool_allowed(canonical, t.get("name", ""))]
+
+
 def get_server_tools(server_name: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
     """
     Get all tools and full schemas for a specific server dynamically.
@@ -333,17 +453,29 @@ def get_server_tools(server_name: str, force_refresh: bool = False) -> List[Dict
     """
     canonical = _normalize_name(server_name.lower())
 
+    from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
+
+    scope_filter = CURRENT_SCOPE_FILTER.get()
+    if scope_filter is not None and not _server_may_have_allowed_tools(scope_filter, canonical):
+        return []
+
     if not force_refresh:
-        # Check in-memory
-        if canonical in _IN_MEMORY_CACHE:
-            return _IN_MEMORY_CACHE[canonical].get("tools", [])
+        # Check in-memory cache under lock and return defensive copies
+        with _IN_MEMORY_CACHE_LOCK:
+            mem_entry = _IN_MEMORY_CACHE.get(canonical)
+            if mem_entry is not None:
+                return _filter_tools_for_scope(mem_entry.get("tools", []), canonical, scope_filter)
 
         # Check disk cache
         disk_cache = _load_disk_cache()
         if canonical in disk_cache and isinstance(disk_cache[canonical], dict):
-            cached_tools = disk_cache[canonical].get("tools", [])
-            _IN_MEMORY_CACHE[canonical] = {"tools": cached_tools, "updated_at": disk_cache[canonical].get("updated_at", 0)}
-            return cached_tools
+            cached_tools = deepcopy(disk_cache[canonical].get("tools", []))
+            with _IN_MEMORY_CACHE_LOCK:
+                _IN_MEMORY_CACHE[canonical] = {
+                    "tools": cached_tools,
+                    "updated_at": disk_cache[canonical].get("updated_at", 0),
+                }
+            return _filter_tools_for_scope(cached_tools, canonical, scope_filter)
 
     # 1. Try fast in-process introspection
     tools = _introspect_in_process(canonical)
@@ -375,12 +507,14 @@ def get_server_tools(server_name: str, force_refresh: bool = False) -> List[Dict
 
     # Cache only successful discovery results (including legitimate 0-tool servers)
     now = time.time()
-    _IN_MEMORY_CACHE[canonical] = {"tools": tools, "updated_at": now}
+    cached_copy = deepcopy(tools)
+    with _IN_MEMORY_CACHE_LOCK:
+        _IN_MEMORY_CACHE[canonical] = {"tools": cached_copy, "updated_at": now}
     disk_cache = _load_disk_cache()
-    disk_cache[canonical] = {"tools": tools, "updated_at": now}
+    disk_cache[canonical] = {"tools": deepcopy(cached_copy), "updated_at": now}
     _save_disk_cache(disk_cache)
 
-    return tools
+    return _filter_tools_for_scope(cached_copy, canonical, scope_filter)
 
 
 def get_server_catalog(
@@ -413,20 +547,39 @@ def get_server_catalog(
     cached_schemas = {} if (include_tools or refresh) else _load_disk_cache()
 
     for name, srv_meta in sorted(available.items()):
-        if scope_filter and not scope_filter.is_server_allowed(name):
+        if scope_filter and not _server_may_have_allowed_tools(scope_filter, name):
             continue
 
         if include_tools or refresh:
             tools = get_server_tools(name, force_refresh=refresh)
+            has_cached_entry = True
         else:
-            cached_entry = _IN_MEMORY_CACHE.get(name) or cached_schemas.get(name)
+            with _IN_MEMORY_CACHE_LOCK:
+                mem_entry = _IN_MEMORY_CACHE.get(name)
+                has_mem_entry = isinstance(mem_entry, dict)
+                cached_entry = deepcopy(mem_entry) if has_mem_entry else None
+            if cached_entry is None:
+                disk_entry = cached_schemas.get(name)
+                has_cached_entry = isinstance(disk_entry, dict)
+                cached_entry = disk_entry if has_cached_entry else None
+            else:
+                has_cached_entry = True
             tools = cached_entry.get("tools", []) if isinstance(cached_entry, dict) else []
 
         # Filter tools if specific tool scope is active
         if scope_filter:
             tools = [t for t in tools if scope_filter.is_tool_allowed(name, t.get("name", ""))]
 
-        known_count = len(tools) if (include_tools or refresh or name in _IN_MEMORY_CACHE or name in cached_schemas) else srv_meta.get("tools_count")
+        has_tool_scope = bool(
+            scope_filter is not None
+            and (scope_filter.allow_tools is not None or scope_filter.disallow_tools)
+        )
+        if include_tools or refresh or has_cached_entry:
+            known_count = len(tools)
+        elif has_tool_scope:
+            known_count = None
+        else:
+            known_count = srv_meta.get("tools_count")
         entry = {
             "tool_count": known_count,
             "description": srv_meta.get("description", f"MCP server: {name}"),
@@ -449,18 +602,14 @@ def get_server_catalog(
     }
 
 
-def search_tools(
+def search_tools_paginated(
     query: str = "",
     server: Optional[str] = None,
     limit: int = 25,
+    offset: int = 0,
     detail: bool = False,
-) -> List[Dict[str, Any]]:
-    """
-    Dynamically search all tools across all servers or within a specific server.
-    Matches tool names, descriptions, and parameter properties.
-    Returns compact signatures by default (saving context tokens), or full schemas when detail=True.
-    When query is empty or '*', returns tools for target server(s) with clean 1-line signatures.
-    """
+) -> Dict[str, Any]:
+    """Search tools and return a paginated envelope with total/offset/limit/has_more/next_offset."""
     available = discover_available_servers()
     if server:
         norm_srv = _normalize_name(server)
@@ -472,7 +621,7 @@ def search_tools(
 
     scope_filter = CURRENT_SCOPE_FILTER.get()
     if scope_filter:
-        targets = [srv for srv in targets if scope_filter.is_server_allowed(srv)]
+        targets = [srv for srv in targets if _server_may_have_allowed_tools(scope_filter, srv)]
 
     is_wildcard = not query or not query.strip() or query.strip() == "*"
     query_tokens = [] if is_wildcard else [tok.lower() for tok in re.findall(r"\w+", query) if len(tok) > 1]
@@ -491,17 +640,12 @@ def search_tools(
             if is_wildcard:
                 score = 1
             else:
-                # Scoring algorithm
                 haystack = f"{name} {desc} {' '.join(param_names)} {srv}".lower()
                 score = 0
-
-                # Exact match boost
                 if query.lower() in name.lower():
                     score += 100
                 if query.lower() in haystack:
                     score += 50
-
-                # Token overlap score
                 for tok in query_tokens:
                     if tok in name.lower():
                         score += 25
@@ -521,45 +665,95 @@ def search_tools(
                     "description": clean_desc if not detail else desc,
                 }
                 if detail:
-                    item["parameters"] = params
+                    item["parameters"] = deepcopy(params)
                 results.append(item)
 
     if not is_wildcard:
-        # Sort by relevance score descending
         results.sort(key=lambda x: x["score"], reverse=True)
-    top_results = results[:limit]
 
-    # Clean score from final output for cleaner token usage
-    for r in top_results:
+    safe_limit = max(1, int(limit))
+    safe_offset = max(0, int(offset))
+    total = len(results)
+    page = results[safe_offset : safe_offset + safe_limit]
+    has_more = (safe_offset + len(page)) < total
+    next_offset = (safe_offset + len(page)) if has_more else None
+
+    for r in page:
         r.pop("score", None)
 
-    return [dict(r) for r in top_results]
+    return {
+        "results": [dict(r) for r in page],
+        "total": total,
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "has_more": has_more,
+        "next_offset": next_offset,
+    }
+
+
+def search_tools(
+    query: str = "",
+    server: Optional[str] = None,
+    limit: int = 25,
+    offset: int = 0,
+    detail: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Dynamically search all tools across all servers or within a specific server.
+    Matches tool names, descriptions, and parameter properties.
+    Returns compact signatures by default (saving context tokens), or full schemas when detail=True.
+    When query is empty or '*', returns tools for target server(s) with clean 1-line signatures.
+    """
+    page = search_tools_paginated(query=query, server=server, limit=limit, offset=offset, detail=detail)
+    return page["results"]
 
 
 def find_servers_for_tool(tool_name: str) -> List[str]:
-    """Find all servers that implement a given tool name."""
+    """Find all servers that implement a given tool name within the active scope."""
     clean_name = tool_name.lower().strip()
     available = discover_available_servers()
+
+    from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
+
+    scope_filter = CURRENT_SCOPE_FILTER.get()
     matches: List[str] = []
     for srv in available.keys():
+        if scope_filter is not None and not scope_filter.is_tool_allowed(srv, clean_name):
+            continue
         for t in get_server_tools(srv):
-            if t.get("name", "").lower() == clean_name:
+            t_name = t.get("name", "")
+            if t_name.lower() == clean_name:
+                if scope_filter is not None and not scope_filter.is_tool_allowed(srv, t_name):
+                    continue
                 matches.append(srv)
                 break
     return matches
 
 
 def describe_tool(server: str, tool_name: str) -> Optional[Dict[str, Any]]:
-    """Get full schema and parameter definitions for a specific tool."""
+    """Get full schema and parameter definitions for a specific tool within the active scope."""
     canonical = _normalize_name(server)
+
+    from mcp_win_stdio.core.permissions import CURRENT_SCOPE_FILTER
+
+    scope_filter = CURRENT_SCOPE_FILTER.get()
+    if scope_filter is not None:
+        if not scope_filter.is_server_allowed(canonical):
+            return None
+        if not scope_filter.is_tool_allowed(canonical, tool_name):
+            return None
+
     tools = get_server_tools(canonical)
     for t in tools:
-        if t.get("name", "").lower() == tool_name.lower():
+        t_name = t.get("name", "")
+        if t_name.lower() == tool_name.lower():
+            if scope_filter is not None and not scope_filter.is_tool_allowed(canonical, t_name):
+                return None
             return {
-                "name": t.get("name"),
-                "tool": t.get("name"),
+                "name": t_name,
+                "tool": t_name,
                 "server": canonical,
                 "description": t.get("description", ""),
-                "parameters": t.get("parameters", {}),
+                "parameters": deepcopy(t.get("parameters", {})),
             }
     return None

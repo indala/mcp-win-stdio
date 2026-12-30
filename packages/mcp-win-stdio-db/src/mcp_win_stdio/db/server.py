@@ -4,9 +4,12 @@ Unified Database MCP Server for PostgreSQL and MySQL
 Part of mcp-win-stdio.
 """
 
+import atexit
 import base64
+import collections
 import csv
 import decimal
+import hashlib
 import json
 import os
 import re
@@ -15,6 +18,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import time as _time
 import uuid
 from datetime import UTC, date, datetime, time
 from pathlib import Path
@@ -933,6 +938,37 @@ def _sqlglot_read_dialect(engine: Optional[str]) -> Optional[str]:
     if engine and "mysql" in engine.lower():
         return "mysql"
     return None
+
+
+_MYSQL_CHARSET_RE = re.compile(r"\A[A-Za-z0-9_]+\Z")
+
+
+def _quote_mysql_ident(ident: str) -> str:
+    """Safely quote a single MySQL/MariaDB identifier using backticks.
+
+    Rejects non-strings, empty identifiers, and NUL bytes, and doubles embedded backticks.
+    """
+    if not isinstance(ident, str):
+        raise ValueError(f"MySQL identifier must be a string, got {type(ident).__name__}.")
+    if not ident:
+        raise ValueError("MySQL identifier must not be empty.")
+    if "\x00" in ident:
+        raise ValueError("MySQL identifier contains invalid NUL byte.")
+    return "`" + ident.replace("`", "``") + "`"
+
+
+def _quote_mysql_table(table: str) -> str:
+    """Safely quote a MySQL/MariaDB table identifier, handling optional schema.table."""
+    if not isinstance(table, str) or not table.strip():
+        raise ValueError("MySQL table identifier must be a non-empty string.")
+    if "\x00" in table:
+        raise ValueError("MySQL table identifier contains invalid NUL byte.")
+    cleaned = table.strip()
+    if "." in cleaned and "`" not in cleaned:
+        parts = cleaned.split(".")
+        if len(parts) == 2 and all(p.strip() for p in parts):
+            return f"{_quote_mysql_ident(parts[0].strip())}.{_quote_mysql_ident(parts[1].strip())}"
+    return _quote_mysql_ident(cleaned)
 
 
 def _unverified_mutation(sql: str, reason: Optional[str] = None) -> Dict[str, Any]:
@@ -1960,6 +1996,300 @@ def _get_connection(
     )
 
 
+def _pool_enabled() -> bool:
+    return os.environ.get("MWS_DB_POOL_DISABLE", "").strip().lower() not in ("1", "true", "yes")
+
+
+def _pool_key_pg(url: str) -> Tuple[str, str, str]:
+    parsed = urlparse(url)
+    target = f"{parsed.scheme}://{parsed.hostname}:{parsed.port or 5432}{parsed.path}?{parsed.query}"
+    cred_sig = hashlib.sha256(f"{parsed.username or ''}:{parsed.password or ''}".encode("utf-8")).hexdigest()
+    return ("postgres", target, cred_sig)
+
+
+def _pool_key_mysql(info: Dict[str, Any], database: str) -> Tuple[str, str, str]:
+    target = f"mysql://{info['host']}:{info['port']}/{database}"
+    cred_sig = hashlib.sha256(f"{info.get('user', '')}:{info.get('password', '')}".encode("utf-8")).hexdigest()
+    return ("mysql", target, cred_sig)
+
+
+def _mark_conn_non_reusable(conn: Any) -> None:
+    """Mark a DB connection wrapper as non-reusable so close() physically closes it."""
+    marker = getattr(conn, "mark_non_reusable", None)
+    if callable(marker):
+        marker()
+
+
+class _PooledDBConnection:
+    """Wrapper returning fully-reset healthy DB connections to _DBConnectionPool on close()."""
+
+    def __init__(
+        self,
+        pool: "_DBConnectionPool",
+        key: Tuple[str, str, str],
+        engine: str,
+        raw_conn: Any,
+    ) -> None:
+        object.__setattr__(self, "_pool", pool)
+        object.__setattr__(self, "_key", key)
+        object.__setattr__(self, "_engine", engine)
+        object.__setattr__(self, "_raw", raw_conn)
+        object.__setattr__(self, "_released", False)
+        object.__setattr__(self, "_poisoned", False)
+
+    def mark_non_reusable(self) -> None:
+        """Prevent this connection from returning to the pool on close()."""
+        object.__setattr__(self, "_poisoned", True)
+
+    @property
+    def autocommit(self) -> Any:
+        return self._raw.autocommit
+
+    @autocommit.setter
+    def autocommit(self, value: Any) -> None:
+        if self._engine == "mysql" and callable(getattr(self._raw, "autocommit", None)):
+            self._raw.autocommit(value)
+        else:
+            self._raw.autocommit = value
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_pool", "_key", "_engine", "_raw", "_released", "_poisoned"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._raw, name, value)
+
+    def __enter__(self) -> "_PooledDBConnection":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        if exc_type is not None:
+            try:
+                self._raw.rollback()
+            except Exception:
+                self.mark_non_reusable()
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._released:
+            return
+        object.__setattr__(self, "_released", True)
+        if self._poisoned:
+            _DBConnectionPool._safe_physical_close(self._raw)
+            return
+        self._pool.release(self._key, self._engine, self._raw)
+
+
+class _DBConnectionPool:
+    """Bounded, thread-safe, TTL-aware DB connection pool keyed by target + credential hash."""
+
+    def __init__(
+        self,
+        *,
+        max_idle_per_key: int = 4,
+        max_keys: int = 16,
+        idle_ttl_seconds: float = 120.0,
+        health_check_after_seconds: float = 5.0,
+    ) -> None:
+        self.max_idle_per_key = max_idle_per_key
+        self.max_keys = max_keys
+        self.idle_ttl_seconds = idle_ttl_seconds
+        self.health_check_after_seconds = health_check_after_seconds
+        self._lock = threading.Lock()
+        self._buckets: "collections.OrderedDict[Tuple[str, str, str], List[Tuple[Any, float]]]" = (
+            collections.OrderedDict()
+        )
+
+    @staticmethod
+    def _safe_physical_close(raw_conn: Any) -> None:
+        try:
+            raw_conn.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_alive(engine: str, raw_conn: Any) -> bool:
+        if engine == "postgres":
+            return not bool(getattr(raw_conn, "closed", 1))
+        return bool(getattr(raw_conn, "open", False))
+
+    @staticmethod
+    def _reset_for_pool(engine: str, raw_conn: Any) -> bool:
+        """Perform a full driver-specific session reset; return False to force physical close.
+
+        - PostgreSQL: rollback any open transaction, switch to autocommit=True, execute
+          ``DISCARD ALL;`` (drops temp tables, prepared statements, session GUCs/vars,
+          LISTEN/UNLISTEN, advisory locks, cached plans), then restore
+          ``readonly=False, autocommit=False``.
+        - MySQL/MariaDB: requires a driver-level ``reset_connection()`` (COM_RESET_CONNECTION).
+          PyMySQL 2.2.8 does not expose ``reset_connection()``, so connections are physically
+          closed instead of risking cross-request session-state leakage.
+        """
+        try:
+            if not _DBConnectionPool._is_alive(engine, raw_conn):
+                return False
+            if engine == "postgres":
+                if not getattr(raw_conn, "autocommit", False):
+                    raw_conn.rollback()
+                # DISCARD ALL cannot execute inside a transaction block.
+                if callable(getattr(raw_conn, "set_session", None)):
+                    raw_conn.set_session(readonly=False, autocommit=True)
+                else:
+                    raw_conn.autocommit = True
+                cur = raw_conn.cursor()
+                try:
+                    cur.execute("DISCARD ALL;")
+                    # DISCARD ALL runs SET SESSION AUTHORIZATION DEFAULT + RESET ALL, but does
+                    # not run RESET ROLE; explicitly restore any ALTER ROLE/DATABASE SET ROLE default.
+                    cur.execute("RESET ROLE;")
+                finally:
+                    cur.close()
+                if callable(getattr(raw_conn, "set_session", None)):
+                    raw_conn.set_session(readonly=False, autocommit=False)
+                else:
+                    raw_conn.autocommit = False
+                return True
+
+            reset_fn = getattr(raw_conn, "reset_connection", None)
+            if not callable(reset_fn):
+                # Cannot guarantee full MySQL session reset -> fail closed and close physically.
+                return False
+            raw_conn.rollback()
+            reset_fn()
+            if callable(getattr(raw_conn, "autocommit", None)):
+                raw_conn.autocommit(True)
+            return True
+        except Exception:
+            return False
+
+    def _health_check(self, engine: str, raw_conn: Any, idle_seconds: float) -> bool:
+        if not self._is_alive(engine, raw_conn):
+            return False
+        if idle_seconds < self.health_check_after_seconds:
+            return True
+        try:
+            if engine == "mysql":
+                raw_conn.ping(reconnect=False)
+            else:
+                cur = raw_conn.cursor()
+                try:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                finally:
+                    cur.close()
+                if not getattr(raw_conn, "autocommit", False):
+                    raw_conn.rollback()
+            return True
+        except Exception:
+            return False
+
+    def acquire(
+        self,
+        key: Tuple[str, str, str],
+        engine: str,
+        factory: Any,
+    ) -> Any:
+        if not _pool_enabled():
+            return factory()
+
+        now = _time.monotonic()
+        candidates: List[Tuple[Any, float]] = []
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket:
+                self._buckets.move_to_end(key)
+                while bucket:
+                    candidates.append(bucket.pop())
+                if not bucket:
+                    self._buckets.pop(key, None)
+
+        # Health-check outside lock; keep unused healthy entries if we pick one.
+        chosen: Any = None
+        unused_healthy: List[Tuple[Any, float]] = []
+        for raw_conn, last_used in candidates:
+            idle_age = now - last_used
+            if idle_age > self.idle_ttl_seconds:
+                self._safe_physical_close(raw_conn)
+                continue
+            if chosen is None:
+                if self._health_check(engine, raw_conn, idle_age):
+                    chosen = raw_conn
+                else:
+                    self._safe_physical_close(raw_conn)
+            else:
+                unused_healthy.append((raw_conn, last_used))
+
+        if unused_healthy:
+            with self._lock:
+                bucket = self._buckets.setdefault(key, [])
+                for entry in unused_healthy:
+                    if len(bucket) < self.max_idle_per_key:
+                        bucket.append(entry)
+                    else:
+                        self._safe_physical_close(entry[0])
+                self._buckets.move_to_end(key)
+
+        if chosen is None:
+            chosen = factory()
+        return _PooledDBConnection(self, key, engine, chosen)
+
+    def release(self, key: Tuple[str, str, str], engine: str, raw_conn: Any) -> None:
+        if not _pool_enabled() or not self._reset_for_pool(engine, raw_conn):
+            self._safe_physical_close(raw_conn)
+            return
+
+        to_close: List[Any] = []
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                while len(self._buckets) >= self.max_keys:
+                    _, evicted = self._buckets.popitem(last=False)
+                    to_close.extend(conn for conn, _ in evicted)
+                bucket = []
+                self._buckets[key] = bucket
+            if len(bucket) < self.max_idle_per_key:
+                bucket.append((raw_conn, _time.monotonic()))
+                self._buckets.move_to_end(key)
+            else:
+                to_close.append(raw_conn)
+
+        for dead in to_close:
+            self._safe_physical_close(dead)
+
+    def evict_matching(self, target_substring: Optional[str] = None) -> int:
+        evicted_conns: List[Any] = []
+        with self._lock:
+            if target_substring is None:
+                for bucket in self._buckets.values():
+                    evicted_conns.extend(conn for conn, _ in bucket)
+                self._buckets.clear()
+            else:
+                needle = target_substring.lower()
+                for key in list(self._buckets.keys()):
+                    if needle in key[1].lower():
+                        evicted_conns.extend(conn for conn, _ in self._buckets.pop(key))
+        for conn in evicted_conns:
+            self._safe_physical_close(conn)
+        return len(evicted_conns)
+
+    def close_all(self) -> None:
+        self.evict_matching(None)
+
+    def stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "keys": len(self._buckets),
+                "idle_connections": sum(len(b) for b in self._buckets.values()),
+            }
+
+
+_DB_POOL = _DBConnectionPool()
+atexit.register(_DB_POOL.close_all)
+
+
 def _get_pg_client(info: Dict[str, Any], dbname: Optional[str] = None):
     if not psycopg2:
         raise RuntimeError("PostgreSQL driver (psycopg2) is not available or blocked by system policy.")
@@ -1967,7 +2297,8 @@ def _get_pg_client(info: Dict[str, Any], dbname: Optional[str] = None):
     if dbname:
         u = urlparse(url)
         url = f"{u.scheme}://{u.netloc}/{dbname}"
-    return psycopg2.connect(url, cursor_factory=RealDictCursor)
+    key = _pool_key_pg(url)
+    return _DB_POOL.acquire(key, "postgres", lambda: psycopg2.connect(url, cursor_factory=RealDictCursor))
 
 
 def _get_mysql_client(info: Dict[str, Any], dbname: Optional[str] = None):
@@ -1977,15 +2308,21 @@ def _get_mysql_client(info: Dict[str, Any], dbname: Optional[str] = None):
     client_flag = 0
     if hasattr(pymysql, "constants") and hasattr(pymysql.constants, "CLIENT"):
         client_flag = getattr(pymysql.constants.CLIENT, "MULTI_RESULTS", 0)  # type: ignore[implicit-import]
-    return pymysql.connect(
-        host=info["host"],
-        port=info["port"],
-        user=info["user"],
-        password=info["password"],
-        database=dbname or info["database"],
-        cursorclass=DictCursor,  # type: ignore[arg-type]
-        autocommit=True,
-        client_flag=client_flag,
+    target_db = dbname or info["database"]
+    key = _pool_key_mysql(info, target_db)
+    return _DB_POOL.acquire(
+        key,
+        "mysql",
+        lambda: pymysql.connect(
+            host=info["host"],
+            port=info["port"],
+            user=info["user"],
+            password=info["password"],
+            database=target_db,
+            cursorclass=DictCursor,  # type: ignore[arg-type]
+            autocommit=True,
+            client_flag=client_flag,
+        ),
     )
 
 
@@ -2307,6 +2644,7 @@ def remove_connection(name: str) -> Dict[str, Any]:
 
     _RAW_CONFIG.pop(matched_key, None)
     _CONNECTION_REGISTRY.pop(matched_key, None)
+    _DB_POOL.close_all()
 
     # Clean up from db_connections.json if present
     try:
@@ -2743,9 +3081,10 @@ def describe_table(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"SHOW FULL COLUMNS FROM `{target_table}`;")
+                    quoted_table = _quote_mysql_ident(target_table)
+                    cur.execute(f"SHOW FULL COLUMNS FROM {quoted_table};")
                     cols = _fetch_all(cur)
-                    cur.execute(f"SHOW INDEX FROM `{target_table}`;")
+                    cur.execute(f"SHOW INDEX FROM {quoted_table};")
                     indexes = _fetch_all(cur)
                     cur.execute(
                         "SELECT table_rows AS estimated_rows, ROUND((data_length + index_length) / 1024, 2) AS total_size_kb FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s",
@@ -2932,7 +3271,7 @@ def get_table_ddl(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"SHOW CREATE TABLE `{target_table}`;")
+                    cur.execute(f"SHOW CREATE TABLE {_quote_mysql_ident(target_table)};")
                     row = _fetch_one(cur)
                     ddl = row.get("Create Table") or row.get("CREATE TABLE") or str(row)
                     return {
@@ -3167,7 +3506,7 @@ def compact_schema_overview(
                     compact_lines = []
 
                     for t_name in display_tables:
-                        cur.execute(f"DESCRIBE `{t_name}`;")
+                        cur.execute(f"DESCRIBE {_quote_mysql_ident(str(t_name))};")
                         cols = _fetch_all(cur)
                         parts = []
                         for col in cols:
@@ -3257,7 +3596,7 @@ def get_table_sample(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"SELECT * FROM `{target_table}` LIMIT %s;", (lim,))
+                    cur.execute(f"SELECT * FROM {_quote_mysql_ident(target_table)} LIMIT %s;", (lim,))
                     rows = _fetch_all(cur)
                     cleaned_rows = [_truncate_row(r, mask_sensitive=mask_sensitive) for r in rows]
                     return {
@@ -4124,6 +4463,7 @@ def execute_query(
 
             prev_lock_wait: Optional[int] = None
             applied_lock_sec: Optional[int] = None
+            lock_wait_modified = False
             mysql_audit_id = None
             mysql_protection = "not_applicable"
             try:
@@ -4140,6 +4480,7 @@ def execute_query(
                         except Exception:
                             prev_lock_wait = None
                         cur.execute(f"SET SESSION lock_wait_timeout = {applied_lock_sec};")
+                        lock_wait_modified = True
                     cur.execute("START TRANSACTION;")
                     before_img = None
                     if parsed_single and parsed_single.get("operation") in (
@@ -4320,12 +4661,15 @@ def execute_query(
                         pass
                 return _format_db_error(e, "mysql", single_sql)
             finally:
-                if prev_lock_wait is not None:
-                    try:
-                        with conn.cursor() as cur_restore:
-                            cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_lock_wait};")
-                    except Exception:
-                        pass
+                if lock_wait_modified:
+                    if prev_lock_wait is None:
+                        _mark_conn_non_reusable(conn)
+                    else:
+                        try:
+                            with conn.cursor() as cur_restore:
+                                cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_lock_wait};")
+                        except Exception:
+                            _mark_conn_non_reusable(conn)
                 conn.close()
 
     # =========================================================================
@@ -4454,6 +4798,7 @@ def execute_query(
         total_rows_affected = 0
         prev_batch_lock_wait: Optional[int] = None
         applied_batch_lock_sec: Optional[int] = None
+        batch_lock_wait_modified = False
         try:
             with conn.cursor() as cur:
                 if eff_lock_ms is not None and eff_lock_ms > 0:
@@ -4468,6 +4813,7 @@ def execute_query(
                     except Exception:
                         prev_batch_lock_wait = None
                     cur.execute(f"SET SESSION lock_wait_timeout = {applied_batch_lock_sec};")
+                    batch_lock_wait_modified = True
                 cur.execute("START TRANSACTION;")
                 mysql_batch_implicit = bool(destructive_hits) or any(
                     _is_mysql_implicit_commit_statement(s) for s in statements
@@ -4678,12 +5024,15 @@ def execute_query(
                         )
                     return _apply_durable_audit(batch_mysql_res, audit_result)
         finally:
-            if prev_batch_lock_wait is not None:
-                try:
-                    with conn.cursor() as cur_restore:
-                        cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_batch_lock_wait};")
-                except Exception:
-                    pass
+            if batch_lock_wait_modified:
+                if prev_batch_lock_wait is None:
+                    _mark_conn_non_reusable(conn)
+                else:
+                    try:
+                        with conn.cursor() as cur_restore:
+                            cur_restore.execute(f"SET SESSION lock_wait_timeout = {prev_batch_lock_wait};")
+                    except Exception:
+                        _mark_conn_non_reusable(conn)
             conn.close()
 
 
@@ -4922,9 +5271,9 @@ def _execute_undo_delete(
                 for r in rows:
                     cols = list(r.keys())
                     vals = _snapshot_bind_values(r, before_image.get("column_types"), engine)
-                    col_names = ", ".join(f'`{c}`' for c in cols)
+                    col_names = ", ".join(_quote_mysql_ident(c) for c in cols)
                     placeholders = ", ".join(["%s"] * len(cols))
-                    insert_sql = f'INSERT IGNORE INTO {table} ({col_names}) VALUES ({placeholders});'
+                    insert_sql = f"INSERT IGNORE INTO {_quote_mysql_table(table)} ({col_names}) VALUES ({placeholders});"
                     cur.execute(insert_sql, tuple(vals))
                     restored_main_count += 1
 
@@ -5090,7 +5439,8 @@ def _execute_undo_update(
         try:
             with conn.cursor() as cur:
                 cur.execute("START TRANSACTION;")
-                cur.execute(f"SHOW KEYS FROM `{table}` WHERE Key_name = 'PRIMARY';")
+                quoted_table = _quote_mysql_table(table)
+                cur.execute(f"SHOW KEYS FROM {quoted_table} WHERE Key_name = 'PRIMARY';")
                 pk_rows = cur.fetchall()
                 pk_cols = [r["Column_name"] if isinstance(r, dict) else r[4] for r in pk_rows]
                 if not pk_cols and rows and "id" in rows[0]:
@@ -5103,10 +5453,10 @@ def _execute_undo_update(
                     )
                     if pk_cols and all(pk in r for pk in pk_cols):
                         set_cols = [c for c in r.keys() if c not in pk_cols]
-                        set_clause = ", ".join(f'`{c}` = %s' for c in set_cols)
-                        where_clause = " AND ".join(f'`{c}` = %s' for c in pk_cols)
+                        set_clause = ", ".join(f"{_quote_mysql_ident(c)} = %s" for c in set_cols)
+                        where_clause = " AND ".join(f"{_quote_mysql_ident(str(c))} = %s" for c in pk_cols)
                         vals = [bind_values[c] for c in set_cols] + [bind_values[c] for c in pk_cols]
-                        cur.execute(f'UPDATE {table} SET {set_clause} WHERE {where_clause};', tuple(vals))
+                        cur.execute(f"UPDATE {quoted_table} SET {set_clause} WHERE {where_clause};", tuple(vals))
                         restored_count += 1
 
                 if dry_run:
@@ -5700,6 +6050,7 @@ def edit_connection(
     if target_name != matched_key:
         _RAW_CONFIG.pop(matched_key, None)
         _CONNECTION_REGISTRY.pop(matched_key, None)
+        _DB_POOL.close_all()
         data = _load_db_config_data()
         if "connections" in data and isinstance(data["connections"], dict):
             data["connections"].pop(matched_key, None)
@@ -5796,12 +6147,17 @@ def create_database(
             }
         else:
             conn = _get_mysql_client(info)
-            db_esc = database.replace("`", "``")
+            db_quoted = _quote_mysql_ident(database)
             try:
                 with conn.cursor() as cur:
-                    sql = f"CREATE DATABASE IF NOT EXISTS `{db_esc}`"
+                    sql = f"CREATE DATABASE IF NOT EXISTS {db_quoted}"
                     if encoding:
-                        sql += f" CHARACTER SET {encoding}"
+                        enc_clean = encoding.strip()
+                        if not _MYSQL_CHARSET_RE.match(enc_clean):
+                            raise ValueError(
+                                f"Invalid MySQL character set {encoding!r}: must match ^[A-Za-z0-9_]+$."
+                            )
+                        sql += f" CHARACTER SET {enc_clean}"
                     cur.execute(sql)
             finally:
                 conn.close()
@@ -5858,6 +6214,7 @@ def drop_database(
         if database in _CONNECTION_REGISTRY:
             del _CONNECTION_REGISTRY[database]
         _RAW_CONFIG.pop(database, None)
+        _DB_POOL.evict_matching(f"/{database}")
         if _ACTIVE_CONNECTION == database:
             _ACTIVE_CONNECTION = next(iter(_RAW_CONFIG.keys()), None)
             if _ACTIVE_CONNECTION:
@@ -5887,10 +6244,10 @@ def drop_database(
             }
         else:
             conn = _get_mysql_client(info)
-            db_esc = database.replace("`", "``")
+            db_quoted = _quote_mysql_ident(database)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"DROP DATABASE IF EXISTS `{db_esc}`;")
+                    cur.execute(f"DROP DATABASE IF EXISTS {db_quoted};")
             finally:
                 conn.close()
 
@@ -5960,19 +6317,19 @@ def clone_database(
             if not sourceDatabase or not targetDatabase:
                 return {"error": True, "message": "sourceDatabase and targetDatabase are required."}
             conn = _get_mysql_client(info)
-            src_esc = sourceDatabase.replace("`", "``")
-            tgt_esc = targetDatabase.replace("`", "``")
+            src_quoted = _quote_mysql_ident(sourceDatabase)
+            tgt_quoted = _quote_mysql_ident(targetDatabase)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"CREATE DATABASE IF NOT EXISTS `{tgt_esc}`;")
+                    cur.execute(f"CREATE DATABASE IF NOT EXISTS {tgt_quoted};")
                     cur.execute(
                         "SELECT table_name FROM information_schema.tables WHERE table_schema = %s;", (sourceDatabase,)
                     )
                     tables = [r.get("table_name", next(iter(r.values()))) for r in _fetch_all(cur)]
                     for t in tables:
-                        t_esc = str(t).replace("`", "``")
-                        cur.execute(f"CREATE TABLE `{tgt_esc}`.`{t_esc}` LIKE `{src_esc}`.`{t_esc}`;")
-                        cur.execute(f"INSERT INTO `{tgt_esc}`.`{t_esc}` SELECT * FROM `{src_esc}`.`{t_esc}`;")
+                        t_quoted = _quote_mysql_ident(str(t))
+                        cur.execute(f"CREATE TABLE {tgt_quoted}.{t_quoted} LIKE {src_quoted}.{t_quoted};")
+                        cur.execute(f"INSERT INTO {tgt_quoted}.{t_quoted} SELECT * FROM {src_quoted}.{t_quoted};")
             finally:
                 conn.close()
 
@@ -6615,7 +6972,8 @@ def analyze_table_indexes(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"SHOW INDEX FROM `{target_table}`;")
+                    quoted_table = _quote_mysql_ident(target_table)
+                    cur.execute(f"SHOW INDEX FROM {quoted_table};")
                     raw_indexes = _fetch_all(cur)
 
                     cur.execute(
@@ -6644,7 +7002,11 @@ def analyze_table_indexes(
                                     "constraint": fk.get("CONSTRAINT_NAME") or fk.get("constraint_name"),
                                     "referenced_table": fk.get("REFERENCED_TABLE_NAME")
                                     or fk.get("referenced_table_name"),
-                                    "recommended_sql": f"CREATE INDEX `idx_{target_table}_{col}` ON `{target_table}` (`{col}`);",
+                                    "recommended_sql": (
+                                        "CREATE INDEX "
+                                        + _quote_mysql_ident(f"idx_{target_table}_{col}")
+                                        + f" ON {_quote_mysql_ident(target_table)} ({_quote_mysql_ident(str(col))});"
+                                    ),
                                 }
                             )
 
@@ -6928,12 +7290,17 @@ def _audit_mysql_mariadb_health(
                 (target_schema,),
             )
             for r in _fetch_all(cur):
+                idx_name = f"idx_{r['table_name']}_{r['column_name']}"
                 unindexed_fks.append({
                     "schema": r["table_schema"],
                     "table": r["table_name"],
                     "column": r["column_name"],
                     "references": f"{r['referenced_table']}.{r['referenced_column']}",
-                    "fix": f"CREATE INDEX idx_{r['table_name']}_{r['column_name']} ON `{r['table_schema']}`.`{r['table_name']}` (`{r['column_name']}`);",
+                    "fix": (
+                        f"CREATE INDEX {_quote_mysql_ident(idx_name)} "
+                        f"ON {_quote_mysql_ident(str(r['table_schema']))}.{_quote_mysql_ident(str(r['table_name']))} "
+                        f"({_quote_mysql_ident(str(r['column_name']))});"
+                    ),
                 })
             checks.append({
                 "id": "unindexed_foreign_keys",
@@ -7604,10 +7971,11 @@ def diff_data(
                 with conn1.cursor() as cur1:
                     s1 = s1_name or info1["database"]
                     t1 = t1_name
+                    t1_quoted = _quote_mysql_ident(t1)
                     if not key_columns:
-                        cur1.execute("SHOW KEYS FROM `{}` WHERE Key_name = 'PRIMARY'".format(t1))
+                        cur1.execute(f"SHOW KEYS FROM {t1_quoted} WHERE Key_name = 'PRIMARY'")
                         pks1 = [r["Column_name"] for r in cast(List[Dict[str, Any]], _fetch_all(cur1))]
-                    cur1.execute(f"SELECT * FROM `{t1}` LIMIT 50000;")
+                    cur1.execute(f"SELECT * FROM {t1_quoted} LIMIT 50000;")
                     rows1 = cast(List[Dict[str, Any]], _fetch_all(cur1))
             finally:
                 conn1.close()
@@ -7634,7 +8002,7 @@ def diff_data(
                 with conn2.cursor() as cur2:
                     s2 = s2_name or info2["database"]
                     t2 = t2_name
-                    cur2.execute(f"SELECT * FROM `{t2}` LIMIT 50000;")
+                    cur2.execute(f"SELECT * FROM {_quote_mysql_ident(t2)} LIMIT 50000;")
                     rows2 = cast(List[Dict[str, Any]], cur2.fetchall())
             finally:
                 conn2.close()
@@ -8055,7 +8423,7 @@ def export_table(
             conn = _get_mysql_client(info)
             try:
                 with conn.cursor() as cur:
-                    sql = table_or_query if is_query else f"SELECT * FROM `{table_or_query}`;"
+                    sql = table_or_query if is_query else f"SELECT * FROM {_quote_mysql_table(table_or_query)};"
                     cur.execute(sql)
                     col_names = [d[0] for d in cur.description] if cur.description else []
 
@@ -8209,13 +8577,14 @@ def import_csv(
                 conn.autocommit(False)
                 with conn.cursor() as cur:
                     t = table_name.strip()
+                    t_quoted = _quote_mysql_table(t)
                     if if_exists.lower() == "truncate" and not dry_run:
-                        cur.execute(f"TRUNCATE TABLE `{t}`;")
+                        cur.execute(f"TRUNCATE TABLE {t_quoted};")
 
-                    mysql_cols = ", ".join(f"`{h.strip()}`" for h in headers)
+                    mysql_cols = ", ".join(_quote_mysql_ident(h.strip()) for h in headers)
                     placeholders = ", ".join(["%s"] * len(headers))
                     verb = "INSERT IGNORE INTO" if on_conflict.lower() == "ignore" else "INSERT INTO"
-                    insert_sql = f"{verb} `{t}` ({mysql_cols}) VALUES ({placeholders})"
+                    insert_sql = f"{verb} {t_quoted} ({mysql_cols}) VALUES ({placeholders})"
 
                     cleaned_rows = [
                         [None if (val is None or (isinstance(val, str) and val.strip() == "")) else val for val in row]

@@ -218,12 +218,39 @@ def authorize_gateway_tool(name: str, arguments: Dict[str, Any]) -> Tuple[bool, 
 
         if name == "describe_tool":
             tool = arguments.get("name") or arguments.get("tool_name") or arguments.get("tool")
-            if scope_filter.allow_tools is not None and not server:
+            effective_server = server.strip() if isinstance(server, str) and server.strip() else None
+            effective_tool = tool.strip() if isinstance(tool, str) and tool.strip() else None
+
+            if not effective_server and effective_tool:
+                # Handle Smart Recovery where caller passed a server name as 'name' (e.g. describe_tool(name="db"))
+                norm_target = normalize_server_name(effective_tool)
+                if (
+                    norm_target in scope_filter.KNOWN_SERVERS
+                    or norm_target in scope_filter.disallow_servers
+                ) and not scope_filter.is_server_allowed(norm_target):
+                    return _denied(f"Scope Denied: Discovery of server '{effective_tool}' is outside the active scope.")
+
+                # Handle dot-notation (e.g. describe_tool(name="db.read_query")) before handler dispatch
+                if "." in effective_tool:
+                    prefix, actual_tool = effective_tool.split(".", 1)
+                    norm_prefix = normalize_server_name(prefix)
+                    if (
+                        norm_prefix in scope_filter.KNOWN_SERVERS
+                        or norm_prefix in scope_filter.disallow_servers
+                    ):
+                        if not scope_filter.is_server_allowed(norm_prefix):
+                            return _denied(
+                                f"Scope Denied: Discovery of server '{prefix}' is outside the active scope."
+                            )
+                        effective_server = norm_prefix
+                        effective_tool = actual_tool.strip()
+
+            if scope_filter.allow_tools is not None and not effective_server:
                 return _denied(
                     "Scope Denied: Specify both server and tool to describe a tool under an active tool allowlist."
                 )
-            if isinstance(server, str) and isinstance(tool, str) and tool.strip():
-                permitted, error = scope_filter.check_scope(server, tool)
+            if effective_server and effective_tool:
+                permitted, error = scope_filter.check_scope(effective_server, effective_tool)
                 if not permitted:
                     return _denied(error or "Scope Denied: Tool description is outside the active scope.")
 

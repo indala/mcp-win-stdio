@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
+from mcp_win_stdio.excel_db.sql_guard import execute_readonly_dataframe
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
 from openpyxl import Workbook
 from openpyxl.styles import Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 
 
 def _clean_val(v: Any) -> Any:
@@ -62,8 +63,10 @@ def _load_dataset(source: Union[str, Dict[str, Any]], db_resolver_func=None) -> 
             raise ValueError(f"Could not resolve database connection '{conn_id}'.")
         resolved_url = resolve_sqlalchemy_url(db_url)
         engine = create_engine(resolved_url)
-        with engine.connect() as conn:
-            return pd.read_sql_query(text(raw_sql), conn)
+        try:
+            return execute_readonly_dataframe(engine, raw_sql)
+        finally:
+            engine.dispose()
 
     elif s_type in ("excel", "xlsx"):
         path = Path(source.get("path", "")).resolve()

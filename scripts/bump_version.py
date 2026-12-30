@@ -51,7 +51,15 @@ def bump_all():
         cfg_path.write_text(new_text, encoding="utf-8")
         print(f"  • Updated {cfg_path.relative_to(ROOT_DIR)}")
 
-    # 4. Update README.md
+    # 4. Update server.json
+    server_json_path = ROOT_DIR / "server.json"
+    if server_json_path.exists():
+        text = server_json_path.read_text(encoding="utf-8")
+        new_text = re.sub(r'"version": "[0-9]+\.[0-9]+\.[0-9]+"', f'"version": "{NEW_VERSION}"', text)
+        server_json_path.write_text(new_text, encoding="utf-8")
+        print("  • Updated server.json")
+
+    # 5. Update README.md
     readme_path = ROOT_DIR / "README.md"
     if readme_path.exists():
         text = readme_path.read_text(encoding="utf-8")

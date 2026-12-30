@@ -4,8 +4,10 @@ High-Performance Excel MCP Server powered by Python, Pandas, OpenPyXL,
 and Native Windows Microsoft Excel (COM Automation via PyWin32).
 """
 
+import ast
 import json
 import math
+import operator
 import os
 import re
 import sqlite3
@@ -50,6 +52,200 @@ except ImportError:
     HAS_RAPIDFUZZ = False
 
 mcp = FastMCP("excel-tools")
+
+
+_MAX_EXPR_LENGTH = 1000
+_MAX_EXPR_NODES = 128
+_MAX_EXPONENT = 100
+
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.BitAnd: operator.and_,
+    ast.BitOr: operator.or_,
+    ast.BitXor: operator.xor,
+}
+
+_SAFE_CMPOPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
+def _replace_backtick_columns(expr: str, columns: List[str]) -> tuple[str, Dict[str, str]]:
+    """Replace backtick-quoted existing column names with safe internal tokens."""
+    col_set = set(columns)
+    token_map: Dict[str, str] = {}
+
+    def _sub(match: re.Match[str]) -> str:
+        col = match.group(1)
+        if col not in col_set:
+            raise ValueError(f"Unknown column in backtick reference: {col!r}.")
+        token = f"__mws_col_{len(token_map)}__"
+        token_map[token] = col
+        return token
+
+    replaced = re.sub(r"`([^`\r\n]+)`", _sub, expr)
+    if "`" in replaced:
+        raise ValueError("Unmatched backtick in expression.")
+    return replaced, token_map
+
+
+def _safe_eval_dataframe_expr(df: pd.DataFrame, expr: str) -> Any:
+    """Safely evaluate a restricted arithmetic/boolean expression against a DataFrame.
+
+    Supports column references (direct or backtick-quoted), scalar constants,
+    arithmetic (+, -, *, /, //, %, ** with bounded exponent), comparisons
+    (==, !=, <, <=, >, >=, in, not in), unary ops (+, -, ~, not), and boolean
+    combinations (and, or, &, |, ^). Strictly rejects attribute access, calls,
+    subscripts, imports, comprehensions, @-variables, and Python internals.
+    """
+    if not isinstance(expr, str) or not expr.strip():
+        raise ValueError("Expression must be a non-empty string.")
+    raw = expr.strip()
+    if len(raw) > _MAX_EXPR_LENGTH:
+        raise ValueError(f"Expression exceeds maximum allowed length of {_MAX_EXPR_LENGTH} characters.")
+    if "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ValueError("Expression must not contain NUL bytes or newlines.")
+    if "@" in raw and "`" not in raw:
+        # Reject pandas local-variable syntax (@var) immediately
+        raise ValueError("Variable references ('@') are not allowed in expressions.")
+
+    col_names = [str(c) for c in df.columns]
+    col_set = set(col_names)
+    rewritten, token_map = _replace_backtick_columns(raw, col_names)
+    if "@" in rewritten:
+        raise ValueError("Variable references ('@') are not allowed in expressions.")
+
+    try:
+        tree = ast.parse(rewritten, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid expression syntax: {exc.msg}") from exc
+
+    node_count = sum(1 for _ in ast.walk(tree))
+    if node_count > _MAX_EXPR_NODES:
+        raise ValueError(f"Expression exceeds maximum allowed complexity ({_MAX_EXPR_NODES} AST nodes).")
+
+    def _eval(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float, str, bool)) or node.value is None:
+                return node.value
+            raise ValueError(f"Unsupported constant type: {type(node.value).__name__}.")
+        if isinstance(node, ast.Name):
+            if node.id in token_map:
+                return df[token_map[node.id]]
+            if node.id.startswith("__mws_col_") or node.id.startswith("_"):
+                raise ValueError(f"Disallowed identifier in expression: {node.id!r}.")
+            if node.id in col_set:
+                return df[node.id]
+            raise ValueError(f"Unknown column or disallowed identifier: {node.id!r}.")
+        if isinstance(node, ast.UnaryOp):
+            operand = _eval(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return +operand
+            if isinstance(node.op, ast.USub):
+                return -operand
+            if isinstance(node.op, ast.Invert):
+                return ~operand
+            if isinstance(node.op, ast.Not):
+                return ~operand.astype(bool) if isinstance(operand, pd.Series) else (not operand)
+            raise ValueError(f"Unsupported unary operator: {type(node.op).__name__}.")
+        if isinstance(node, ast.BinOp):
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Pow):
+                if isinstance(right, pd.Series):
+                    if not pd.to_numeric(right, errors="coerce").abs().le(_MAX_EXPONENT).all():
+                        raise ValueError(f"Exponent magnitude must be <= {_MAX_EXPONENT}.")
+                elif isinstance(right, (int, float)) and not isinstance(right, bool):
+                    if abs(right) > _MAX_EXPONENT:
+                        raise ValueError(f"Exponent magnitude must be <= {_MAX_EXPONENT}.")
+                else:
+                    raise ValueError("Exponent must be numeric.")
+                return operator.pow(left, right)
+            fn = _SAFE_BINOPS.get(type(node.op))
+            if fn is None:
+                raise ValueError(f"Unsupported binary operator: {type(node.op).__name__}.")
+            return fn(left, right)
+        if isinstance(node, ast.BoolOp):
+            values = [_eval(v) for v in node.values]
+            acc = values[0]
+            if isinstance(node.op, ast.And):
+                for val in values[1:]:
+                    if isinstance(acc, pd.Series) or isinstance(val, pd.Series):
+                        acc = acc.astype(bool) & val.astype(bool) if (isinstance(acc, pd.Series) and isinstance(val, pd.Series)) else (acc & val)
+                    else:
+                        acc = acc and val
+                return acc
+            if isinstance(node.op, ast.Or):
+                for val in values[1:]:
+                    if isinstance(acc, pd.Series) or isinstance(val, pd.Series):
+                        acc = acc.astype(bool) | val.astype(bool) if (isinstance(acc, pd.Series) and isinstance(val, pd.Series)) else (acc | val)
+                    else:
+                        acc = acc or val
+                return acc
+            raise ValueError(f"Unsupported boolean operator: {type(node.op).__name__}.")
+        if isinstance(node, ast.Compare):
+            left = _eval(node.left)
+            result: Any = None
+            for op, comparator in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    if not isinstance(comparator, (ast.List, ast.Tuple, ast.Set)):
+                        raise ValueError("'in' / 'not in' requires a literal list, tuple, or set.")
+                    items = []
+                    for elt in comparator.elts:
+                        if not isinstance(elt, ast.Constant):
+                            raise ValueError("'in' / 'not in' container must hold scalar literals only.")
+                        items.append(elt.value)
+                    if isinstance(left, pd.Series):
+                        cmp_res = left.isin(items)
+                        if isinstance(op, ast.NotIn):
+                            cmp_res = ~cmp_res
+                    else:
+                        cmp_res = (left in items) if isinstance(op, ast.In) else (left not in items)
+                    right = items
+                else:
+                    fn = _SAFE_CMPOPS.get(type(op))
+                    if fn is None:
+                        raise ValueError(f"Unsupported comparison operator: {type(op).__name__}.")
+                    right = _eval(comparator)
+                    cmp_res = fn(left, right)
+                result = cmp_res if result is None else (
+                    (result & cmp_res) if (isinstance(result, pd.Series) or isinstance(cmp_res, pd.Series)) else (result and cmp_res)
+                )
+                left = right
+            return result
+        if isinstance(node, ast.Attribute):
+            raise ValueError("Attribute access is not allowed in expressions.")
+        if isinstance(node, ast.Call):
+            raise ValueError("Function and method calls are not allowed in expressions.")
+        if isinstance(node, ast.Subscript):
+            raise ValueError("Indexing and slicing are not allowed in expressions.")
+        raise ValueError(f"Unsupported expression construct: {type(node).__name__}.")
+
+    return _eval(tree)
+
+
+def _safe_filter_dataframe(df: pd.DataFrame, expr: str) -> pd.DataFrame:
+    """Filter a DataFrame using the restricted AST expression evaluator."""
+    mask = _safe_eval_dataframe_expr(df, expr)
+    if isinstance(mask, pd.Series):
+        if mask.dtype != bool:
+            raise ValueError("Filter expression must evaluate to a boolean Series.")
+        return df.loc[mask]
+    if isinstance(mask, bool):
+        return df if mask else df.iloc[0:0]
+    raise ValueError("Filter expression must evaluate to a boolean condition.")
 
 
 def _clean_val(v: Any) -> Any:
@@ -553,7 +749,7 @@ def query_rows(
 
     if query:
         try:
-            df = df.query(query)
+            df = _safe_filter_dataframe(df, query)
         except Exception as e:
             raise ValueError(f"Invalid query expression '{query}': {str(e)}")
 
@@ -2065,7 +2261,7 @@ def transform_sheet_data(
 
     if filter_expr:
         try:
-            df = df.query(filter_expr)
+            df = _safe_filter_dataframe(df, filter_expr)
         except Exception as e:
             raise ValueError(f"Invalid filter_expr '{filter_expr}': {e}") from e
 
@@ -2451,7 +2647,7 @@ def export_transformed_workbook(
     # 2. Filter query
     if filter_query:
         try:
-            df = df.query(filter_query)
+            df = _safe_filter_dataframe(df, filter_query)
         except Exception as e:
             raise ValueError(f"Filter query error: {str(e)}")
 
@@ -2465,9 +2661,9 @@ def export_transformed_workbook(
                 sanitized_map[col] = s or "col"
             df_sql = df.rename(columns=sanitized_map)
             df_sql.to_sql("source", conn, index=False, if_exists="replace")
-            df_sql.to_sql("sheet", conn, index=False, if_exists="replace")
-            df_sql.to_sql("df", conn, index=False, if_exists="replace")
-            df_sql.to_sql("data", conn, index=False, if_exists="replace")
+            for _alias in ("sheet", "df", "data"):
+                conn.execute(f"DROP VIEW IF EXISTS {_alias}")
+                conn.execute(f"CREATE VIEW {_alias} AS SELECT * FROM source")
 
             df = pd.read_sql_query(sql_query, conn)
         except Exception as e:
@@ -2488,9 +2684,9 @@ def export_transformed_workbook(
                 df[col_name] = expr_str[1:-1]
             else:
                 try:
-                    df[col_name] = df.eval(expr_str)
-                except Exception:
-                    df[col_name] = expr_str
+                    df[col_name] = _safe_eval_dataframe_expr(df, expr_str)
+                except ValueError as e:
+                    raise ValueError(f"Invalid computed column expression for '{col_name}': {e}") from e
 
     # 5. Column mappings (rename)
     if column_mappings:
