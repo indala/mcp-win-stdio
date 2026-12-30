@@ -12,7 +12,9 @@ import os
 import secrets
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Set, Tuple, TypedDict
+from typing import Any, Callable, Dict, Optional, Set, Tuple
+
+from typing_extensions import TypedDict
 
 logger = logging.getLogger(__name__)
 

@@ -20,7 +20,9 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple, TypedDict
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
+
+from typing_extensions import TypedDict
 
 from mcp_win_stdio.core.audit import log_audit_event
 from mcp_win_stdio.core.config import USER_DIR

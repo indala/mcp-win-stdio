@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp_win_stdio.explorer.parsers import (
     VALID_SYMBOL_TYPES,
@@ -15,6 +15,7 @@ from mcp_win_stdio.explorer.parsers import (
 from mcp_win_stdio.explorer.shared.atomic_write import atomic_write_text, check_write_mode
 from mcp_win_stdio.explorer.shared.diff import make_unified_diff
 from mcp_win_stdio.explorer.shared.file_discovery import discover_files, read_text_preserve_eol
+from typing_extensions import TypedDict
 
 
 class _FileSymbolPlan(TypedDict):

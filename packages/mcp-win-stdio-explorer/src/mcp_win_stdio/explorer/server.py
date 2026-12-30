@@ -16,7 +16,9 @@ import stat
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Literal, NotRequired, Optional, Set, Tuple, TypedDict, Union, cast
+from typing import Any, Dict, List, Literal, NotRequired, Optional, Set, Tuple, Union, cast
+
+from typing_extensions import TypedDict
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP

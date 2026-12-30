@@ -17,7 +17,9 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, NotRequired, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, NotRequired, Optional, Tuple
+
+from typing_extensions import TypedDict
 
 from mcp_win_stdio import __version__
 from mcp_win_stdio.core.command_resolver import format_command_not_found_error, resolve_command

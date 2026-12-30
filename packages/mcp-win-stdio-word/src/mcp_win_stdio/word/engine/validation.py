@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import posixpath
 import zipfile
-from typing import List, TypedDict
+from typing import List
 
 from lxml import etree
 from mcp_win_stdio.word.engine.ooxml import REL_NS
+from typing_extensions import TypedDict
 
 
 class DocxValidationResult(TypedDict):

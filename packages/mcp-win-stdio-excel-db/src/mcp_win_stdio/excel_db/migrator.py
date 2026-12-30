@@ -9,7 +9,7 @@ import math
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TypedDict, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 from mcp_win_stdio.excel_db.stream import resolve_sqlalchemy_url
@@ -18,6 +18,7 @@ from sqlalchemy.dialects import mysql as mysql_dialect
 from sqlalchemy.dialects import postgresql as pg_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.engine.interfaces import Dialect
+from typing_extensions import TypedDict
 
 
 class FkError(TypedDict):

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from mcp_win_stdio.explorer.shared.atomic_write import atomic_write_text, check_write_mode
 from mcp_win_stdio.explorer.shared.diff import make_unified_diff
 from mcp_win_stdio.explorer.shared.file_discovery import discover_files, read_text_preserve_eol
+from typing_extensions import TypedDict
 
 
 class _FileReplacePlan(TypedDict):

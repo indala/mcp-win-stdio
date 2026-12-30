@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from typing import Any, List, Optional, Set, Tuple, TypedDict
+from typing import Any, List, Optional, Set, Tuple
 
 from docx.text.paragraph import Paragraph
 from mcp_win_stdio.word.engine.ooxml import W14_PARA_ID
+from typing_extensions import TypedDict
 
 
 class ParagraphRecord(TypedDict):

@@ -2,9 +2,10 @@
 Core Directed Multigraph Engine using NetworkX
 """
 
-from typing import Dict, List, Optional, Set, TypedDict
+from typing import Dict, List, Optional, Set
 
 import networkx as nx
+from typing_extensions import TypedDict
 
 from .models import (
     ArchitectureEdge,

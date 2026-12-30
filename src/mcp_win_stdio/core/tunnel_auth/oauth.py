@@ -19,10 +19,11 @@ import time
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Mapping, NotRequired, Optional, Tuple, TypedDict, Union
+from typing import Any, Dict, Generator, List, Mapping, NotRequired, Optional, Tuple, Union
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from typing_extensions import TypedDict
 
 from mcp_win_stdio.core.config import TUNNEL_OAUTH_STATE_FILE
 from mcp_win_stdio.core.hub.security import (

@@ -13,7 +13,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
+
+from typing_extensions import TypedDict
 
 from mcp_win_stdio.core.config import EXPORTS_DIR, ensure_workspace_dirs, get_effective_mode
 from mcp_win_stdio.core.permissions import (

@@ -17,12 +17,13 @@ import ssl
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NotRequired, Optional, Tuple, TypedDict, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NotRequired, Optional, Tuple, Union
 
 import httpcore
 import httpx
 import jwt
 from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
+from typing_extensions import TypedDict
 
 MAX_CIMD_METADATA_BYTES = 5 * 1024  # 5 KB per IETF CIMD draft recommendation
 MAX_JWKS_BYTES = 64 * 1024  # 64 KB for RSA/EC/EdDSA JWKS keysets

@@ -9,7 +9,7 @@ commit atomically through ``document_transaction``.
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, NotRequired, Optional, TypedDict
+from typing import Any, Callable, Dict, List, NotRequired, Optional
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml import OxmlElement
@@ -47,6 +47,7 @@ from mcp_win_stdio.word.engine.text_mapping import (
     replace_range_in_paragraph,
 )
 from mcp_win_stdio.word.engine.transaction import compute_file_hash, document_transaction
+from typing_extensions import TypedDict
 
 
 class TableSummary(TypedDict):

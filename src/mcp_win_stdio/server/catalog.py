@@ -12,9 +12,10 @@ import threading
 import time
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, NotRequired, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, NotRequired, Optional, Tuple
 
 from jsonschema import Draft202012Validator
+from typing_extensions import TypedDict
 
 from mcp_win_stdio.core.config import SERVER_CACHE_FILE, ensure_workspace_dirs
 

@@ -7,10 +7,11 @@ import select
 import socketserver
 import threading
 import time
-from typing import Dict, List, NotRequired, Optional, TypedDict
+from typing import Dict, List, NotRequired, Optional
 
 import paramiko
 from mcp_win_stdio.ssh.connection import get_cached_or_connect, resolve_host_info
+from typing_extensions import TypedDict
 
 
 class TunnelInfo(TypedDict):

@@ -9,10 +9,11 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Optional
 
 import paramiko
 from paramiko.config import SSHConfig
+from typing_extensions import TypedDict
 
 from mcp_win_stdio.core.config import USER_DIR, ensure_workspace_dirs
 

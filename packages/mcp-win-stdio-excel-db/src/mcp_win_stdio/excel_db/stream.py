@@ -8,7 +8,7 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict, Union
+from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 from mcp_win_stdio.excel_db.sandbox import run_sandboxed_python_transform
@@ -17,6 +17,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from sqlalchemy import create_engine
+from typing_extensions import TypedDict
 
 
 class StreamDbToExcelResult(TypedDict):

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
 
 from docx.text.paragraph import Paragraph
 from lxml import etree
@@ -58,6 +58,7 @@ from mcp_win_stdio.word.engine.ooxml import (
     set_bool_rpr_flag,
     set_xml_space_preserve,
 )
+from typing_extensions import TypedDict
 
 
 class ParagraphStructureFlags(TypedDict):

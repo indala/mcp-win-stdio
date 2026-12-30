@@ -8,7 +8,9 @@ workspaces, workbooks, and terminal configuration) without cross-agent pollution
 import copy
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Tuple
+
+from typing_extensions import TypedDict
 
 
 class ContextSnapshotEntry(TypedDict):

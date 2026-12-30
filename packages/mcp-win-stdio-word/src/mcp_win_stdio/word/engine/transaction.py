@@ -19,11 +19,12 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from typing import Any, Callable, Generator, Optional, TypedDict
+from typing import Any, Callable, Generator, Optional
 
 import docx
 from mcp_win_stdio.word.engine.locking import file_locks
 from mcp_win_stdio.word.engine.validation import DocxValidationResult, validate_docx_package
+from typing_extensions import TypedDict
 
 
 class SaveDocumentResult(TypedDict):

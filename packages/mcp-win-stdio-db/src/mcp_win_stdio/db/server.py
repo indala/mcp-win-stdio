@@ -2214,7 +2214,7 @@ class _DBConnectionPool:
         unused_healthy: List[Tuple[Any, float]] = []
         for raw_conn, last_used in candidates:
             idle_age = now - last_used
-            if idle_age > self.idle_ttl_seconds:
+            if self.idle_ttl_seconds <= 0 or idle_age >= self.idle_ttl_seconds:
                 self._safe_physical_close(raw_conn)
                 continue
             if chosen is None:

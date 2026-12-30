@@ -13,7 +13,9 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, NotRequired, Optional, Set, TypedDict, Union
+from typing import Any, Dict, List, NotRequired, Optional, Set, Union
+
+from typing_extensions import TypedDict
 
 try:
     import numpy as np
