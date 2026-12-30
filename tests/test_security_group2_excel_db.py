@@ -8,12 +8,11 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from mcp_win_stdio.excel_db import auditor, engine, sandbox, sql_guard, stream
 from openpyxl import Workbook
 from sqlalchemy import create_engine
 
 from mcp_win_stdio.core.config import CURRENT_PERMISSION_MODE
-from mcp_win_stdio.excel_db import auditor, engine, sandbox, sql_guard, stream
-
 
 # ---------------------------------------------------------------------------
 # Helpers

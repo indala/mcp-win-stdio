@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 import weakref
-from typing import Annotated, Any, Dict, List, NotRequired, Optional, TypedDict, Union
+from typing import Annotated, Any, Dict, List, NotRequired, Optional, TypedDict, Union, cast
 
 from pydantic import Field
 
@@ -975,9 +975,9 @@ def create_engineering_report(
         intent=intent,
         plan_id=plan_id,
         planned_stage_ids=planned_stage_ids,
-        evidence=evidence,
-        findings=findings,
-        test_results=test_results,
+        evidence=cast(Any, evidence),
+        findings=cast(Any, findings),
+        test_results=cast(Any, test_results),
         unresolved_questions=unresolved_questions,
     )
 
@@ -1771,7 +1771,7 @@ def save_workflow(
     Use list_workflows first to inspect existing names, use run_workflow to execute a saved recipe,
     and use parallel_execute instead for one-off ad-hoc batches that do not need persistence.
     """
-    return core_save_workflow(name=name, definition=definition, scope=scope)
+    return core_save_workflow(name=name, definition=cast(Any, definition), scope=scope)
 
 
 @mcp.tool(

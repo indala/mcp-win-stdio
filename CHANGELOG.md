@@ -2,6 +2,57 @@
 
 All notable changes to MWS are documented here.
 
+## [0.6.4] - 2026-12-30
+
+### Security
+- **Authorization-before-introspection ordering (SEC-01, SEC-02):** Enforced server and tool scope validation and authorization *before* schema introspection, catalog lookups, or child-process spawning across `call_tool`, `describe_tool`, `list_servers(include_tools=True)`, `search_tools(detail=True)`, `parallel_execute`, and workflow preflight, while retaining final authorization immediately before dispatch. Prevented `get_server_catalog()` from leaking unrestricted static `tools_count` under an active `allow_tools` scope, and preserved `Permission Denied` errors instead of masking them as unknown-tool/schema errors. Normalized hyphenated server prefixes (e.g. `excel-db`) in tool-scope rules.
+- **Excel-DB Python isolation & SQL read-only authorization (SEC-03, SEC-04):** Replaced unrestricted in-process `exec()` with a fail-closed isolated sandbox runner (`excel_db/sandbox.py`). Enforced conservative per-dialect default-deny function allowlists, SQLite authorizer enforcement, PostgreSQL built-in cast/literal type allowlists, case-sensitive quoted-identifier matching, and transaction-local `search_path` enforcement (`excel_db/sql_guard.py`). Removed duplicate SQLAlchemy engine creation in `stream_db_to_excel()` and retained guaranteed disposal. **Python execution remains fail-closed** when no verified OS-level isolation backend is available.
+- **SSH command & environment hardening (SEC-05):** Validated environment variable names against `^[A-Za-z_][A-Za-z0-9_]*$` and hardened process-filter grep construction to avoid nested shell quoting interpolation.
+- **MySQL/MariaDB identifier quoting (SEC-06):** Centralized backtick identifier quoting (doubling embedded backticks) across dynamic DDL, inspection, CRUD, clone, and backup SQL paths while keeping value parameters bound via driver placeholders.
+- **RAG crawler SSRF & DNS-pinned proxy (SEC-07):** Added URL/authority validation, prohibited IP/encoding rejection, `service_workers="block"`, and a loopback authenticated `DNSPinnedEgressProxy` that dials validated IP literals directly and revalidates HTTP redirect `Location` headers. Fixed plain-HTTP navigation detection in `DNSPinnedEgressProxy._handle_http()` to honor `Upgrade-Insecure-Requests: 1` (sent by Chromium on HTTP origins where `Sec-Fetch-*` headers are omitted), closing cross-origin HTTP 302 redirect bypasses.
+- **Excel computed-column expression evaluator (SEC-08):** Replaced arbitrary `df.eval()` execution with a restricted AST evaluator supporting arithmetic, comparisons, boolean operators, literal containers, and approved column references only.
+- **Permissions manifest reconciliation (SEC-09):** Reconciled `SAFE_READ_TOOLS`, `MUTATING_TOOLS`, and `UNAUTHENTICATED_RESTRICTED_TOOLS` across all 285 tools (including adding `word.find_text` and `word.inspect_document` to `UNAUTHENTICATED_RESTRICTED_TOOLS` while keeping them in `SAFE_READ_TOOLS`).
+- **TLS private keys, OpenSSL validation, health disclosure & CORS (SEC-10, SEC-11):** Enforced restrictive ACLs/permissions on TLS private keys (including fail-closed verification), strict hostname/SAN validation for OpenSSL and `cryptography` certificate generation, minimized unauthenticated `/health` and `/status` responses, and removed wildcard (`*`) CORS origins in favor of an explicit allowlist (`MWS_TUNNEL_ALLOWED_ORIGINS`).
+- **Explorer filesystem containment (SEC-12):** Added consistent allowed-root validation across Explorer read, write, edit, move, and delete operations (`explorer/shared/path_guard.py`), including symlink/junction ancestor checks, and made invalid or unreadable `explorer_allowed_roots` configuration fail closed rather than silently reverting to unrestricted access.
+- **Child environment & foreign MCP trust boundaries (SEC-13):** Restricted inherited secrets in child process environments and validated foreign MCP executable/configuration paths.
+
+### Changed
+- **Dynamic catalog & strict schema validation (Group 5):** Added Draft 2020-12 JSON Schema argument validation after alias normalization (supporting `additionalProperties` as `true`, schema object, or `false`/omitted strict default), `_IN_MEMORY_CACHE_LOCK` synchronization, defensive `deepcopy()` copies at catalog boundaries, safe debug logging for disk cache write errors, `search_tools` pagination, typed tool payloads (`TypedDict`), updated discovery tool counts, and standardized error envelopes (`core/errors.py`).
+- **Focused tool consolidation (Group 6):**
+  - Made `db.schema_overview(detail="summary" | "compact")` canonical while retaining `db.compact_schema_overview` as a deprecated thin wrapper (`max_tables=80` default and exact legacy response keys).
+  - Made `word.find_text` canonical while retaining `word.search_word_document` as a deprecated thin wrapper preserving legacy `Paragraph #N`/`style`/full `text`, `Table N, Row N, Col N`, `Section N Header/Footer` locations, nested-table coverage, additive anchor fields, and graceful error handling on reload failure.
+  - Cross-referenced `excel.preview_sheet`, `excel.read_range`, and `excel.query_rows` docstrings (kept separate by design).
+- **Word & DB test alignment:** Updated `test_gateway_tool_permissions.py` to count `async def` tools (`137` safe + `148` mutating = `285`), updated `test_cli.py` discovery counts (`explorer=25`, `db=37`, `terminal=11`), updated tunnel CORS tests for explicit allowlist semantics, and added `Upgrade-Insecure-Requests: 1` redirect regression coverage.
+
+### Performance
+- **Database connection pooling & session reset (PERF-01):** Added pooled connection reuse with opt-out (`MWS_DB_POOL_DISABLE`). PostgreSQL connections execute `DISCARD ALL; RESET ROLE;` on release (physically closing on any reset failure); MySQL connections without driver-supported full session reset (e.g. `pymysql`) and failed `lock_wait_timeout` restorations are physically closed rather than pooled.
+- **Excel SQLite views (PERF-02):** Replaced duplicate DataFrame table copies with SQLite views while preserving alias compatibility.
+- **Expanded parallel execution (PERF-03):** Enabled safe concurrent execution for non-COM, non-file-output tools while keeping stateful/COM operations serialized.
+- **Async RAG crawler & explicit browser setup (PERF-04, PERF-05):** Converted the RAG crawl tool to `async def` to eliminate event-loop deadlocks and removed implicit Playwright browser installation at runtime.
+
+### Deprecated
+- **`db.compact_schema_overview`** → Use **`db.schema_overview(detail="compact")`** instead. Removal target: **`1.0.0`** (minimum 90-day notice; extended if usage telemetry shows active callers).
+- **`word.search_word_document`** → Use **`word.find_text`** instead. Removal target: **`1.0.0`** (minimum 90-day notice; extended if usage telemetry shows active callers).
+
+### Removed
+- **`db.backup_capabilities`:** Removed from `mcp-win-stdio-db`, `SAFE_READ_TOOLS`, `discovery.py`, and permission audit tests (bringing `db` from 38 to 37 tools, child tools from 268 to 267, and total registered tools from 286 to 285).
+
+### Migration Notes
+- **New environment variables:**
+  - `MWS_EXPLORER_ALLOWED_ROOTS` — optional explicit allowed roots for Explorer operations (invalid/unreadable configuration fails closed).
+  - `MWS_TUNNEL_ALLOWED_ORIGINS` — comma-separated explicit CORS origin allowlist for `mws tunnel` (wildcard `*` is no longer permitted).
+  - `MWS_DB_POOL_DISABLE` — set to disable DB connection pooling.
+- **Breaking-behavior hardening to verify before upgrading:**
+  - Browser clients calling `mws tunnel` cross-origin must configure `MWS_TUNNEL_ALLOWED_ORIGINS`.
+  - PostgreSQL read-only queries in `excel-db` require canonical `pg_catalog.` qualification for built-in functions and built-in types only.
+  - `excel-db` Python execution requires a verified isolation backend and fails closed otherwise.
+  - Existing direct TLS private keys (e.g. `~/.mcp-win-stdio/certs/direct_key.pem`) must have non-inherited owner/SYSTEM/Administrators DACLs before direct HTTPS tunnel startup.
+
+### Known Verification Limitations
+- **SEC-03 (Python sandbox):** Live OS-level sandbox execution (AppContainer on Windows / Docker with pre-cached `pandas`+`numpy`) has not been demonstrated on the release host; execution remains fail-closed.
+- **SEC-07 (RAG proxy):** Verified live with system Google Chrome (`HeadlessChrome/159.0.0.0`) over loopback fake DNS/upstream servers (including HTTPS `CONNECT` TLS tunneling, 407 auth, DNS rebinding, redirects, and subresources). Playwright-bundled Chromium and public-Internet HTTPS targets remain unverified.
+- **Outstanding live integration checks:** PostgreSQL `DISCARD ALL; RESET ROLE;` under `ALTER ROLE/DATABASE SET role`, MySQL/MariaDB live pooling/quoting, live SSH execution across remote shells, and live external MCP server spawning.
+
 ## [0.6.3] - 2026-12-29
 
 ### Added

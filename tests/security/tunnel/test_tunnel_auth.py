@@ -254,6 +254,7 @@ def test_tunnel_manager_request_scoped_middleware_configuration():
                 auth_provider=mgr.auth_provider,
                 permission_mode="read_only",
                 scope_filter=mgr.scope_filter,
+                allowed_origins=(),
             )
         finally:
             mgr.stop()
@@ -356,29 +357,44 @@ def test_bearer_middleware_401_challenge_and_cors_headers():
 
     prov = BearerAuthProvider(token="super_secret_bearer_xyz")
     app = Starlette(routes=[Route("/mcp", lambda r: JSONResponse({"ok": True}), methods=["GET", "POST"])])
-    app.add_middleware(TunnelAuthMiddleware, auth_provider=prov, permission_mode="read_only")
+    app.add_middleware(
+        TunnelAuthMiddleware,
+        auth_provider=prov,
+        permission_mode="read_only",
+        allowed_origins=("https://app.example.com",),
+    )
 
     with TestClient(app) as client:
-        # Missing credentials
+        # Missing credentials without Origin -> no CORS headers leaked
         r_missing = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         assert r_missing.status_code == 401
         assert r_missing.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
-        assert r_missing.headers.get("access-control-allow-origin") == "*"
-        assert "WWW-Authenticate" in r_missing.headers.get("access-control-expose-headers", "")
+        assert r_missing.headers.get("access-control-allow-origin") is None
+        assert r_missing.headers.get("access-control-expose-headers") is None
 
-        # Invalid credentials
+        # Missing credentials with explicitly allowlisted Origin -> echoes Origin + expose header
+        r_allowed = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            headers={"Origin": "https://app.example.com"},
+        )
+        assert r_allowed.status_code == 401
+        assert r_allowed.headers.get("www-authenticate") == 'Bearer realm="mcp-win-stdio"'
+        assert r_allowed.headers.get("access-control-allow-origin") == "https://app.example.com"
+        assert "WWW-Authenticate" in r_allowed.headers.get("access-control-expose-headers", "")
+
+        # Invalid credentials with disallowed Origin -> no CORS grant
         r_invalid = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
-            headers={"Authorization": "Bearer wrong_token"},
+            headers={"Authorization": "Bearer wrong_token", "Origin": "https://evil.example.com"},
         )
         assert r_invalid.status_code == 401
         www_invalid = r_invalid.headers.get("www-authenticate", "")
         assert 'error="invalid_token"' in www_invalid
         assert "super_secret_bearer_xyz" not in r_invalid.text
         assert "super_secret_bearer_xyz" not in www_invalid
-        assert r_invalid.headers.get("access-control-allow-origin") == "*"
-        assert "WWW-Authenticate" in r_invalid.headers.get("access-control-expose-headers", "")
+        assert r_invalid.headers.get("access-control-allow-origin") is None
 
         # Valid credentials succeed
         r_ok = client.post(

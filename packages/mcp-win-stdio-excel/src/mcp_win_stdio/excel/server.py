@@ -14,7 +14,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Union
 
 import openpyxl
 import openpyxl.utils
@@ -58,7 +58,7 @@ _MAX_EXPR_LENGTH = 1000
 _MAX_EXPR_NODES = 128
 _MAX_EXPONENT = 100
 
-_SAFE_BINOPS = {
+_SAFE_BINOPS: Dict[type[ast.operator], Callable[[Any, Any], Any]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
@@ -70,7 +70,7 @@ _SAFE_BINOPS = {
     ast.BitXor: operator.xor,
 }
 
-_SAFE_CMPOPS = {
+_SAFE_CMPOPS: Dict[type[ast.cmpop], Callable[[Any, Any], Any]] = {
     ast.Eq: operator.eq,
     ast.NotEq: operator.ne,
     ast.Lt: operator.lt,

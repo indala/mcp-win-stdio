@@ -65,7 +65,6 @@ class TestSEC09PermissionsReconciliation:
     @pytest.mark.parametrize(
         ("server", "tool"),
         [
-            ("db", "backup_capabilities"),
             ("explorer", "get_imports"),
             ("explorer", "get_dependents"),
             ("explorer", "find_references"),

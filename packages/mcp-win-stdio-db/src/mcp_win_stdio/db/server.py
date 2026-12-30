@@ -6488,55 +6488,6 @@ def _detect_dump_format(fpath: Path, requested: Optional[str] = None) -> str:
 
 
 @mcp.tool()
-def backup_capabilities(
-    connection: Optional[str] = None,
-    server: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Report detected backup/restore capabilities, native CLI tools, supported formats,
-    and driver fallback availability without running any backup or modifying data.
-    """
-    tools = {
-        name: shutil.which(name)
-        for name in ("pg_dump", "pg_restore", "psql", "mysqldump", "mysql")
-    }
-    capabilities: Dict[str, Any] = {
-        "native_tools": {k: {"available": v is not None, "path": v} for k, v in tools.items()},
-        "engines": {
-            "postgres": {
-                "supported_formats": ["plain", "custom", "directory"],
-                "native_dump_available": tools["pg_dump"] is not None,
-                "native_restore_plain_available": tools["psql"] is not None,
-                "native_restore_archive_available": tools["pg_restore"] is not None,
-                "driver_fallback": False,
-            },
-            "mysql": {
-                "supported_formats": ["sql"],
-                "native_dump_available": tools["mysqldump"] is not None,
-                "native_restore_available": tools["mysql"] is not None,
-                "driver_fallback": False,
-                "credential_handling": "defaults-extra-file (no password on argv)",
-            },
-            "sqlite": {
-                "supported_formats": ["sqlite"],
-                "native_dump_available": True,
-                "driver_fallback": True,
-                "notes": "Uses Python sqlite3 online backup API (no external CLI required).",
-            },
-        },
-    }
-    if connection or server:
-        try:
-            info = _get_connection(_resolve_conn(connection, server))
-            capabilities["connection"] = info.get("name")
-            capabilities["engine"] = info.get("engine")
-            capabilities["database"] = info.get("database")
-        except Exception as e:
-            capabilities["connection_error"] = str(e)
-    return capabilities
-
-
-@mcp.tool()
 def dump_database(
     database: Optional[str] = None,
     output_path: Optional[str] = None,

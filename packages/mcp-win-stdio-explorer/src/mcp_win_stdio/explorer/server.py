@@ -16,7 +16,7 @@ import stat
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Literal, NotRequired, Optional, Set, Tuple, TypedDict, Union
+from typing import Any, Dict, List, Literal, NotRequired, Optional, Set, Tuple, TypedDict, Union, cast
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -2254,7 +2254,7 @@ def edit_files(
     """
     from mcp_win_stdio.explorer.shared.project_graph import execute_edit_files
 
-    return execute_edit_files(edits=edits, dry_run=dry_run)
+    return execute_edit_files(edits=cast(Any, edits), dry_run=dry_run)
 
 
 @mcp.tool()

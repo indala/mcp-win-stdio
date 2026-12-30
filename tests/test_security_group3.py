@@ -443,6 +443,57 @@ class TestSEC07RAGCrawlerSSRF:
             await proxy.stop()
 
     @pytest.mark.anyio
+    async def test_dns_pinned_proxy_blocks_plain_http_cross_origin_redirect_with_upgrade_insecure_requests(self) -> None:
+        """Plain HTTP navigations omit Sec-Fetch-* in Chromium; Upgrade-Insecure-Requests: 1 enforces origin."""
+        approved_ip = "93.184.216.34"
+        dialed: list[tuple[str, int]] = []
+
+        async def fake_connector(ip: str, port: int):
+            dialed.append((ip, port))
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                b"HTTP/1.1 302 Found\r\n"
+                b"Location: http://other.example.com/elsewhere\r\n"
+                b"Content-Length: 0\r\n\r\n"
+            )
+            reader.feed_eof()
+            writer = MagicMock()
+            writer.write = MagicMock()
+            writer.drain = AsyncMock()
+            writer.close = MagicMock()
+            writer.wait_closed = AsyncMock()
+            writer.can_write_eof = MagicMock(return_value=False)
+            return reader, writer
+
+        def fake_dns(host: str, port: int, **kwargs: object) -> list[tuple]:
+            ip = approved_ip if host == "docs.example.com" else "93.184.216.35"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        proxy = rag_crawler.DNSPinnedEgressProxy(
+            allowed_origin=("docs.example.com", 80),
+            require_auth=False,
+            connector=fake_connector,
+            dns_resolver=fake_dns,
+        )
+        await proxy.start()
+        try:
+            assert proxy.port is not None
+            r, w = await asyncio.open_connection("127.0.0.1", proxy.port)
+            w.write(
+                b"GET http://docs.example.com/redir-cross HTTP/1.1\r\n"
+                b"Host: docs.example.com\r\n"
+                b"Upgrade-Insecure-Requests: 1\r\n\r\n"
+            )
+            await w.drain()
+            resp = await r.read()
+            w.close()
+            await w.wait_closed()
+            assert b"403 Forbidden" in resp
+            assert dialed == [(approved_ip, 80)]
+        finally:
+            await proxy.stop()
+
+    @pytest.mark.anyio
     async def test_crawl_fails_closed_if_proxy_cannot_start_and_passes_hardened_launch_args(self) -> None:
         public_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
         with (

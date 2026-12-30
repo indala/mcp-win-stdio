@@ -33,7 +33,6 @@ SAFE_READ_TOOLS: Set[Tuple[str, str]] = {
     # db
     ("db", "analyze_table_indexes"),
     ("db", "audit_database_health"),
-    ("db", "backup_capabilities"),
     ("db", "compact_schema_overview"),
     ("db", "compare_schemas"),
     ("db", "describe_table"),

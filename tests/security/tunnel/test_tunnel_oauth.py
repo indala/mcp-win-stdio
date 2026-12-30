@@ -114,7 +114,7 @@ def test_oauth_discovery_endpoints():
         ):
             r_res = client.get(prm_path)
             assert r_res.status_code == 200
-            assert r_res.headers.get("access-control-allow-origin") == "*"
+            assert r_res.headers.get("access-control-allow-origin") is None
             data_res = r_res.json()
             assert data_res["resource"] == "https://mws-test.trycloudflare.com/mcp"
             assert data_res["authorization_servers"] == ["https://mws-test.trycloudflare.com"]
@@ -570,7 +570,7 @@ def test_oauth_unauthenticated_mcp_returns_401_with_www_authenticate():
         www_auth = res.headers.get("www-authenticate", "")
         assert 'Bearer realm="mcp-win-stdio"' in www_auth
         assert 'resource_metadata="https://tunnel.trycloudflare.com/.well-known/oauth-protected-resource/mcp"' in www_auth
-        assert res.headers.get("access-control-allow-origin") == "*"
+        assert res.headers.get("access-control-allow-origin") is None
         assert "WWW-Authenticate" in res.headers.get("access-control-expose-headers", "")
 
         # Verify the advertised RFC 9728 path-suffixed resource_metadata URL is reachable without authentication
@@ -626,20 +626,30 @@ def test_oauth_cors_preflight_and_headers():
     Verify OPTIONS preflight on OAuth endpoints and Access-Control-Allow-Origin headers.
     """
     provider = OAuthProvider(permission_mode="read_only", public_url="https://tunnel.trycloudflare.com")
-    app = TunnelAuthMiddleware(mcp.streamable_http_app(), auth_provider=provider, permission_mode="read_only")
+    app = TunnelAuthMiddleware(
+        mcp.streamable_http_app(),
+        auth_provider=provider,
+        permission_mode="read_only",
+        allowed_origins=("https://app.example.com",),
+    )
 
     with TestClient(app) as client:
-        # Preflight OPTIONS request
-        opts_res = client.options("/oauth/token")
+        # Disallowed or missing-origin preflight is rejected (no wildcard CORS)
+        denied_res = client.options("/oauth/token")
+        assert denied_res.status_code == 403
+        assert denied_res.headers.get("access-control-allow-origin") is None
+
+        # Explicitly allowlisted Origin succeeds
+        opts_res = client.options("/oauth/token", headers={"Origin": "https://app.example.com"})
         assert opts_res.status_code == 204
-        assert opts_res.headers.get("access-control-allow-origin") == "*"
+        assert opts_res.headers.get("access-control-allow-origin") == "https://app.example.com"
         assert "POST" in opts_res.headers.get("access-control-allow-methods", "")
         assert "Authorization" in opts_res.headers.get("access-control-allow-headers", "")
 
-        # Revoke endpoint CORS
-        opts_rev = client.options("/oauth/revoke")
+        # Revoke endpoint CORS with explicit Origin
+        opts_rev = client.options("/oauth/revoke", headers={"Origin": "https://app.example.com"})
         assert opts_rev.status_code == 204
-        assert opts_rev.headers.get("access-control-allow-origin") == "*"
+        assert opts_rev.headers.get("access-control-allow-origin") == "https://app.example.com"
 
 
 def test_oauth_token_requires_client_id_and_secure_revocation():
@@ -677,7 +687,7 @@ def test_oauth_token_requires_client_id_and_secure_revocation():
         })
         assert token_missing_client.status_code == 400
         assert token_missing_client.json()["error"] == "invalid_grant"
-        assert token_missing_client.headers.get("access-control-allow-origin") == "*"
+        assert token_missing_client.headers.get("access-control-allow-origin") is None
 
         # 2. Re-mint authorization code for successful exchange
         verifier2, challenge2 = _generate_pkce_pair()
@@ -698,7 +708,7 @@ def test_oauth_token_requires_client_id_and_secure_revocation():
             "code_verifier": verifier2,
         })
         assert token_res.status_code == 200
-        assert token_res.headers.get("access-control-allow-origin") == "*"
+        assert token_res.headers.get("access-control-allow-origin") is None
         valid_token = token_res.json()["access_token"]
 
         # 3. Unauthenticated/forged token revocation attempt
@@ -706,7 +716,7 @@ def test_oauth_token_requires_client_id_and_secure_revocation():
         fake_token = f"{fake_payload}.invalid_signature"
         rev_fake = client.post("/oauth/revoke", data={"token": fake_token})
         assert rev_fake.status_code == 200
-        assert rev_fake.headers.get("access-control-allow-origin") == "*"
+        assert rev_fake.headers.get("access-control-allow-origin") is None
         # Ensure fake jti was NOT added to _revoked_tokens
         assert "attacker_fake_jti" not in provider._revoked_tokens
 

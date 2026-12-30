@@ -523,6 +523,8 @@ class DNSPinnedEgressProxy:
                 is_nav = True
             elif low == "sec-fetch-dest" and val.lower() in ("document", "iframe", "frame"):
                 is_nav = True
+            elif low == "upgrade-insecure-requests" and val.strip() == "1":
+                is_nav = True
             elif low == "content-length":
                 try:
                     content_length = int(val)
