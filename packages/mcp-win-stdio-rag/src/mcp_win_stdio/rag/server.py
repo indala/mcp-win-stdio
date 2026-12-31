@@ -193,7 +193,7 @@ def index_local_codebase(
 ) -> str:
     """
     Incrementally index a local repository workspace using Next.js-style Content-Addressable SHA-256 Caching.
-    Skips unchanged files in 0ms, re-indexes only modified files, and prunes deleted files.
+    Skips unchanged files via hash cache, re-indexes only modified files, and prunes deleted files.
 
     Args:
         project_path: Path to the local workspace folder (default: current directory '.').

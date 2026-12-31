@@ -2,7 +2,7 @@
 """
 Unified Git & GitHub MCP Server for mcp-win-stdio.
 Combines local Git repository management with remote GitHub CLI (gh) operations,
-providing seamless repository switching, bookmark alias resolution, hybrid synergy workflows,
+providing seamless repository switching, bookmark alias resolution, composite workflows,
 token-safe truncation, Windows CRLF filtering, and tiered fallback guidance.
 """
 
@@ -561,7 +561,7 @@ def git_init(
 
 
 # ==============================================================================
-# 2. Hybrid Synergy Tools (Git + GH Combined)
+# 2. Composite Workflow Tools (Git + GH Combined)
 # ==============================================================================
 
 

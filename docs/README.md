@@ -1,6 +1,6 @@
 # `mcp-win-stdio` Documentation
 
-New to MWS? Start with the [main README](../README.md) for the quick install, or open the interactive dual-view [Documentation Website](https://mcp-win-stdio.vercel.app/docs) (**User View** terminal simulators + **Agent View** CLI flags, JSON schemas, and exit codes).
+New to MWS? Start with the [main README](../README.md) for the quick install, or open the [Documentation Website](https://mcp-win-stdio.vercel.app/docs) for interactive terminal simulators, CLI flags, and the searchable tools catalog.
 
 ## Interactive Documentation (Primary Guides)
 
@@ -41,4 +41,4 @@ Copy these Markdown templates when adding user-facing docs:
 
 - [Advanced tool workflows and ideas](./mws-advanced-tool-ideas.md)
 - [Deep audit notes](./deep-audit.md)
-- [Pre-publish verification checklist](./pre-publish-audit.md)
+- [Pre-publish verification audit (v0.5.5 historical)](./pre-publish-audit.md)

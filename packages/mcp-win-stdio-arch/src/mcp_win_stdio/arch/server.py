@@ -1,5 +1,5 @@
 """
-Server definition for mcp-win-stdio-arch (FastMCP)
+Architecture Knowledge Graph MCP Server — full-stack blueprints, tracing, impact analysis, and ERDs.
 Part of mcp-win-stdio.
 """
 

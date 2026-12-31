@@ -7,7 +7,7 @@ EXCEL_DB_GUIDE = """
 # EXCEL-DB MCP (HIGH-SPEED PIPELINES & RECONCILIATION) - USER GUIDE
 # ================================================================
 
-The Excel-DB MCP server provides 9 specialized tools for zero-context streaming,
+The Excel-DB MCP server provides 11 specialized tools for out-of-band streaming,
 cross-source SQL queries, automated master dataset reconciliation, and transactional
 database migrations between Microsoft Excel and relational databases (PostgreSQL, MySQL, SQLite).
 
@@ -56,7 +56,7 @@ database migrations between Microsoft Excel and relational databases (PostgreSQL
   "Run sync_master_to_db with dry_run=True first to verify foreign keys and check constraint violations.
    Only rerun with dry_run=False after inspecting the dry-run summary."
 
-* Zero-Context Streaming for Large Datasets:
+* Out-of-Band Streaming for Large Datasets:
   "Never load 50,000 rows into prompt context. Always use db_to_excel_stream to pipe query results directly into Excel."
 # ================================================================
 """

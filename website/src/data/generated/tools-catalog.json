@@ -195,12 +195,12 @@
           ]
         },
         {
-          "name": "Synergy Workflows",
+          "name": "Composite Workflows",
           "summary": "",
           "tools": [
             {
               "name": "repo_overview",
-              "note": "Consolidated 360° health combining branch state, commit ahead/behind, open pull request, and active GitHub Actions runs"
+              "note": "Consolidated repository overview combining branch state, commit ahead/behind, open pull request, and active GitHub Actions runs"
             },
             {
               "name": "pr_quickstart",
@@ -1131,12 +1131,12 @@
           ]
         },
         {
-          "name": "Instant Diagnostic Querying",
-          "summary": "`get_tsc_errors` (0ms in-memory cache), `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.",
+          "name": "Cached Diagnostic Querying",
+          "summary": "`get_tsc_errors` (in-memory diagnostic cache), `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.",
           "tools": [
             {
               "name": "get_tsc_errors",
-              "note": "0ms in-memory cache"
+              "note": "in-memory diagnostic cache"
             },
             {
               "name": "get_file_errors",
@@ -1253,16 +1253,16 @@
     {
       "slug": "excel-db",
       "pkg": "mcp-win-stdio-excel-db",
-      "title": "Excel & DB Power Engine MCP",
+      "title": "Excel & DB Pipeline MCP",
       "declaredTools": 11,
       "categories": [
         {
-          "name": "Zero-Context Streaming",
-          "summary": "`db_to_excel_stream` (streams millions of database rows directly to Excel without loading data into the LLM context window).",
+          "name": "Out-of-Band Streaming",
+          "summary": "`db_to_excel_stream` (streams large database result sets directly to Excel without loading rows into the LLM context window).",
           "tools": [
             {
               "name": "db_to_excel_stream",
-              "note": "streams millions of database rows directly to Excel without loading data into the LLM context window"
+              "note": "streams large database result sets directly to Excel without loading rows into the LLM context window"
             }
           ]
         },

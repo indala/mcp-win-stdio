@@ -22,7 +22,7 @@
 
 ### `pip --version` & `pip --help`
 
-Snapshot: `pip 26.3 from C:\Users\admin\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\pip (python 3.14)`
+Snapshot: `pip 26.3 from %LOCALAPPDATA%\Python\pythoncore-3.14-64\Lib\site-packages\pip (python 3.14)`
 
 ```text
 Usage:   

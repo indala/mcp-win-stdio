@@ -1,6 +1,6 @@
 # mcp-win-stdio-excel-db
 
-High-Performance Power Pipeline Model Context Protocol (MCP) Server combining SQL Databases and Excel Spreadsheets: **11 tools** for high-volume streaming, in-memory cross-joins, and automated reconciliation.
+High-throughput data pipeline Model Context Protocol (MCP) Server combining SQL Databases and Excel Spreadsheets: **11 tools** for out-of-band streaming, in-memory cross-joins, and automated reconciliation.
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 

@@ -491,16 +491,16 @@ identity fields or shared mutable authorization state.
 
 ## 16. Built-in child-server portfolio
 
-The repository documents 11 independently packaged child servers, with 253
+The repository documents 11 independently packaged child servers, with 267
 built-in tools in the documented inventory. The inventory excludes the 18 MWS
 gateway meta-tools and any foreign MCP tools. Counts may change as packages
 evolve; the live catalog is authoritative for a running installation.
 
 | Distribution / server | Documented tools | Architectural role and capability families |
 |---|---:|---|
-| `mcp-win-stdio-terminal` | 6 | Session-isolated local command execution, supported shells, environment handling, and workspace aliases. |
+| `mcp-win-stdio-terminal` | 11 | Session-isolated local command execution, supported shells, environment handling, workspace aliases, and managed persistent process sessions. |
 | `mcp-win-stdio-git` | 46 | Local Git lifecycle, repository aliases/bookmarks, history/diff/branch/stash operations, and GitHub CLI workflows for PRs, issues, releases, and Actions. |
-| `mcp-win-stdio-explorer` | 16 | Filesystem/code discovery, token-safe directory trees, AST outlines, search, and targeted edits. |
+| `mcp-win-stdio-explorer` | 25 | Filesystem/code discovery, token-safe directory trees, AST outlines, search, project dependency graph, and atomic multi-file refactoring. |
 | `mcp-win-stdio-excel` | 45 | Workbook inspection and querying, transformations, formatting, formulas, reconciliation, and optional Excel COM automation. |
 | `mcp-win-stdio-word` | 30 | Word document creation/formatting, typography and geometry, tables/templates, and optional Office/PDF automation. |
 | `mcp-win-stdio-db` | 37 | PostgreSQL/MySQL connections, schema inspection/diffs, guarded query execution, diagnostics, administration, import/export, and backups. |

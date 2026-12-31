@@ -2,7 +2,7 @@
 """
 TypeScript Diagnostic Watcher MCP Server (Python Edition).
 Runs background tsc compiler watchers for target projects, maintaining an in-memory
-diagnostic cache for instantaneous (0ms latency) TypeScript error inspection.
+diagnostic cache for fast cached TypeScript error inspection.
 """
 
 import atexit
@@ -1160,7 +1160,7 @@ def get_tsc_errors(
     wait_timeout: float = 45.0,
 ) -> Dict[str, Any]:
     """
-    Get active TypeScript compiler errors across watched projects (0ms latency from memory cache).
+    Get active TypeScript compiler errors across watched projects (fast cached read from memory).
     Features automatic context window protection, pagination, error code filtering, token-safe message truncation,
     and automatic synchronization if an initial compilation pass is in progress.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-High-Performance Excel & DB Power Engine MCP Server.
+High-throughput Excel & DB Pipeline MCP Server.
 Part of mcp-win-stdio.
 """
 

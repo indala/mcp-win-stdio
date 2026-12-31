@@ -139,7 +139,7 @@ def print_git_guide() -> None:
     print("   * gh_issue_list        : List repository issues with label/state filters")
     print("   * gh_run_status        : Inspect recent GitHub Actions workflow runs")
     print("   * gh_gist_create       : Share code snippets via GitHub Gists")
-    print("\n Hybrid Synergy Workflows:")
+    print("\n Composite Workflows:")
     print("   * pr_quickstart        : Stage -> Commit -> Push -> Create PR via 'gh pr create'")
     print("   * issue_start_work     : Fetch issue from GitHub -> Checkout feature branch locally")
 

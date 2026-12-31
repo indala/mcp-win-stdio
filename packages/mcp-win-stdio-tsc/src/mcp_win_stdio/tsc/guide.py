@@ -11,7 +11,7 @@ def print_guide() -> None:
 
 Description:
   Background TypeScript compiler watcher maintaining an in-memory diagnostic cache
-  for instant (0ms latency) TypeScript error checking across multi-tsconfig projects.
+  for fast cached TypeScript error checking across multi-tsconfig projects.
 
 Safety & Standby Architecture:
   * Zero Admin/AppData default crawling: If TSC_WATCH_DIR is not explicitly set,
@@ -42,7 +42,7 @@ Available Tools (12 Tools):
     - Args: project (str), stop_watcher (bool)
 
 5.  get_tsc_errors
-    - Returns active TypeScript compilation errors from cache (0ms latency).
+    - Returns active TypeScript compilation errors from memory cache.
     - Context-window protected, paginated, and token-safe.
     - Optional filters: project_path (alias or path), tsconfig_path (str), error_code (str)
 

@@ -16,9 +16,9 @@ const BANNER_ROWS = [
   { name: "git", status: "Installed", tools: String(COUNTS.git ?? 46), desc: `${COUNTS.git ?? 46} tools: Local Git init/remotes/...` },
   { name: "ssh", status: "Not installed", tools: String(COUNTS.ssh ?? 34), desc: `${COUNTS.ssh ?? 34} tools: multi-host pooling, SSH...` },
   { name: "rag", status: "Not installed", tools: String(COUNTS.rag ?? 11), desc: `${COUNTS.rag ?? 11} tools: web crawling, increment...` },
-  { name: "excel-db", status: "Not installed", tools: String(COUNTS["excel-db"] ?? 11), desc: `${COUNTS["excel-db"] ?? 11} tools: zero-context DB-to-Exce...` },
+  { name: "excel-db", status: "Not installed", tools: String(COUNTS["excel-db"] ?? 11), desc: `${COUNTS["excel-db"] ?? 11} tools: out-of-band DB-to-Exce...` },
   { name: "arch", status: "Installed", tools: String(COUNTS.arch ?? 5), desc: `${COUNTS.arch ?? 5} tools: vertical full-stack blue...` },
-  { name: "terminal", status: "Installed", tools: String(COUNTS.terminal ?? 6), desc: `${COUNTS.terminal ?? 6} tools: session-isolated termina...` },
+  { name: "terminal", status: "Installed", tools: String(COUNTS.terminal ?? 11), desc: `${COUNTS.terminal ?? 11} tools: session-isolated termina...` },
   { name: "server", status: "Installed", tools: "18", desc: "18 meta-tools: Unified on-demand ..." },
 ];
 

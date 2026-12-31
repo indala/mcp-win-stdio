@@ -18,16 +18,16 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 
 | Package | Standalone PyPI Distribution | Tools | Domain |
 | :--- | :--- | :---: | :--- |
-| **mws Server / Hub** | `mcp-win-stdio` | 18 (gateway) | Anti-bloat dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
+| **mws Server / Hub** | `mcp-win-stdio` | 18 (gateway) | On-demand dynamic tool router, engineering planner, evidence reporting, workflow engine, and tunnel bridge |
 | **Git & GitHub** | `mcp-win-stdio-git` | 46 | Local repository operations, bookmarks, diffs, and GitHub CLI workflows |
-| **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, COM automation |
+| **Excel** | `mcp-win-stdio-excel` | 45 | Pandas querying, cell formatting, formulas, fuzzy reconciliation, live desktop COM automation |
 | **Database** | `mcp-win-stdio-db` | 37 | PostgreSQL & MySQL connection pooling, schema diffs, index audits, safe queries |
 | **SSH** | `mcp-win-stdio-ssh` | 34 | Multi-host connection pool, PTY terminal sessions, background jobs, SFTP |
 | **Word** | `mcp-win-stdio-word` | 30 | Multi-unit geometry, typography, tables, stable anchors, run-preserving edits, atomic transactions, template filling, COM PDF export |
 | **Explorer** | `mcp-win-stdio-explorer` | 25 | Token-safe navigation, code intelligence, project dependency graph, safe multi-file refactoring |
-| **TypeScript** | `mcp-win-stdio-tsc` | 12 | 0ms in-memory cache, multi-project watchers, actionable diagnostic fixes |
+| **TypeScript** | `mcp-win-stdio-tsc` | 12 | In-memory diagnostic cache, multi-project watchers, actionable diagnostic fixes |
 | **RAG** | `mcp-win-stdio-rag` | 11 | Web crawling, local & remote repository indexing, hybrid BM25 + TF-IDF search |
-| **Excel & DB** | `mcp-win-stdio-excel-db` | 11 | Zero-context streaming from DB to Excel, chunked upserts, cross-source joins |
+| **Excel & DB** | `mcp-win-stdio-excel-db` | 11 | Out-of-band DB-to-Excel streaming, chunked upserts, cross-source joins |
 | **Arch** | `mcp-win-stdio-arch` | 5 | Vertical full-stack blueprint flowcharts, execution tracing, ERD diagrams |
 | **Terminal** | `mcp-win-stdio-terminal` | 11 | Session-isolated command execution, workspace aliases, and managed persistent process sessions |
 
@@ -38,8 +38,8 @@ Start with this tool for cross-layer audits, bug investigations, security/perfor
 ### 1. Git & GitHub MCP (`mcp-win-stdio-git`) — 46 Tools
 * **Local Git Management**: `git_init`, `git_remote`, `git_restore`, `use_repo`, `list_repos`, `add_repo`, `remove_repo`, `rename_alias`, `git_status`, `git_diff`, `git_log`, `git_commit`, `git_branch`, `git_stash`, `git_sync`, `git_blame`, `git_reset`, `git_tag`, `git_grep`, `git_worktree`, `git_config`, `git_conflict_resolve`, `git_cherry_pick`, `git_clean_untracked`.
 * **GitHub CLI Integration (`gh`)**: `gh_auth_status`, `gh_switch_account`, `gh_pr_list`, `gh_pr_view`, `gh_pr_diff`, `gh_pr_checkout`, `gh_pr_action`, `gh_pr_checks`, `gh_pr_review_comments`, `gh_release_list`, `gh_release_create`, `gh_issue_list`, `gh_issue_view`, `gh_issue_create`, `gh_issue_comment`, `gh_run_status`, `gh_gist_create`, `gh_search`, `gh_api`.
-* **Synergy Workflows**:
-  * `repo_overview`: Consolidated 360° health combining branch state, commit ahead/behind, open pull request, and active GitHub Actions runs.
+* **Composite Workflows**:
+  * `repo_overview`: Consolidated repository overview combining branch state, commit ahead/behind, open pull request, and active GitHub Actions runs.
   * `pr_quickstart`: Stage, commit, push, and open PR in one turn.
   * `issue_start_work`: Fetches issue metadata and branches cleanly to `feature/<id>-<slug>`.
 
@@ -82,7 +82,7 @@ Explorer file tools accept explicit host paths; the active workspace context is 
 
 ### 7. TypeScript Diagnostic Watcher MCP (`mcp-win-stdio-tsc`) — 12 Tools
 * **Dynamic Multi-Project Registry**: `list_projects`, `use_project`, `add_project`, `remove_project`.
-* **Instant Diagnostic Querying**: `get_tsc_errors` (0ms in-memory cache), `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.
+* **Cached Diagnostic Querying**: `get_tsc_errors` (in-memory diagnostic cache), `get_file_errors`, `get_error_summary`, `get_error_category_breakdown`, `suggest_error_fixes`.
 * **Compiler Watchers**: `list_watched_projects`, `watch_project`, `restart_tsc_watcher`.
 
 ### 8. RAG Knowledge Base MCP (`mcp-win-stdio-rag`) — 11 Tools
@@ -90,8 +90,8 @@ Explorer file tools accept explicit host paths; the active workspace context is 
 * **Hybrid Search & Retrieval**: `query_knowledge_base` (hybrid BM25 + TF-IDF semantic retrieval), `find_related_chunks`, `get_chunk_context`, `get_knowledge_tree`.
 * **Lifecycle & Maintenance**: `list_rag_collections`, `rag_status`, `delete_rag_collection`, `prune_rag_cache`.
 
-### 9. Excel & DB Power Engine MCP (`mcp-win-stdio-excel-db`) — 11 Tools
-* **Zero-Context Streaming**: `db_to_excel_stream` (streams millions of database rows directly to Excel without loading data into the LLM context window).
+### 9. Excel & DB Pipeline MCP (`mcp-win-stdio-excel-db`) — 11 Tools
+* **Out-of-Band Streaming**: `db_to_excel_stream` (streams large database result sets directly to Excel without loading rows into the LLM context window).
 * **Chunked Batch Upserting**: `excel_to_db_upsert` (bulk-inserts Excel data into PostgreSQL or MySQL with validation).
 * **Federated Cross-Joins**: `query_unified_sources` (in-memory SQLite join across an SQL database table and an Excel sheet).
 * **Master Reconciliation**: `reconcile_db_vs_excel`, `compare_master_datasets`, `generate_master_migration_plan`, `sync_master_to_db`, `generate_multi_table_migration_plan`, `sync_multi_table_to_db`, `py_template_pipeline`, `db_to_excel_template`.

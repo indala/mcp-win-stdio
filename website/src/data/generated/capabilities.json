@@ -2033,7 +2033,7 @@
       {
         "name": "apply_conditional_formatting",
         "summary": "Apply conditional formatting rules to an Excel sheet.",
-        "description": "Apply conditional formatting rules to an Excel sheet. Rule types supported: 1. 'cell_is': Highlights cells based on comparison operator - operator: 'greaterThan', 'lessThan', 'equal', 'notEqual', 'between', 'notBetween', 'greaterThanOrEqual', 'lessThanOrEqual'. - formula: e.g. [\"100\"] or [\"50\", \"100\"] for between. - fill_color: Hex color string (e.g. \"C6EFCE\" for soft green, \"FFC7CE\" for soft red). - font_color: Hex color string (e.g. \"006100\" for dark green, \"9C0006\" for dark red). - bold: Optional boolean. 2. 'color_scale': Applies 2-color or 3-color heatmap gradients. - color_scale_preset: 'green_yellow_red', 'red_yellow_green', 'green_white_red', 'red_white_green', 'blue_white_red', 'white_green', 'white_red', 'white_blue'. - color_scale: Custom dict with 'min', 'mid' (optional), 'max' hex colors (e.g. {\"min\": \"63BE7B\", \"mid\": \"FFEB84\", \"max\": \"F8696B\"}). 3. 'duplicate_values' / 'unique_values': - Highlights duplicate or unique cells in the range with fill_color/font_color. 4. 'formula': - Evaluates custom Excel formula (e.g. formula=[\"$B2>100\"] or formula=[\"ISBLANK(C2)\"]).",
+        "description": "Apply conditional formatting rules to an Excel sheet. Rule types supported: 1. 'cell_is': Highlights cells based on comparison operator - operator: 'greaterThan', 'lessThan', 'equal', 'notEqual', 'between', 'notBetween', 'greaterThanOrEqual', 'lessThanOrEqual'. - formula: e.g. [\"100\"] or [\"50\", \"100\"] for between. - fill_color: Hex color string (e.g. \"C6EFCE\" for soft green, \"FFC7CE\" for soft red). - font_color: Hex color string (e.g. \"006100\" for dark green, \"9C0006\" for dark red). - bold: Optional boolean. 2. 'color_scale': Applies 2-color or 3-color heatmap gradients. - color_scale_preset: 'green_yellow_red', 'red_yellow_green', 'green_white_red', 'red_white_green', 'blue_white_red', 'white_green', 'white_red', 'white_blue'. - color_scale: Custom dict with 'min', 'mid' (optional), 'max' hex colors (e.g. {\"min\": \"63BE7B\", \"mid\": \"FFEB84\", \"max\": \"F8696B\"}). 3. 'duplicate_values' / 'unique_values': - Highlights duplicate or unique cells in the range with fill_color/font_color. 4. 'formula': - Evaluates custom Excel formula (e.g. formula=[\"$B2>100\"] or formula=[\"ISBLANK(C2)\"]). Open-workbook compatibility: - File-engine only (no live-COM adapter). Save and close the workbook in Microsoft Excel before calling this tool, or it will fail with a clear error.",
         "parameters": [
           {
             "name": "file_path",
@@ -2151,8 +2151,8 @@
       },
       {
         "name": "batch_update_sheets",
-        "summary": "Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save. Serializes concurrent in-process edits targeting the same workbook (process-local threading.RLock; not a cross-process file lock).",
-        "description": "Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save. Serializes concurrent in-process edits targeting the same workbook (process-local threading.RLock; not a cross-process file lock). Each item in sheet_operations supports: - sheet_name: Target worksheet name or 0-based index (optional; defaults to active sheet). - updates: Optional list of cell updates (same format as update_cells). - range_writes: Optional list of {\"data\": [[...]], \"start_cell\": \"A1\", \"clear_subsequent_rows\": False}. - data / start_cell / clear_subsequent_rows: Shorthand for a single range write on that sheet.",
+        "summary": "Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save. Serializes concurrent edits targeting the same workbook across threads and MWS processes.",
+        "description": "Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save. Serializes concurrent edits targeting the same workbook across threads and MWS processes. Each item in sheet_operations supports: - sheet_name: Target worksheet name or 0-based index (optional; defaults to active sheet). - updates: Optional list of cell updates (same format as update_cells). - range_writes: Optional list of {\"data\": [[...]], \"start_cell\": \"A1\", \"clear_subsequent_rows\": False}. - data / start_cell / clear_subsequent_rows: Shorthand for a single range write on that sheet. Open-workbook compatibility: - Supported on open desktop Excel workbooks via the live COM adapter with read-back verification of created sheets, updated cells, and written ranges. - Save any pre-existing unsaved changes in Excel before calling this tool.",
         "parameters": [
           {
             "name": "file_path",
@@ -2760,8 +2760,8 @@
       },
       {
         "name": "export_to_pdf",
-        "summary": "[Windows Native Excel] Export a sheet or entire workbook to a pixel-perfect PDF using Microsoft Excel's native print engine.",
-        "description": "[Windows Native Excel] Export a sheet or entire workbook to a pixel-perfect PDF using Microsoft Excel's native print engine.",
+        "summary": "Export through Excel's native PDF engine, using the exact open workbook when available.",
+        "description": "Export through Excel's native PDF engine, using the exact open workbook when available.",
         "parameters": [
           {
             "name": "file_path",
@@ -2991,8 +2991,8 @@
       },
       {
         "name": "get_active_excel_window",
-        "summary": "[Windows Native Excel] Check if Microsoft Excel is currently open on the user's desktop. If open, returns the active workbook name, active sheet, and selected range.",
-        "description": "[Windows Native Excel] Check if Microsoft Excel is currently open on the user's desktop. If open, returns the active workbook name, active sheet, and selected range.",
+        "summary": "Inspect the running Excel instance, its open workbooks, and Protected View windows.",
+        "description": "Inspect the running Excel instance, its open workbooks, and Protected View windows.",
         "parameters": []
       },
       {
@@ -3578,8 +3578,8 @@
       },
       {
         "name": "recalculate_and_save",
-        "summary": "[Windows Native Excel] Open workbook in background Microsoft Excel, run full formula recalculation (Application.CalculateFull()), save, and close. Ensures all dynamic formulas (XLOOKUP, INDEX/MATCH, SUMIFS) are evaluated.",
-        "description": "[Windows Native Excel] Open workbook in background Microsoft Excel, run full formula recalculation (Application.CalculateFull()), save, and close. Ensures all dynamic formulas (XLOOKUP, INDEX/MATCH, SUMIFS) are evaluated.",
+        "summary": "Recalculate and save using the exact workbook in desktop Excel when open.",
+        "description": "Recalculate and save using the exact workbook in desktop Excel when open.",
         "parameters": [
           {
             "name": "file_path",
@@ -3669,8 +3669,8 @@
       },
       {
         "name": "refresh_data_and_pivots",
-        "summary": "[Windows Native Excel] Refreshes all external data connections, Power Queries, and PivotTables in the workbook using native Excel.",
-        "description": "[Windows Native Excel] Refreshes all external data connections, Power Queries, and PivotTables in the workbook using native Excel.",
+        "summary": "Refresh workbook connections and PivotTables in the exact Excel workbook session.",
+        "description": "Refresh workbook connections and PivotTables in the exact Excel workbook session.",
         "parameters": [
           {
             "name": "file_path",
@@ -3711,8 +3711,8 @@
       },
       {
         "name": "run_vba_macro",
-        "summary": "[Windows Native Excel] Run a VBA Macro in an Excel workbook (.xlsm or .xlsb).",
-        "description": "[Windows Native Excel] Run a VBA Macro in an Excel workbook (.xlsm or .xlsb).",
+        "summary": "Run a VBA macro in the exact workbook session, saving only after successful execution.",
+        "description": "Run a VBA macro in the exact workbook session, saving only after successful execution.",
         "parameters": [
           {
             "name": "file_path",
@@ -4006,7 +4006,7 @@
       {
         "name": "update_cells",
         "summary": "Update specific cell coordinates, formulas, and optional styles. Example updates: [ {\"cell\": \"B5\", \"value\": 1500, \"number_format\": \"currency\", \"font\": {\"bold\": True}}, {\"cell\": \"C5\", \"value\": \"=A5*B5\", \"fill\": \"D9E1F2\"} ]",
-        "description": "Update specific cell coordinates, formulas, and optional styles. Example updates: [ {\"cell\": \"B5\", \"value\": 1500, \"number_format\": \"currency\", \"font\": {\"bold\": True}}, {\"cell\": \"C5\", \"value\": \"=A5*B5\", \"fill\": \"D9E1F2\"} ] NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with a locked file error. Ask the user to close the workbook in Excel and retry; do NOT attempt terminal workarounds or custom Python scripts.",
+        "description": "Update specific cell coordinates, formulas, and optional styles. Example updates: [ {\"cell\": \"B5\", \"value\": 1500, \"number_format\": \"currency\", \"font\": {\"bold\": True}}, {\"cell\": \"C5\", \"value\": \"=A5*B5\", \"fill\": \"D9E1F2\"} ] NOTE: When the workbook is open in desktop Excel, MWS applies supported updates through the exact live COM workbook and saves it. Unsaved pre-existing Excel changes must be saved by the user before the operation starts.",
         "parameters": [
           {
             "name": "file_path",
@@ -4041,7 +4041,7 @@
       {
         "name": "write_range",
         "summary": "Write a 2D matrix (list of rows) into a worksheet starting at start_cell (e.g. 'A2'). Significantly faster and more token-efficient than update_cells when writing tabular rows, rebuilding entire sheets, or replacing tables.",
-        "description": "Write a 2D matrix (list of rows) into a worksheet starting at start_cell (e.g. 'A2'). Significantly faster and more token-efficient than update_cells when writing tabular rows, rebuilding entire sheets, or replacing tables. Example: data=[ [\"AC01001\", \"AC\", \"Accessories\", 1, \"Power Distribution & Boards\"], [\"AC01002\", \"AC\", \"Accessories\", 1, \"Power Distribution & Boards\"] ] start_cell=\"A2\" clear_subsequent_rows=True  # (cleans out any old leftover rows below start_cell) NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with a locked file error. Ask the user to close the workbook in Excel and retry; do NOT attempt terminal workarounds or custom Python scripts.",
+        "description": "Write a 2D matrix (list of rows) into a worksheet starting at start_cell (e.g. 'A2'). Significantly faster and more token-efficient than update_cells when writing tabular rows, rebuilding entire sheets, or replacing tables. Example: data=[ [\"AC01001\", \"AC\", \"Accessories\", 1, \"Power Distribution & Boards\"], [\"AC01002\", \"AC\", \"Accessories\", 1, \"Power Distribution & Boards\"] ] start_cell=\"A2\" clear_subsequent_rows=True  # (cleans out any old leftover rows below start_cell) NOTE: When the workbook is open in desktop Excel, MWS applies supported updates through the exact live COM workbook and saves it. Unsaved pre-existing Excel changes must be saved by the user before the operation starts.",
         "parameters": [
           {
             "name": "file_path",
@@ -7415,8 +7415,8 @@
       },
       {
         "name": "index_local_codebase",
-        "summary": "Incrementally index a local repository workspace using Next.js-style Content-Addressable SHA-256 Caching. Skips unchanged files in 0ms, re-indexes only modified files, and prunes deleted files.",
-        "description": "Incrementally index a local repository workspace using Next.js-style Content-Addressable SHA-256 Caching. Skips unchanged files in 0ms, re-indexes only modified files, and prunes deleted files.",
+        "summary": "Incrementally index a local repository workspace using Next.js-style Content-Addressable SHA-256 Caching. Skips unchanged files via hash cache, re-indexes only modified files, and prunes deleted files.",
+        "description": "Incrementally index a local repository workspace using Next.js-style Content-Addressable SHA-256 Caching. Skips unchanged files via hash cache, re-indexes only modified files, and prunes deleted files.",
         "parameters": [
           {
             "name": "project_path",
@@ -9127,8 +9127,8 @@
       },
       {
         "name": "get_tsc_errors",
-        "summary": "Get active TypeScript compiler errors across watched projects (0ms latency from memory cache). Features automatic context window protection, pagination, error code filtering, token-safe message truncation, and automatic synchronization if an initial compilation pass is in progress.",
-        "description": "Get active TypeScript compiler errors across watched projects (0ms latency from memory cache). Features automatic context window protection, pagination, error code filtering, token-safe message truncation, and automatic synchronization if an initial compilation pass is in progress.",
+        "summary": "Get active TypeScript compiler errors across watched projects (fast cached read from memory). Features automatic context window protection, pagination, error code filtering, token-safe message truncation, and automatic synchronization if an initial compilation pass is in progress.",
+        "description": "Get active TypeScript compiler errors across watched projects (fast cached read from memory). Features automatic context window protection, pagination, error code filtering, token-safe message truncation, and automatic synchronization if an initial compilation pass is in progress.",
         "parameters": [
           {
             "name": "project_path",

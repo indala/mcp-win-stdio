@@ -1,6 +1,6 @@
 # mcp-win-stdio-git
 
-Unified Git & GitHub Model Context Protocol (MCP) server for Windows & Claude Desktop: **46 tools** seamlessly unifying local Git repository management and remote GitHub CLI (`gh`) operations with hybrid synergy workflows.
+Unified Git & GitHub Model Context Protocol (MCP) server for Windows MCP clients: **46 tools** unifying local Git repository management and remote GitHub CLI (`gh`) operations with composite workflows.
 
 Part of the **`mcp-win-stdio`** Windows-optimized suite.
 
@@ -32,8 +32,8 @@ Add the generated configuration to your MCP client. `mws guide` prints setup sni
   - Global search (`gh_search`) and direct API caller (`gh_api`).
   - Gist snippet creation (`gh_gist_create`).
   - Multi-account awareness and switching (`gh_auth_status`, `gh_switch_account`).
-- **Hybrid Synergy Workflows (3 Tools)**:
-  - `repo_overview`: 360-degree status combining local branch, dirty status, ahead/behind tracking, active open PR, and latest GitHub Actions workflow run.
+- **Composite Workflows (3 Tools)**:
+  - `repo_overview`: Consolidated status combining local branch, dirty status, ahead/behind tracking, active open PR, and latest GitHub Actions workflow run.
   - `pr_quickstart`: Stage -> commit -> push -> open GitHub PR via `gh pr create` in a single tool call.
   - `issue_start_work`: Fetches GitHub issue details and automatically checks out a linked feature branch `feature/<id>-<slug>`.
 - **Zero-Friction Fallback**:

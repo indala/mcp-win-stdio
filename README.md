@@ -56,7 +56,7 @@ Use `mws guide <client>` or the [Getting Started Guide](https://mcp-win-stdio.ve
 
 ## Documentation
 
-Interactive dual-view documentation (**User View** interactive terminal menus + **Agent View** non-interactive flags, JSON schemas, and exit codes) lives on the docs site:
+Full documentation, interactive CLI simulators, and the searchable servers and tools catalog live on the docs site:
 
 | Topic | Primary Reference |
 | :--- | :--- |

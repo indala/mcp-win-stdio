@@ -87,18 +87,18 @@ export const SERVER_META: Record<string, ServerMeta> = {
     toolsCount: 46,
     shortDesc: "Local Git lifecycle, repo bookmarks, diffs, and GitHub CLI workflows.",
     purpose:
-      "Gives AI assistants reliable local Git operations alongside authenticated GitHub CLI (`gh`) workflows for pull requests, issues, releases, and Actions runs—plus consolidated synergy workflows that combine multiple round-trips into one.",
+      "Gives AI assistants reliable local Git operations alongside authenticated GitHub CLI (`gh`) workflows for pull requests, issues, releases, and Actions runs—plus composite workflows that combine multiple round-trips into one.",
     capabilities: [
       "Local repo init, remotes, branches, stashes, tags, worktrees, and conflict resolution",
       "Repo aliases and bookmarks for fast multi-repository switching",
       "GitHub PRs, checks, review comments, issues, releases, gists, and Actions status",
-      "One-turn synergy workflows (`repo_overview`, `pr_quickstart`, `issue_start_work`)",
+      "Composite workflows (`repo_overview`, `pr_quickstart`, `issue_start_work`)",
     ],
     requirements: "git CLI installed; GitHub CLI (`gh`) authenticated for GitHub operations.",
     examples: [
       {
         task: "Triage repository health",
-        prompt: "Give me a 360° overview of the repo including open PRs and failing CI checks.",
+        prompt: "Give me a consolidated overview of the repo including open PRs and failing CI checks.",
       },
       {
         task: "Start issue work cleanly",
@@ -197,7 +197,7 @@ export const SERVER_META: Record<string, ServerMeta> = {
     pkg: "mcp-win-stdio-word",
     name: "Word",
     domain: "Data & Office",
-    toolsCount: 20,
+    toolsCount: 30,
     shortDesc: "Multi-unit geometry, typography, tables, templates, and Word COM PDF export.",
     purpose:
       "Reads, inspects, and authors Microsoft Word (`.docx`) documents with layout precision—exposing margins in inches/cm/mm/pt, font typography, floating vs inline image placement, revisions/comments, placeholder template filling, and optional Word COM PDF export.",
@@ -226,8 +226,8 @@ export const SERVER_META: Record<string, ServerMeta> = {
     pkg: "mcp-win-stdio-explorer",
     name: "Explorer",
     domain: "Core Dev",
-    toolsCount: 16,
-    shortDesc: "Token-safe collapsible trees, AST outlines, grep, fuzzy search, and edits.",
+    toolsCount: 25,
+    shortDesc: "Token-safe collapsible trees, AST outlines, grep, fuzzy search, and multi-file refactoring.",
     purpose:
       "Built to keep AI context windows lean on large codebases. Automatically collapses heavy folders (`node_modules`, `.next`, `dist`, `.git`), extracts AST outlines for Python and JS/TS, runs fast regex grep and typo-tolerant fuzzy search, and performs targeted text edits.",
     capabilities: [
@@ -257,12 +257,12 @@ export const SERVER_META: Record<string, ServerMeta> = {
     name: "TypeScript (TSC)",
     domain: "Core Dev",
     toolsCount: 12,
-    shortDesc: "0ms in-memory cache, multi-project watchers, and diagnostic fix hints.",
+    shortDesc: "In-memory diagnostic cache, multi-project watchers, and diagnostic fix hints.",
     purpose:
-      "Eliminates slow repeated `tsc --noEmit` loops for AI assistants. Maintains background TypeScript compiler watchers across multiple projects and serves cached diagnostics in near-zero time with category breakdowns and actionable fix suggestions.",
+      "Eliminates slow repeated `tsc --noEmit` loops for AI assistants. Maintains background TypeScript compiler watchers across multiple projects and serves cached diagnostics from memory with category breakdowns and actionable fix suggestions.",
     capabilities: [
       "Dynamic multi-project TypeScript registry",
-      "0ms in-memory cached diagnostic queries per project or file",
+      "In-memory cached diagnostic queries per project or file",
       "Error summary, category breakdown, and suggested fixes",
       "Background watcher lifecycle management and restarts",
     ],
@@ -305,11 +305,11 @@ export const SERVER_META: Record<string, ServerMeta> = {
     name: "Excel & DB Bridge",
     domain: "Data & Office",
     toolsCount: 11,
-    shortDesc: "Zero-context DB-to-Excel streaming, chunked upserts, and cross-source joins.",
+    shortDesc: "Out-of-band DB-to-Excel streaming, chunked upserts, and cross-source joins.",
     purpose:
-      "Solves the hardest problem of pairing spreadsheets with SQL databases: moving millions of rows *without* loading them into the LLM context window. Streams query results straight to Excel, upserts sheets in chunks, and performs federated cross-source SQL joins.",
+      "Solves the hardest problem of pairing spreadsheets with SQL databases: moving large result sets *without* loading rows into the LLM context window. Streams query results straight to Excel, upserts sheets in chunks, and performs federated cross-source SQL joins.",
     capabilities: [
-      "Zero-context streaming from PostgreSQL/MySQL straight to Excel",
+      "Out-of-band streaming from PostgreSQL/MySQL straight to Excel",
       "Chunked batch upserting from Excel back into SQL tables with validation",
       "In-memory SQLite joins across live DB tables and Excel worksheets",
       "Master dataset reconciliation and multi-table migration planning/sync",
@@ -332,8 +332,8 @@ export const SERVER_META: Record<string, ServerMeta> = {
     pkg: "mcp-win-stdio-terminal",
     name: "Terminal",
     domain: "Core Dev",
-    toolsCount: 6,
-    shortDesc: "Session-isolated local command execution & workspace aliases across shells.",
+    toolsCount: 11,
+    shortDesc: "Session-isolated command execution, workspace aliases, and managed persistent process sessions.",
     purpose:
       "Provides bounded, foreground command and multi-step execution with session-scoped shell/environment settings and workspace aliases so different AI sessions do not stomp on each other's working directories.",
     capabilities: [

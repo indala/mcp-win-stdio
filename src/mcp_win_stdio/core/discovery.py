@@ -49,9 +49,9 @@ BUILTIN_SERVERS = {
     "tsc": {
         "name": "tsc",
         "package": "mcp-win-stdio-tsc",
-        "title": "TypeScript Watcher MCP (0ms Diagnostic Cache)",
+        "title": "TypeScript Watcher MCP (In-Memory Diagnostic Cache)",
         "module": "mcp_win_stdio.tsc.server",
-        "description": "12 tools: background tsc compiler watchers, dynamic project config (add_project/use_project), in-memory diagnostic cache, 0ms error checks, fix suggestions.",
+        "description": "12 tools: background tsc compiler watchers, dynamic project config (add_project/use_project), in-memory diagnostic cache, fast cached error checks, fix suggestions.",
         "tools_count": 12,
         "is_builtin": True,
         "required_pip": ["mcp-win-stdio-tsc"],
@@ -109,9 +109,9 @@ BUILTIN_SERVERS = {
     "excel-db": {
         "name": "excel-db",
         "package": "mcp-win-stdio-excel-db",
-        "title": "Excel & DB Power Engine (Streaming, Cross-Joins & Diff Auditor)",
+        "title": "Excel & DB Pipeline (Streaming, Cross-Joins & Diff Auditor)",
         "module": "mcp_win_stdio.excel_db.server",
-        "description": "11 tools: zero-context DB-to-Excel streaming, bulk Excel-to-DB upserting, in-memory cross-source SQL joins, automated reconciliation diffs, multi-master datasets comparison with tolerance, single- and multi-table migration planning and sync, and custom Python template pipeline.",
+        "description": "11 tools: out-of-band DB-to-Excel streaming, bulk Excel-to-DB upserting, in-memory cross-source SQL joins, automated reconciliation diffs, multi-master datasets comparison with tolerance, single- and multi-table migration planning and sync, and custom Python template pipeline.",
         "tools_count": 11,
         "is_builtin": True,
         "required_pip": ["mcp-win-stdio-excel-db"],

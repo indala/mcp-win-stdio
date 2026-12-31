@@ -78,7 +78,7 @@ export default async function CliCommandPage({
 
       <Separator />
 
-      {/* Dual-view interactive simulator for config, mcp, install, uninstall */}
+      {/* Interactive simulator for config, mcp, install, uninstall */}
       {(cmd.slug === "config" ||
         cmd.slug === "mcp" ||
         cmd.slug === "install" ||
@@ -91,7 +91,7 @@ export default async function CliCommandPage({
         </section>
       )}
 
-      {/* Dual-view interactive simulator for mws tunnel */}
+      {/* Interactive simulator for mws tunnel */}
       {cmd.slug === "tunnel" && (
         <section className="mt-8">
           <TunnelCommandDocs conditionalNotes={cmd.conditionalNotes} />
@@ -197,7 +197,7 @@ export default async function CliCommandPage({
         </section>
       )}
 
-      {/* JSON Output Example (Agent View reference) */}
+      {/* JSON Output Example */}
       {cmd.jsonOutputExample && (
         <section className="mt-10">
           <h2 className="text-base font-semibold text-foreground">

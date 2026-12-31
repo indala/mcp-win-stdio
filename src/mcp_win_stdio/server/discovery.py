@@ -1,8 +1,9 @@
 """
-100% Dynamic MCP Server Discovery for mws server.
+Dynamic MCP Server Discovery for mws server.
 Discovers available servers, plugins, and custom configurations without hardcoding.
 """
 
+import ast
 import importlib
 import importlib.util
 import pkgutil
@@ -143,16 +144,24 @@ def discover_builtin_and_plugin_servers(refresh: bool = False) -> Dict[str, Dict
         # Extract docstring dynamically if available
         description = f"Built-in {canonical_name} MCP server"
         try:
-            mod_name = f"mcp_win_stdio.{_denormalize_name(name)}.server"
-            spec = importlib.util.find_spec(mod_name)
-            if spec and spec.origin:
-                with open(spec.origin, "r", encoding="utf-8") as f:
-                    first_lines = [f.readline() for _ in range(15)]
-                    raw_header = "".join(first_lines).strip()
-                    if raw_header.startswith('"""') or raw_header.startswith("'''"):
-                        clean_doc = raw_header.strip('"\' \n').splitlines()[0]
-                        if clean_doc:
-                            description = clean_doc
+            server_file: Optional[Path] = None
+            finder_path = getattr(finder, "path", None)
+            if finder_path:
+                candidate_file = Path(finder_path) / name / "server.py"
+                if candidate_file.is_file():
+                    server_file = candidate_file
+            if server_file is None:
+                mod_name = f"mcp_win_stdio.{_denormalize_name(name)}.server"
+                spec = importlib.util.find_spec(mod_name)
+                if spec and spec.origin:
+                    server_file = Path(spec.origin)
+            if server_file is not None and server_file.is_file():
+                source = server_file.read_text(encoding="utf-8", errors="replace")
+                parsed_doc = ast.get_docstring(ast.parse(source))
+                if parsed_doc:
+                    first_line = parsed_doc.strip().splitlines()[0].strip()
+                    if first_line:
+                        description = first_line
         except Exception:
             pass
 

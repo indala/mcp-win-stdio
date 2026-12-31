@@ -15,7 +15,7 @@
 | Function Name / Variable | Attributes & Description |
 | :--- | :--- |
 | `node <script.js>` | `binary` · Node.js runtime used to execute local `node_modules/typescript/bin/tsc` and JS MCP servers. |
-| `tsc --watch --noEmit --pretty false -p <tsconfig>` | `command` · Background TypeScript compiler watcher parsed into the 0ms diagnostic cache (`watch_project`). |
+| `tsc --watch --noEmit --pretty false -p <tsconfig>` | `command` · Background TypeScript compiler watcher parsed into the in-memory diagnostic cache (`watch_project`). |
 | `npx tsc ...` | `command` · Fallback TypeScript invocation when neither local nor global `tsc` is found. |
 | `npx <mcp-package>` | `command` · Supported command runner in `process_pool.py` / `wizard.py` for custom JS/TS MCP servers. |
 | `npm install -D typescript` / `@types/node` | `guidance` · Suggested package installation for project-local TypeScript & Node type definitions. |

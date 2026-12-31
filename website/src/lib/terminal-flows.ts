@@ -801,7 +801,7 @@ const INSTALL_TARGETS: { key: string; slug: string; desc: string; note?: string 
   { key: "6", slug: "git", desc: "git       -> pip install mcp-win-stdio-git (Local Git + GitHub CLI)", note: "May prompt winget for git/gh" },
   { key: "7", slug: "ssh", desc: "ssh       -> pip install mcp-win-stdio-ssh (Multi-host SSH, PTY, SFTP, Tunnels)" },
   { key: "8", slug: "rag", desc: "rag       -> pip install mcp-win-stdio-rag (Playwright crawler, graph trees, hybrid search)" },
-  { key: "9", slug: "excel-db", desc: "excel-db  -> pip install mcp-win-stdio-excel-db (Zero-context streaming, cross-joins, diff auditor)" },
+  { key: "9", slug: "excel-db", desc: "excel-db  -> pip install mcp-win-stdio-excel-db (Out-of-band streaming, cross-joins, diff auditor)" },
   { key: "10", slug: "terminal", desc: "terminal -> pip install mcp-win-stdio-terminal (Workspace Terminal: multi-shell & session-isolated)" },
   { key: "11", slug: "all", desc: 'all      -> pip install "mcp-win-stdio[all]" (All servers)', note: "Default" },
 ];
