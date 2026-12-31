@@ -734,7 +734,7 @@ def _protected_view_full_path(protected: Any) -> str:
         return os.path.join(source_path, source_name)
 
 
-def _assert_file_engine_write_safe(file_path: str) -> None:
+def _assert_file_engine_write_safe(file_path: str, tool_name: Optional[str] = None) -> None:
     """Prevent OpenPyXL/Pandas writes behind an open Excel workbook."""
     if not HAS_WIN32:
         process_count = _excel_process_count()
@@ -768,9 +768,10 @@ def _assert_file_engine_write_safe(file_path: str) -> None:
             for workbook in excel.Workbooks:
                 workbook_path = os.path.normcase(os.path.realpath(workbook.FullName))
                 if workbook_path == target:
+                    tool_label = f"'{tool_name}'" if tool_name else "This tool"
                     raise RuntimeError(
-                        f"'{file_path}' is open in Excel. This tool still uses the file engine and cannot safely edit a live workbook; "
-                        "save and close it before retrying."
+                        f"'{file_path}' is open in Excel. {tool_label} uses the file engine (no live-COM adapter) "
+                        "and cannot safely edit an open workbook; save and close the workbook in Excel before retrying."
                     )
         except (PermissionError, RuntimeError):
             raise
@@ -824,7 +825,7 @@ def _serialize_workbook_access(func: Callable[..., Any]) -> Callable[..., Any]:
             if func.__name__ in _OPENPYXL_MUTATING_TOOLS:
                 for path in paths:
                     if os.path.isfile(path):
-                        _assert_file_engine_write_safe(path)
+                        _assert_file_engine_write_safe(path, tool_name=func.__name__)
             elif func.__name__ not in _COM_MANAGED_TOOLS:
                 for path in paths:
                     if os.path.isfile(path):
@@ -1851,6 +1852,11 @@ def batch_update_sheets(
       - updates: Optional list of cell updates (same format as update_cells).
       - range_writes: Optional list of {"data": [[...]], "start_cell": "A1", "clear_subsequent_rows": False}.
       - data / start_cell / clear_subsequent_rows: Shorthand for a single range write on that sheet.
+
+    Open-workbook compatibility:
+      - Supported on open desktop Excel workbooks via the live COM adapter with read-back
+        verification of created sheets, updated cells, and written ranges.
+      - Save any pre-existing unsaved changes in Excel before calling this tool.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -2220,6 +2226,10 @@ def apply_conditional_formatting(
 
     4. 'formula':
        - Evaluates custom Excel formula (e.g. formula=["$B2>100"] or formula=["ISBLANK(C2)"]).
+
+    Open-workbook compatibility:
+      - File-engine only (no live-COM adapter). Save and close the workbook in Microsoft Excel
+        before calling this tool, or it will fail with a clear error.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")

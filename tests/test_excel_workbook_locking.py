@@ -559,3 +559,355 @@ def test_excel_embedding_process_ids_detects_switches_in_command_line(monkeypatc
         lambda *_args, **_kwargs: SimpleNamespace(stdout=payload),
     )
     assert excel_server._excel_embedding_process_ids() == {123}
+
+
+def _make_fake_workbook(sheet_names: list[str] | None = None, *, drop_cell_value: bool = False, corrupt_range: tuple[int, int, object] | None = None, ignore_rename: bool = False):
+    from types import SimpleNamespace
+
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    class FakeCell:
+        def __init__(self, sheet: "FakeSheet", row: int, col: int) -> None:
+            self._sheet = sheet
+            self._row = row
+            self._col = col
+
+        @property
+        def Value(self):
+            return self._sheet.grid.get((self._row, self._col))
+
+        @Value.setter
+        def Value(self, val):
+            if drop_cell_value:
+                return
+            self._sheet.grid[(self._row, self._col)] = val
+
+        @property
+        def Formula(self):
+            val = self._sheet.grid.get((self._row, self._col))
+            return val.lower() if isinstance(val, str) and val.startswith("=") else val
+
+    class FakeRange:
+        def __init__(self, sheet: "FakeSheet", start_row: int, start_col: int, num_rows: int, num_cols: int) -> None:
+            self._sheet = sheet
+            self._r = start_row
+            self._c = start_col
+            self._nr = num_rows
+            self._nc = num_cols
+
+        def Resize(self, num_rows: int, num_cols: int) -> "FakeRange":
+            return FakeRange(self._sheet, self._r, self._c, num_rows, num_cols)
+
+        @property
+        def Value(self):
+            if self._nr == 1 and self._nc == 1:
+                return self._sheet.grid.get((self._r, self._c))
+            return tuple(
+                tuple(self._sheet.grid.get((self._r + dr, self._c + dc)) for dc in range(self._nc))
+                for dr in range(self._nr)
+            )
+
+        @Value.setter
+        def Value(self, matrix):
+            for dr, row in enumerate(matrix):
+                for dc, val in enumerate(row):
+                    if corrupt_range == (dr, dc, corrupt_range[2] if corrupt_range else None):
+                        val = corrupt_range[2]
+                    self._sheet.grid[(self._r + dr, self._c + dc)] = val
+
+    class FakeSheet:
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self.grid: dict[tuple[int, int], object] = {}
+
+        @property
+        def Name(self) -> str:
+            return self._name
+
+        @Name.setter
+        def Name(self, new_name: str) -> None:
+            if not ignore_rename:
+                self._name = new_name
+
+        def Range(self, coord_or_start, end=None):
+            if end is not None:
+                return FakeRange(
+                    self,
+                    coord_or_start._r,
+                    coord_or_start._c,
+                    end._r - coord_or_start._r + 1,
+                    end._c - coord_or_start._c + 1,
+                )
+            row, col = coordinate_to_tuple(coord_or_start)
+            return FakeCell(self, row, col)
+
+        def Cells(self, row: int, col: int) -> FakeRange:
+            return FakeRange(self, row, col, 1, 1)
+
+        @property
+        def UsedRange(self):
+            max_row = max((r for r, _ in self.grid), default=1)
+            max_col = max((c for _, c in self.grid), default=1)
+            return SimpleNamespace(Row=1, Column=1, Rows=SimpleNamespace(Count=max_row), Columns=SimpleNamespace(Count=max_col))
+
+    class FakeWorksheets:
+        def __init__(self, names: list[str]) -> None:
+            self.items = [FakeSheet(name) for name in names]
+
+        @property
+        def Count(self) -> int:
+            return len(self.items)
+
+        def __call__(self, selector):
+            if isinstance(selector, int):
+                return self.items[selector - 1]
+            for sheet in self.items:
+                if sheet.Name == selector:
+                    return sheet
+            raise KeyError(selector)
+
+        def Add(self, After=None):
+            new_sheet = FakeSheet(f"Sheet{len(self.items) + 1}")
+            self.items.append(new_sheet)
+            return new_sheet
+
+    worksheets = FakeWorksheets(sheet_names or ["Sheet1"])
+    return SimpleNamespace(Worksheets=worksheets, ActiveSheet=worksheets.items[0]), get_column_letter
+
+
+def test_live_com_batch_update_creates_missing_sheet_and_verifies() -> None:
+    from types import SimpleNamespace
+
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"])
+    result = _dispatch_live_com_edit(
+        "batch_update_sheets",
+        {
+            "file_path": "book.xlsx",
+            "create_missing_sheets": True,
+            "sheet_operations": [
+                {
+                    "sheet_name": "Summary",
+                    "updates": [
+                        {"cell": "A1", "value": "Total"},
+                        {"cell": "B1", "value": "=SUM(B2:B3)"},
+                    ],
+                    "range_writes": [
+                        {"start_cell": "A2", "data": [["Q1", 10], ["Q2", 20.0]]},
+                    ],
+                }
+            ],
+        },
+        SimpleNamespace(),
+        workbook,
+    )
+    assert result["status"] == "success"
+    assert result["verified"] is True
+    assert result["sheets_created"] == ["Summary"]
+    assert result["cells_updated"] == 2
+    assert result["cells_written"] == 4
+    summary = workbook.Worksheets("Summary")
+    assert summary.grid[(1, 1)] == "Total"
+    assert summary.grid[(1, 2)] == "=SUM(B2:B3)"
+    assert summary.grid[(2, 2)] == 10
+    assert summary.grid[(3, 2)] == 20.0
+
+
+def test_live_com_batch_update_detects_cell_value_mismatch() -> None:
+    from types import SimpleNamespace
+
+    import pytest
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"], drop_cell_value=True)
+    with pytest.raises(RuntimeError) as exc_info:
+        _dispatch_live_com_edit(
+            "batch_update_sheets",
+            {
+                "file_path": "book.xlsx",
+                "sheet_operations": [{"sheet_name": "Sheet1", "updates": [{"cell": "C4", "value": "expected-val"}]}],
+            },
+            SimpleNamespace(),
+            workbook,
+        )
+    message = str(exc_info.value)
+    assert "Sheet1" in message
+    assert "C4" in message
+    assert "'expected-val'" in message
+    assert "None" in message
+    assert "Partial in-memory changes" in message
+
+
+def test_live_com_batch_update_detects_range_value_mismatch() -> None:
+    from types import SimpleNamespace
+
+    import pytest
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"], corrupt_range=(1, 1, "CORRUPTED"))
+    with pytest.raises(RuntimeError) as exc_info:
+        _dispatch_live_com_edit(
+            "batch_update_sheets",
+            {
+                "file_path": "book.xlsx",
+                "sheet_operations": [
+                    {
+                        "sheet_name": "Sheet1",
+                        "data": [["a", "b"], ["c", "d"]],
+                        "start_cell": "B2",
+                    }
+                ],
+            },
+            SimpleNamespace(),
+            workbook,
+        )
+    message = str(exc_info.value)
+    assert "Sheet1" in message
+    assert "B2:C3" in message
+    assert "C3" in message
+    assert "'d'" in message
+    assert "'CORRUPTED'" in message
+
+
+def test_live_com_batch_update_detects_sheet_rename_mismatch() -> None:
+    from types import SimpleNamespace
+
+    import pytest
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"], ignore_rename=True)
+    with pytest.raises(RuntimeError) as exc_info:
+        _dispatch_live_com_edit(
+            "batch_update_sheets",
+            {
+                "file_path": "book.xlsx",
+                "create_missing_sheets": True,
+                "sheet_operations": [{"sheet_name": "NewTab", "updates": [{"cell": "A1", "value": 1}]}],
+            },
+            SimpleNamespace(),
+            workbook,
+        )
+    message = str(exc_info.value)
+    assert "NewTab" in message
+    assert "Sheet2" in message
+    assert "Partial in-memory changes" in message
+
+
+def test_live_com_batch_update_combines_range_writes_and_data() -> None:
+    from types import SimpleNamespace
+
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"])
+    result = _dispatch_live_com_edit(
+        "batch_update_sheets",
+        {
+            "file_path": "book.xlsx",
+            "sheet_operations": [
+                {
+                    "sheet_name": "Sheet1",
+                    "range_writes": [{"start_cell": "A1", "data": [["header"]]}],
+                    "data": [["row1"]],
+                    "start_cell": "A2",
+                }
+            ],
+        },
+        SimpleNamespace(),
+        workbook,
+    )
+    assert result["verified"] is True
+    assert result["cells_written"] == 2
+    sheet = workbook.Worksheets("Sheet1")
+    assert sheet.grid[(1, 1)] == "header"
+    assert sheet.grid[(2, 1)] == "row1"
+
+
+def test_com_values_match_numeric_and_bool_distinction() -> None:
+    from mcp_win_stdio.excel.com_operations import _com_values_match
+
+    assert _com_values_match(10, 10.0) is True
+    assert _com_values_match(True, 1) is False
+    assert _com_values_match(1, True) is False
+    assert _com_values_match("=SUM(A1:A2)", "=sum(a1:a2)", is_formula=True) is True
+    assert _com_values_match("=SUM(A1:A2)", 42, is_formula=True) is False
+
+
+def test_file_engine_write_error_names_tool_for_open_workbook(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import mcp_win_stdio.excel.server as excel_server
+    import pytest
+
+    workbook_path = str(tmp_path / "open-cf.xlsx")
+    workbook = SimpleNamespace(FullName=workbook_path, ReadOnly=False, Saved=True)
+    excel = SimpleNamespace(Workbooks=[workbook], ProtectedViewWindows=[])
+    client = SimpleNamespace(GetActiveObject=lambda _name: excel)
+    monkeypatch.setattr(excel_server, "HAS_WIN32", True)
+    monkeypatch.setattr(excel_server, "_excel_process_count", lambda: 1)
+    monkeypatch.setattr(excel_server, "pythoncom", SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None), raising=False)
+    monkeypatch.setattr(excel_server, "win32com", SimpleNamespace(client=client), raising=False)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        excel_server._assert_file_engine_write_safe(workbook_path, tool_name="apply_conditional_formatting")
+    message = str(exc_info.value)
+    assert "apply_conditional_formatting" in message
+    assert "no live-COM adapter" in message
+    assert "save and close" in message
+
+
+def test_com_normalize_range_values_shapes() -> None:
+    import pytest
+    from mcp_win_stdio.excel.com_operations import _com_normalize_range_values
+
+    # 1x1 scalar and wrapped forms
+    assert _com_normalize_range_values("solo", 1, 1) == [["solo"]]
+    assert _com_normalize_range_values((("solo",),), 1, 1) == [["solo"]]
+    assert _com_normalize_range_values(("solo",), 1, 1) == [["solo"]]
+
+    # Single-row / multi-column (2D COM tuple and 1D sequence)
+    assert _com_normalize_range_values((("a", "b", "c"),), 1, 3) == [["a", "b", "c"]]
+    assert _com_normalize_range_values(("a", "b", "c"), 1, 3) == [["a", "b", "c"]]
+
+    # Single-column / multi-row (2D COM tuple and 1D sequence)
+    assert _com_normalize_range_values((("r1",), ("r2",), ("r3",)), 3, 1) == [["r1"], ["r2"], ["r3"]]
+    assert _com_normalize_range_values(("r1", "r2", "r3"), 3, 1) == [["r1"], ["r2"], ["r3"]]
+
+    # Non-sequence when multi-cell range is expected
+    with pytest.raises(ValueError, match="2x2"):
+        _com_normalize_range_values("bad", 2, 2)
+
+
+def test_live_com_batch_update_handles_single_row_single_col_empty_and_ragged() -> None:
+    from types import SimpleNamespace
+
+    from mcp_win_stdio.excel.server import _dispatch_live_com_edit
+
+    workbook, _ = _make_fake_workbook(["Sheet1"])
+    result = _dispatch_live_com_edit(
+        "batch_update_sheets",
+        {
+            "file_path": "book.xlsx",
+            "sheet_operations": [
+                {
+                    "sheet_name": "Sheet1",
+                    "range_writes": [
+                        {"start_cell": "A1", "data": [["H1", "H2", "H3"]]},  # single-row multi-col
+                        {"start_cell": "A2", "data": [["r1"], ["r2"], ["r3"]]},  # single-col multi-row
+                        {"start_cell": "B2", "data": []},  # empty range write (no-op)
+                        {"start_cell": "D1", "data": [["x", "y"], ["z"]]},  # ragged rows
+                    ],
+                }
+            ],
+        },
+        SimpleNamespace(),
+        workbook,
+    )
+    assert result["verified"] is True
+    assert result["cells_written"] == 3 + 3 + 0 + 3
+    sheet = workbook.Worksheets("Sheet1")
+    assert sheet.grid[(1, 3)] == "H3"
+    assert sheet.grid[(4, 1)] == "r3"
+    assert sheet.grid[(2, 4)] == "z"
+    assert sheet.grid[(2, 5)] is None

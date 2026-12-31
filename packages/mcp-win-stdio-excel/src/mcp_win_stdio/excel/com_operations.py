@@ -4,13 +4,84 @@ The server supplies its validated workbook helpers to keep this module independe
 of MCP registration and avoid a circular dependency on ``server``.
 """
 
+import datetime
 import json
+import math
 import os
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.cell import coordinate_to_tuple
+
+
+def _com_rect_range(ws: Any, start_row: int, start_col: int, num_rows: int, num_cols: int) -> Any:
+    """Return a rectangular COM Range without relying on Range.Resize in late-bound pywin32.
+
+    In pywin32 late-bound COM, ``ws.Cells(r, c).Resize(rows, cols)`` indexes the
+    single bottom-right cell instead of returning the resized range.
+    """
+    return ws.Range(
+        ws.Cells(start_row, start_col),
+        ws.Cells(start_row + num_rows - 1, start_col + num_cols - 1),
+    )
+
+
+def _com_values_match(expected: Any, actual: Any, is_formula: bool = False) -> bool:
+    """Compare a requested Excel value against the value read back from COM."""
+    if is_formula:
+        if not isinstance(actual, str):
+            return False
+        return expected.strip().casefold() == actual.strip().casefold()
+    if expected is None:
+        return actual is None
+    if expected == "":
+        return actual is None or actual == ""
+    if isinstance(expected, bool):
+        return isinstance(actual, bool) and expected is actual
+    if isinstance(actual, bool):
+        return False
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        return math.isclose(float(expected), float(actual), rel_tol=1e-9, abs_tol=1e-9)
+    if isinstance(expected, datetime.datetime) and isinstance(actual, datetime.datetime):
+        return expected.replace(tzinfo=None) == actual.replace(tzinfo=None)
+    if isinstance(expected, datetime.date) and isinstance(actual, datetime.datetime):
+        return expected == actual.date() and (actual.hour, actual.minute, actual.second, actual.microsecond) == (0, 0, 0, 0)
+    if isinstance(expected, datetime.datetime) and isinstance(actual, datetime.date):
+        return expected.date() == actual and (expected.hour, expected.minute, expected.second, expected.microsecond) == (0, 0, 0, 0)
+    return expected == actual
+
+
+def _com_normalize_range_values(raw_value: Any, num_rows: int, num_cols: int) -> List[List[Any]]:
+    """Normalize an Excel COM Range.Value return value into a 2D list."""
+    if num_rows == 1 and num_cols == 1:
+        if isinstance(raw_value, (tuple, list)):
+            inner = raw_value[0]
+            if isinstance(inner, (tuple, list)):
+                return [[inner[0]]]
+            return [[inner]]
+        return [[raw_value]]
+    if not isinstance(raw_value, (tuple, list)):
+        raise ValueError(f"Expected a {num_rows}x{num_cols} range result from Excel COM, got {type(raw_value).__name__}: {raw_value!r}")
+    if raw_value and isinstance(raw_value[0], (tuple, list)):
+        return [list(row) for row in raw_value]
+    if num_rows == 1:
+        return [list(raw_value)]
+    if num_cols == 1:
+        return [[item] for item in raw_value]
+    return [list(raw_value)]
+
+
+def _com_read_cell_for_verify(cell: Any, expected: Any, _excel_com_call: Any) -> Any:
+    """Read back a cell's Formula (for formula strings) or Value for verification."""
+    if isinstance(expected, str) and expected.startswith("="):
+        try:
+            formula = _excel_com_call(lambda: cell.Formula)
+            if formula is not None:
+                return formula
+        except Exception:
+            pass
+    return _excel_com_call(lambda: cell.Value)
 
 
 def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, workbook: Any, helpers: Dict[str, Any]) -> Dict[str, Any]:
@@ -41,7 +112,7 @@ def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, wor
         if rows:
             values = tuple(tuple(row.get(header) for header in headers) for row in rows)
             last_row = _com_last_used_row(ws)
-            _excel_com_call(lambda: setattr(ws.Cells(last_row + 1, 1).Resize(len(values), len(headers)), "Value", values))
+            _excel_com_call(lambda: setattr(_com_rect_range(ws, last_row + 1, 1, len(values), len(headers)), "Value", values))
         else:
             last_row = _com_last_used_row(ws)
         return {"status": "success", "file_path": file_path, "rows_appended": len(rows), "new_total_rows": last_row + len(rows), "session": "desktop"}
@@ -59,11 +130,11 @@ def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, wor
         if data:
             columns = headers or list(data[0].keys())
             matrix = [columns] + [[item.get(column) for column in columns] for item in data]
-            _excel_com_call(lambda: setattr(ws.Cells(1, 1).Resize(len(matrix), len(columns)), "Value", tuple(tuple(row) for row in matrix)))
+            _excel_com_call(lambda: setattr(_com_rect_range(ws, 1, 1, len(matrix), len(columns)), "Value", tuple(tuple(row) for row in matrix)))
             rows_added = len(data)
             _excel_com_call(ws.Columns.AutoFit)
         elif headers:
-            _excel_com_call(lambda: setattr(ws.Cells(1, 1).Resize(1, len(headers)), "Value", (tuple(headers),)))
+            _excel_com_call(lambda: setattr(_com_rect_range(ws, 1, 1, 1, len(headers)), "Value", (tuple(headers),)))
         return {"status": "success", "file_path": file_path, "sheet_added": sheet_name, "rows_added": rows_added, "all_sheets": _com_sheet_names(workbook), "session": "desktop"}
 
     if name == "rename_sheet":
@@ -119,7 +190,7 @@ def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, wor
         if data:
             width = max(len(row) for row in data)
             matrix = tuple(tuple(list(row) + [None] * (width - len(row))) for row in data)
-            _excel_com_call(lambda: setattr(ws.Cells(start_row, start_col).Resize(len(matrix), width), "Value", matrix))
+            _excel_com_call(lambda: setattr(_com_rect_range(ws, start_row, start_col, len(matrix), width), "Value", matrix))
             cells_written = sum(len(row) for row in data)
         return {"status": "success", "file_path": file_path, "saved_path": file_path, "sheet_name": ws.Name, "start_cell": start_cell, "rows_written": len(data), "cells_written": cells_written, "session": "desktop"}
 
@@ -180,7 +251,7 @@ def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, wor
         if row_data:
             width = max(len(row) for row in row_data)
             matrix = tuple(tuple(list(row) + [None] * (width - len(row))) for row in row_data)
-            _excel_com_call(lambda: setattr(ws.Cells(target_row, 1).Resize(num_rows, width), "Value", matrix))
+            _excel_com_call(lambda: setattr(_com_rect_range(ws, target_row, 1, num_rows, width), "Value", matrix))
         return {"status": "success", "file_path": file_path, "saved_path": file_path, "sheet_name": ws.Name, "inserted_at_row": target_row, "rows_inserted_count": num_rows, "total_rows": int(ws.UsedRange.Rows.Count), "session": "desktop"}
 
     if name == "delete_rows":
@@ -284,40 +355,121 @@ def dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, wor
         if not isinstance(ops, list) or not ops:
             raise ValueError("sheet_operations must be a non-empty list.")
         created, updated, written = [], 0, 0
-        for operation in ops:
+        for op_index, operation in enumerate(ops):
+            if not isinstance(operation, dict):
+                raise ValueError(f"sheet_operations[{op_index}] must be a dict.")
             sheet_name = operation.get("sheet_name")
             try:
                 ws = _com_get_sheet(workbook, sheet_name)
             except (KeyError, IndexError, ValueError):
-                if not arguments.get("create_missing_sheets") or not sheet_name:
+                if not arguments.get("create_missing_sheets") or not isinstance(sheet_name, str) or not sheet_name.strip():
                     raise
-                ws = _excel_com_call(lambda: workbook.Worksheets.Add(After=workbook.Worksheets(workbook.Worksheets.Count)))
-                _com_setattr(ws, "Name", str(sheet_name))
-                created.append(str(sheet_name))
+                target_name = sheet_name
+                try:
+                    ws = _excel_com_call(lambda: workbook.Worksheets.Add(After=workbook.Worksheets(workbook.Worksheets.Count)))
+                    _com_setattr(ws, "Name", target_name)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"batch_update_sheets failed while creating sheet '{target_name}' (operation #{op_index}): {exc}"
+                    ) from exc
+                actual_name = str(_excel_com_call(lambda ws=ws: ws.Name))
+                existing_names = _com_sheet_names(workbook)
+                if actual_name != target_name or target_name not in existing_names:
+                    raise RuntimeError(
+                        f"batch_update_sheets verification failed after creating sheet: "
+                        f"expected sheet='{target_name}', actual='{actual_name}', sheets={existing_names}. "
+                        "Partial in-memory changes may have occurred in the open workbook."
+                    )
+                created.append(target_name)
+            active_sheet_name = str(_excel_com_call(lambda ws=ws: ws.Name))
             for item in operation.get("updates") or []:
-                if not item.get("cell"):
+                coordinate = item.get("cell")
+                if not coordinate:
                     continue
-                cell = ws.Range(item["cell"])
-                if "value" in item:
-                    _excel_com_call(lambda cell=cell, value=item["value"]: setattr(cell, "Value", value))
-                _com_apply_cell_style(cell, item)
+                try:
+                    cell = ws.Range(coordinate)
+                    if "value" in item:
+                        expected_val = item["value"]
+                        _excel_com_call(lambda cell=cell, value=expected_val: setattr(cell, "Value", value))
+                        actual_val = _com_read_cell_for_verify(cell, expected_val, _excel_com_call)
+                        is_formula = isinstance(expected_val, str) and expected_val.startswith("=")
+                        if not _com_values_match(expected_val, actual_val, is_formula=is_formula):
+                            raise RuntimeError(
+                                f"batch_update_sheets verification failed on sheet='{active_sheet_name}', cell='{coordinate}': "
+                                f"expected={expected_val!r}, actual={actual_val!r}. "
+                                "Partial in-memory changes may have occurred in the open workbook."
+                            )
+                    _com_apply_cell_style(cell, item)
+                except RuntimeError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"batch_update_sheets failed updating sheet='{active_sheet_name}', cell='{coordinate}': {exc}"
+                    ) from exc
                 updated += 1
-            range_writes = operation.get("range_writes")
-            if range_writes is None and "data" in operation:
-                range_writes = [{"data": operation.get("data") or [], "start_cell": operation.get("start_cell", "A1"), "clear_subsequent_rows": operation.get("clear_subsequent_rows", False)}]
-            for write in range_writes or []:
+            range_writes = list(operation.get("range_writes") or [])
+            if "data" in operation and operation["data"] is not None:
+                range_writes.append(
+                    {
+                        "data": operation.get("data") or [],
+                        "start_cell": operation.get("start_cell", "A1"),
+                        "clear_subsequent_rows": operation.get("clear_subsequent_rows", False),
+                    }
+                )
+            for write in range_writes:
                 data = write.get("data") or []
-                start_row, start_col = coordinate_to_tuple(write.get("start_cell", "A1"))
+                start_cell = write.get("start_cell", "A1")
+                start_row, start_col = coordinate_to_tuple(start_cell)
                 if write.get("clear_subsequent_rows"):
                     last_row = _com_last_used_row(ws)
                     if last_row >= start_row:
                         _excel_com_call(lambda ws=ws, a=start_row, b=last_row: ws.Rows(f"{a}:{b}").Delete())
                 if data:
                     width = max(len(row) for row in data)
+                    num_rows = len(data)
+                    end_cell = f"{get_column_letter(start_col + width - 1)}{start_row + num_rows - 1}"
+                    range_ref = f"{start_cell}:{end_cell}"
                     matrix = tuple(tuple(list(row) + [None] * (width - len(row))) for row in data)
-                    _excel_com_call(lambda ws=ws, r=start_row, c=start_col, m=matrix, w=width: setattr(ws.Cells(r, c).Resize(len(m), w), "Value", m))
+                    try:
+                        target_range = _com_rect_range(ws, start_row, start_col, num_rows, width)
+                        _excel_com_call(lambda target_range=target_range, m=matrix: setattr(target_range, "Value", m))
+                        raw_readback = _excel_com_call(lambda target_range=target_range: target_range.Value)
+                        actual_rows = _com_normalize_range_values(raw_readback, num_rows, width)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"batch_update_sheets failed writing sheet='{active_sheet_name}', range='{range_ref}': {exc}"
+                        ) from exc
+                    for r_idx, row in enumerate(matrix):
+                        for c_idx, expected_val in enumerate(row):
+                            actual_val = (
+                                actual_rows[r_idx][c_idx]
+                                if r_idx < len(actual_rows) and c_idx < len(actual_rows[r_idx])
+                                else None
+                            )
+                            is_formula = isinstance(expected_val, str) and expected_val.startswith("=")
+                            if is_formula:
+                                # Range.Value returns evaluated values, not formula text; read cell.Formula directly.
+                                verify_cell = ws.Cells(start_row + r_idx, start_col + c_idx)
+                                actual_val = _com_read_cell_for_verify(verify_cell, expected_val, _excel_com_call)
+                            if not _com_values_match(expected_val, actual_val, is_formula=is_formula):
+                                cell_ref = f"{get_column_letter(start_col + c_idx)}{start_row + r_idx}"
+                                raise RuntimeError(
+                                    f"batch_update_sheets verification failed on sheet='{active_sheet_name}', "
+                                    f"range='{range_ref}', cell='{cell_ref}': "
+                                    f"expected={expected_val!r}, actual={actual_val!r}. "
+                                    "Partial in-memory changes may have occurred in the open workbook."
+                                )
                     written += sum(len(row) for row in data)
-        return {"status": "success", "file_path": file_path, "sheets_updated": len(ops), "cells_updated": updated, "cells_written": written, "sheets_created": created, "session": "desktop"}
+        return {
+            "status": "success",
+            "file_path": file_path,
+            "sheets_updated": len(ops),
+            "cells_updated": updated,
+            "cells_written": written,
+            "sheets_created": created,
+            "verified": True,
+            "session": "desktop",
+        }
 
     if name == "create_chart":
         ws = _com_get_sheet(workbook, arguments.get("sheet_name"))
