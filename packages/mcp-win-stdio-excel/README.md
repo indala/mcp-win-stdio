@@ -30,9 +30,48 @@ Add the generated configuration to your MCP client. `mws guide` prints setup sni
 - **In-Memory Transforms & Grouping**: Pandas grouping, multi-column aggregations (`sum`, `mean`, `count`), filtering, and sorting (`transform_sheet_data`).
 - **Typo-Tolerant Reconciliation**: Pre-flight key diagnostics (`analyze_reconciliation_keys`) and fuzzy joins (`reconcile_and_merge`) producing clean 3-tab audit workbooks (`Matched`, `Unmatched_Source`, `Unmatched_Target`).
 - **OpenPyXL Direct Editing**: Safe cell updates with inline styling, row appending, multi-sheet management, broken formula audits (`audit_formulas`), search & replace (`search_and_replace_cells`), and CSV/JSON exports.
-- **Native Windows Excel COM Automation**: Background/visible Excel process control, formula recalculation, pivot table refreshes, PDF export, and VBA macro execution.
+- **Native Windows Excel COM Automation**: Exact-workbook desktop attachment, formula recalculation, pivot/data refresh, PDF export, and VBA macro execution.
 
 ---
+
+## Workbook Concurrency & Excel Session Safety
+
+Excel workbooks may be open in desktop Excel while MCP tools are running. The server uses an explicit policy to avoid editing a stale on-disk copy or silently creating a second copy of a workbook.
+
+Implementation is split by responsibility: `workbook_locking.py` owns thread/process locks, `com_session.py` owns desktop Excel attachment and COM lifecycle, and `com_operations.py` owns live workbook edit adapters. `server.py` retains MCP tool registration and file-engine orchestration.
+
+### Locking and file-engine operations
+
+- Path-based operations acquire deterministic, re-entrant thread locks and OS-level cross-process locks for the full tool transaction. Lock acquisition times out after 30 seconds by default. Lock files are stored in the operating system temporary directory under `mws_excel_locks`.
+- File-engine writes (OpenPyXL and Pandas) capture a SHA-256 revision and verify that the source has not changed before saving. Writes use a temporary file in the destination directory and an atomic replacement where supported.
+- Pandas append operations stage a copy of the existing workbook before writing, rather than opening the destination in-place.
+- File-engine reads are rejected if the corresponding workbook is open in Excel with unsaved changes; otherwise the disk copy could return stale data.
+- File-engine writes are rejected when the target workbook is open in desktop Excel. Use a supported live-COM edit operation or close the workbook before retrying.
+
+### Live desktop Excel operations
+
+When a target workbook is open in the accessible desktop Excel instance, these editing tools operate on that exact workbook through COM: `append_rows`, `add_sheet`, `rename_sheet`, `delete_sheet`, `update_cells`, `write_range`, `insert_column`, `delete_column`, `insert_rows`, `delete_rows`, `merge_cells`, `create_table`, `batch_update_sheets`, `format_cells`, `set_sheet_layout_and_freeze`, `search_and_replace_cells`, and `create_chart`.
+
+The COM session checks the resolved workbook path rather than relying on the active workbook name. COM calls are serialized and transient rejected-call responses are retried within a bounded window. A COM operation can partially change the in-memory workbook before an error occurs; if a tool reports a partial-mutation warning, inspect the workbook and use Excel Undo where appropriate before saving.
+
+### Protected View and read-only workbooks
+
+- Workbooks in Protected View are discoverable for inspection, but they are not editable through MCP. The server does not click **Enable Editing**, dismiss Protected View, or attempt a file-engine write behind Excel's back.
+- Read-only workbooks are not editable. Close or reopen the workbook with write access before retrying.
+- An unsaved desktop workbook is not silently overwritten or edited by MCP. Save it in Excel first, then use a supported live-COM edit operation; for file-engine-only operations, close it after saving before retrying. `export_to_pdf` is read-only and may export the current in-memory workbook state.
+- If Excel process detection or workbook attachment is ambiguous (for example, multiple independent Excel instances), the operation fails closed instead of guessing which instance owns the target workbook.
+
+### Operations that still require a closed workbook
+
+The following operations do not have live-COM editing adapters and must be run with the target workbook closed: `apply_conditional_formatting`, `clean_and_deduplicate_sheet`, `transform_sheet_data`, `export_transformed_workbook`, and `reconcile_and_merge`. `create_workbook` creates a new file and is not a live edit of an already-open workbook.
+
+### Troubleshooting
+
+1. Use `get_active_excel_window` to inspect running Excel instances, open workbooks, and Protected View workbooks.
+2. Confirm the exact workbook path supplied to the tool; matching is path-based, not just filename-based.
+3. For a Protected View or read-only workbook, do not retry an edit until it has been opened with write access in Excel.
+4. For file-engine-only operations, save and close the target workbook before retrying.
+5. If a COM edit reports a partial mutation, inspect the affected cells/sheets before retrying to avoid applying the change twice.
 
 ## 🛠️ Included Tools (45 Tools)
 

@@ -5,13 +5,21 @@ and Native Windows Microsoft Excel (COM Automation via PyWin32).
 """
 
 import ast
+import functools
+import gc
+import hashlib
+import inspect
 import json
 import math
 import operator
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Union
@@ -26,6 +34,10 @@ from openpyxl.styles.differential import DifferentialStyle
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
 from openpyxl.worksheet.table import Table, TableStyleInfo
+
+from .com_operations import dispatch_live_com_edit
+from .com_session import attached_excel_workbook, excel_workbook_session
+from .workbook_locking import file_locks
 
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -511,47 +523,398 @@ def _handle_excel_lock(file_path: str, err: Exception) -> PermissionError:
     return PermissionError(msg)
 
 
-_WORKBOOK_LOCKS_GUARD = threading.Lock()
-_WORKBOOK_LOCKS: Dict[str, threading.RLock] = {}
-
-
-def _get_workbook_lock(path: str) -> threading.RLock:
-    """Return a process-wide reentrant lock for a normalized workbook path."""
-    norm = os.path.normcase(os.path.abspath(path))
-    with _WORKBOOK_LOCKS_GUARD:
-        lock = _WORKBOOK_LOCKS.get(norm)
-        if lock is None:
-            lock = threading.RLock()
-            _WORKBOOK_LOCKS[norm] = lock
-        return lock
-
-
-@contextmanager
 def _workbook_write_lock(*paths: Optional[str]):
-    """Serialize in-process concurrent read-modify-save operations targeting the same workbook file(s).
+    """Serialize workbook operations across threads and separate MWS processes."""
+    return file_locks((path for path in paths if path), timeout_seconds=30.0)
 
-    Note: Uses process-local threading.RLock instances; does not coordinate across separate OS processes.
-    """
-    unique_paths = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p})
-    locks = [_get_workbook_lock(p) for p in unique_paths]
-    acquired: List[threading.RLock] = []
+
+_WORKBOOK_TRANSACTION_LOCAL = threading.local()
+
+
+def _file_fingerprint(path: str) -> Optional[str]:
+    if not os.path.isfile(path):
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+_COM_LIVE_EDIT_TOOLS = {
+    "append_rows", "add_sheet", "rename_sheet", "delete_sheet", "update_cells", "write_range",
+    "insert_column", "delete_column", "insert_rows", "delete_rows", "merge_cells", "create_table",
+    "batch_update_sheets", "format_cells", "set_sheet_layout_and_freeze", "search_and_replace_cells", "create_chart",
+}
+
+_COM_MANAGED_TOOLS = {
+    "recalculate_and_save", "export_to_pdf", "refresh_data_and_pivots", "run_vba_macro",
+}
+
+_OPENPYXL_MUTATING_TOOLS = {
+    "create_workbook", "append_rows", "add_sheet", "rename_sheet", "delete_sheet",
+    "update_cells", "write_range", "batch_update_sheets", "format_cells",
+    "apply_conditional_formatting", "set_sheet_layout_and_freeze", "create_chart",
+    "clean_and_deduplicate_sheet", "transform_sheet_data", "export_transformed_workbook",
+    "reconcile_and_merge", "search_and_replace_cells", "create_table", "insert_column",
+    "delete_column", "insert_rows", "delete_rows", "merge_cells",
+}
+
+
+def _count_excel_process_roots(processes: Dict[int, int]) -> int:
+    """Count independent Excel process trees, ignoring child /Embedding processes."""
+    excel_pids = set(processes)
+    roots = set()
+    for pid in excel_pids:
+        current = pid
+        visited = {pid}
+        while processes.get(current) in excel_pids:
+            parent_pid = processes[current]
+            if parent_pid in visited:
+                break
+            current = parent_pid
+            visited.add(current)
+        roots.add(current)
+    return len(roots)
+
+
+def _excel_embedding_process_ids() -> set[int]:
+    """Return Excel PIDs explicitly launched as COM /Embedding servers."""
+    command = (
+        "Get-CimInstance -ClassName Win32_Process -Filter \"Name='EXCEL.EXE'\" "
+        "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    rows = json.loads(result.stdout.strip() or "[]")
+    if isinstance(rows, dict):
+        rows = [rows]
+    embedding_pids = set()
+    for row in rows:
+        command_line = str(row.get("CommandLine") or "")
+        if re.search(r"(?i)(?:^|\s)[/-]Embedding(?:\s|$)", command_line):
+            embedding_pids.add(int(row["ProcessId"]))
+    return embedding_pids
+
+
+def _excel_process_count() -> Optional[int]:
+    """Return independent local Excel instance count, or None if detection failed."""
+    if os.name != "nt":
+        return 0
+    snapshot = None
     try:
-        for lock in locks:
-            lock.acquire()
-            acquired.append(lock)
-        yield
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if snapshot == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        processes: Dict[int, int] = {}
+        has_entry = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        if not has_entry:
+            raise ctypes.WinError(ctypes.get_last_error())
+        while has_entry:
+            if entry.szExeFile.casefold() == "excel.exe":
+                processes[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            has_entry = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        root_count = _count_excel_process_roots(processes)
+        if root_count > 1:
+            # Excel COM activation can create an /Embedding server under svchost.exe,
+            # outside the desktop Excel process tree. Exclude those helper PIDs only
+            # when at least one ordinary Excel root is also present.
+            embedding_pids = _excel_embedding_process_ids()
+            ordinary_processes = {pid: parent for pid, parent in processes.items() if pid not in embedding_pids}
+            ordinary_roots = _count_excel_process_roots(ordinary_processes)
+            if ordinary_roots:
+                return ordinary_roots
+        return root_count
+    except Exception:
+        return None
     finally:
-        for lock in reversed(acquired):
-            lock.release()
+        if snapshot is not None:
+            try:
+                kernel32.CloseHandle(snapshot)
+            except Exception:
+                pass
+
+
+def _assert_file_engine_read_fresh(file_path: str) -> None:
+    """Reject disk reads when an open desktop workbook contains unsaved edits."""
+    if not HAS_WIN32:
+        process_count = _excel_process_count()
+        if process_count is None or process_count > 0:
+            raise RuntimeError("PyWin32 is unavailable while Excel may be running; refusing a potentially stale workbook read.")
+        return
+    process_count = _excel_process_count()
+    if process_count == 0:
+        return
+    if process_count is None:
+        raise RuntimeError("Cannot determine whether Excel is running; refusing a potentially stale workbook read.")
+    if process_count > 1:
+        raise RuntimeError("Multiple Excel instances are running; refusing a potentially stale file-engine read.")
+    _EXCEL_COM_LOCK.acquire()
+    try:
+        pythoncom.CoInitialize()
+    except Exception:
+        _EXCEL_COM_LOCK.release()
+        raise
+    try:
+        try:
+            excel = win32com.client.GetActiveObject("Excel.Application")
+        except Exception as exc:
+            raise RuntimeError("Excel is running but MWS cannot inspect its workbooks; refusing a potentially stale read.") from exc
+        target = os.path.normcase(os.path.realpath(_get_abs_path(file_path)))
+        found = False
+        try:
+            for workbook in excel.Workbooks:
+                if os.path.normcase(os.path.realpath(workbook.FullName)) == target:
+                    found = True
+                    if not bool(workbook.Saved):
+                        raise RuntimeError(
+                            f"'{file_path}' has unsaved changes in Excel. A file-engine read would return stale disk data; save it first."
+                        )
+                    break
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError("Unable to verify the open workbook revision; refusing a potentially stale read.") from exc
+        if not found and process_count > 1:
+            raise RuntimeError("Multiple Excel instances are running and the target workbook cannot be resolved; refusing a potentially stale read.")
+    finally:
+        workbook = None
+        excel = None
+        gc.collect()
+        try:
+            pythoncom.CoUninitialize()
+        finally:
+            _EXCEL_COM_LOCK.release()
+
+
+def _protected_view_full_path(protected: Any) -> str:
+    """Resolve a Protected View source path across Excel COM versions."""
+    try:
+        return os.fspath(protected.Workbook.FullName)
+    except Exception:
+        source_path = str(protected.SourcePath or "")
+        source_name = str(protected.SourceName or "")
+        if not source_name:
+            raise RuntimeError("Excel exposed a Protected View window but its source path is unavailable.")
+        return os.path.join(source_path, source_name)
+
+
+def _assert_file_engine_write_safe(file_path: str) -> None:
+    """Prevent OpenPyXL/Pandas writes behind an open Excel workbook."""
+    if not HAS_WIN32:
+        process_count = _excel_process_count()
+        if process_count is None or process_count > 0:
+            raise RuntimeError("PyWin32 is unavailable while Excel may be running; refusing an unverifiable workbook write.")
+        return
+    process_count = _excel_process_count()
+    if process_count == 0:
+        return
+    if process_count is None:
+        raise RuntimeError("Cannot determine whether Excel is running; refusing a file-engine workbook write.")
+    if process_count > 1:
+        raise RuntimeError("Multiple Excel instances are running; refusing a file-engine workbook write.")
+    _EXCEL_COM_LOCK.acquire()
+    try:
+        pythoncom.CoInitialize()
+    except Exception:
+        _EXCEL_COM_LOCK.release()
+        raise
+    try:
+        try:
+            excel = win32com.client.GetActiveObject("Excel.Application")
+        except Exception as exc:
+            raise RuntimeError("Excel is running but MWS cannot inspect its open workbooks; refusing a file-engine write.") from exc
+        target = os.path.normcase(os.path.realpath(_get_abs_path(file_path)))
+        try:
+            for protected in excel.ProtectedViewWindows:
+                protected_path = os.path.normcase(os.path.realpath(_protected_view_full_path(protected)))
+                if protected_path == target:
+                    raise PermissionError(f"'{file_path}' is open in Excel Protected View; enable editing before modifying it.")
+            for workbook in excel.Workbooks:
+                workbook_path = os.path.normcase(os.path.realpath(workbook.FullName))
+                if workbook_path == target:
+                    raise RuntimeError(
+                        f"'{file_path}' is open in Excel. This tool still uses the file engine and cannot safely edit a live workbook; "
+                        "save and close it before retrying."
+                    )
+        except (PermissionError, RuntimeError):
+            raise
+        except Exception as exc:
+            raise RuntimeError("Unable to verify Excel workbook state; refusing a file-engine write.") from exc
+        if process_count > 1:
+            raise RuntimeError("Multiple Excel instances are running and the target workbook is not visible in the attached instance; refusing a file-engine write.")
+    finally:
+        workbook = None
+        protected = None
+        excel = None
+        gc.collect()
+        try:
+            pythoncom.CoUninitialize()
+        finally:
+            _EXCEL_COM_LOCK.release()
+
+
+def _serialize_workbook_access(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Lock all workbook inputs and outputs for the complete MCP tool call."""
+    signature = inspect.signature(func)
+    @functools.wraps(func)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind_partial(*args, **kwargs)
+        paths = [os.fspath(value) for name, value in bound.arguments.items()
+                 if (name == "file_path" or "file_path" in name or name.endswith("_path"))
+                 and isinstance(value, (str, os.PathLike)) and value]
+        with _workbook_write_lock(*paths):
+            if func.__name__ in _COM_LIVE_EDIT_TOOLS and paths:
+                with _attached_excel_workbook(paths[0]) as live_session:
+                    if live_session is not None:
+                        live_workbook = live_session[1]
+                        try:
+                            result = _dispatch_live_com_edit(func.__name__, bound.arguments, *live_session)
+                            is_preview_only = func.__name__ == "search_and_replace_cells" and bool(bound.arguments.get("dry_run", True))
+                            if not is_preview_only:
+                                _excel_com_call(live_workbook.Save)
+                            return result
+                        except Exception as exc:
+                            try:
+                                partially_modified = not bool(live_workbook.Saved)
+                            except Exception:
+                                partially_modified = True
+                            if partially_modified:
+                                raise RuntimeError(
+                                    f"Excel operation '{func.__name__}' failed after one or more in-memory changes may have occurred. "
+                                    "The workbook was not saved by MWS. Review the open workbook and use Excel Undo if appropriate before saving. "
+                                    f"Original error: {exc}"
+                                ) from exc
+                            raise
+            if func.__name__ in _OPENPYXL_MUTATING_TOOLS:
+                for path in paths:
+                    if os.path.isfile(path):
+                        _assert_file_engine_write_safe(path)
+            elif func.__name__ not in _COM_MANAGED_TOOLS:
+                for path in paths:
+                    if os.path.isfile(path):
+                        _assert_file_engine_read_fresh(path)
+            previous = getattr(_WORKBOOK_TRANSACTION_LOCAL, "fingerprints", None)
+            _WORKBOOK_TRANSACTION_LOCAL.fingerprints = {
+                os.path.abspath(path): _file_fingerprint(path) for path in paths
+            }
+            try:
+                return func(*args, **kwargs)
+            finally:
+                _WORKBOOK_TRANSACTION_LOCAL.fingerprints = previous
+    return wrapped
 
 
 def _safe_save_workbook(wb: Any, save_path: str):
-    """Save an openpyxl workbook with per-file locking and clear desktop-lock guidance."""
+    """Atomically save under the transaction lock and reject stale revisions."""
+    temp_path = None
     try:
         with _workbook_write_lock(save_path):
-            wb.save(save_path)
+            snapshots = getattr(_WORKBOOK_TRANSACTION_LOCAL, "fingerprints", None)
+            key = os.path.abspath(save_path)
+            if snapshots is not None and key in snapshots and _file_fingerprint(save_path) != snapshots[key]:
+                raise RuntimeError(
+                    f"Workbook changed outside this MWS transaction: '{save_path}'. "
+                    "The update was not saved; reload the workbook and retry."
+                )
+            target_dir = os.path.dirname(os.path.abspath(save_path)) or "."
+            os.makedirs(target_dir, exist_ok=True)
+            fd, temp_path = tempfile.mkstemp(
+                prefix=f".{os.path.basename(save_path)}.mws-",
+                suffix=Path(save_path).suffix,
+                dir=target_dir,
+            )
+            os.close(fd)
+            wb.save(temp_path)
+            if os.path.exists(save_path):
+                try:
+                    os.chmod(temp_path, os.stat(save_path).st_mode)
+                except OSError:
+                    pass
+            os.replace(temp_path, save_path)
+            temp_path = None
+            if snapshots is not None and key in snapshots:
+                snapshots[key] = _file_fingerprint(save_path)
     except (PermissionError, OSError) as e:
         raise _handle_excel_lock(save_path, e) from e
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+@contextmanager
+def _guarded_excel_writer(save_path: str, *args: Any, **kwargs: Any):
+    """Atomically write Pandas workbooks with revision validation."""
+    temp_path = None
+    with _workbook_write_lock(save_path):
+        snapshots = getattr(_WORKBOOK_TRANSACTION_LOCAL, "fingerprints", None)
+        key = os.path.abspath(save_path)
+        if snapshots is not None and key in snapshots and _file_fingerprint(save_path) != snapshots[key]:
+            raise RuntimeError(
+                f"Workbook changed outside this MWS transaction: '{save_path}'. "
+                "The update was not written; reload the workbook and retry."
+            )
+        target_dir = os.path.dirname(os.path.abspath(save_path)) or "."
+        os.makedirs(target_dir, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            prefix=f".{os.path.basename(save_path)}.mws-",
+            suffix=Path(save_path).suffix,
+            dir=target_dir,
+        )
+        os.close(fd)
+        try:
+            if kwargs.get("mode", "w") == "a" and os.path.exists(save_path):
+                shutil.copy2(save_path, temp_path)
+            with pd.ExcelWriter(temp_path, *args, **kwargs) as writer:
+                yield writer
+            os.replace(temp_path, save_path)
+            temp_path = None
+            if snapshots is not None and key in snapshots:
+                snapshots[key] = _file_fingerprint(save_path)
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
 
 # ==========================================
@@ -560,6 +923,7 @@ def _safe_save_workbook(wb: Any, save_path: str):
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def get_workbook_info(file_path: str) -> Dict[str, Any]:
     """
     Get metadata for an Excel workbook without loading entire sheets into RAM.
@@ -665,6 +1029,7 @@ def _clean_and_deduplicate_columns(columns: List[Any]) -> List[str]:
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def preview_sheet(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -705,6 +1070,7 @@ def preview_sheet(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def query_rows(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -784,6 +1150,7 @@ def query_rows(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def read_range(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -871,6 +1238,7 @@ def read_range(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def get_column_values(
     file_path: str,
     column: str,
@@ -936,6 +1304,7 @@ def get_column_values(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def compare_column_values(
     file_path: str,
     column: str,
@@ -1007,6 +1376,7 @@ def compare_column_values(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def summarize_column(
     file_path: str,
     column: str,
@@ -1053,6 +1423,7 @@ def summarize_column(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def search_text(
     file_path: str,
     search_term: str,
@@ -1094,6 +1465,7 @@ def search_text(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def create_workbook(
     file_path: str,
     data: Union[List[Dict[str, Any]], List[List[Any]]],
@@ -1117,7 +1489,7 @@ def create_workbook(
     else:
         df = pd.DataFrame(data)
     try:
-        with pd.ExcelWriter(file_path, engine="openpyxl") as writer:
+        with _guarded_excel_writer(file_path, engine="openpyxl") as writer:
             df.to_excel(writer, sheet_name=sheet_name, index=False)
             ws = writer.sheets[sheet_name]
             for col in ws.columns:
@@ -1137,6 +1509,7 @@ def create_workbook(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def append_rows(
     file_path: str,
     rows: List[Dict[str, Any]],
@@ -1173,6 +1546,7 @@ def append_rows(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def add_sheet(
     file_path: str,
     sheet_name: str,
@@ -1222,6 +1596,7 @@ def add_sheet(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def rename_sheet(
     file_path: str,
     old_name: str,
@@ -1254,6 +1629,7 @@ def rename_sheet(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def delete_sheet(
     file_path: str,
     sheet_name: str,
@@ -1361,6 +1737,7 @@ def _resolve_sheet_strict(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def update_cells(
     file_path: str,
     updates: List[Dict[str, Any]],
@@ -1375,9 +1752,9 @@ def update_cells(
         {"cell": "C5", "value": "=A5*B5", "fill": "D9E1F2"}
       ]
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: When the workbook is open in desktop Excel, MWS applies supported updates
+    through the exact live COM workbook and saves it. Unsaved pre-existing Excel changes
+    must be saved by the user before the operation starts.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -1401,6 +1778,7 @@ def update_cells(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def write_range(
     file_path: str,
     data: List[List[Any]],
@@ -1422,9 +1800,9 @@ def write_range(
       start_cell="A2"
       clear_subsequent_rows=True  # (cleans out any old leftover rows below start_cell)
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: When the workbook is open in desktop Excel, MWS applies supported updates
+    through the exact live COM workbook and saves it. Unsaved pre-existing Excel changes
+    must be saved by the user before the operation starts.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -1457,6 +1835,7 @@ def write_range(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def batch_update_sheets(
     file_path: str,
     sheet_operations: Union[List[Dict[str, Any]], str],
@@ -1465,8 +1844,7 @@ def batch_update_sheets(
 ) -> Dict[str, Any]:
     """
     Apply cell updates and/or range writes across multiple worksheets in a single workbook load/save.
-    Serializes concurrent in-process edits targeting the same workbook (process-local threading.RLock;
-    not a cross-process file lock).
+    Serializes concurrent edits targeting the same workbook across threads and MWS processes.
 
     Each item in sheet_operations supports:
       - sheet_name: Target worksheet name or 0-based index (optional; defaults to active sheet).
@@ -1555,6 +1933,7 @@ def batch_update_sheets(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def format_cells(
     file_path: str,
     range_address: Optional[str] = None,
@@ -1590,9 +1969,9 @@ def format_cells(
           {"range": "E2:E100", "number_format": "percent"}
         ]
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: When the workbook is open in desktop Excel, MWS applies supported formatting
+    through the exact live COM workbook and saves it. Unsaved pre-existing Excel changes
+    must be saved by the user before the operation starts.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -1661,6 +2040,7 @@ def format_cells(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def get_cell_formatting(
     file_path: str,
     cells: Optional[Union[List[str], str]] = None,
@@ -1805,6 +2185,7 @@ def get_cell_formatting(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def apply_conditional_formatting(
     file_path: str,
     range_address: str,
@@ -1919,6 +2300,7 @@ def apply_conditional_formatting(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def set_sheet_layout_and_freeze(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -2006,6 +2388,7 @@ def set_sheet_layout_and_freeze(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def create_chart(
     file_path: str,
     chart_type: str,
@@ -2035,9 +2418,9 @@ def create_chart(
     - x_axis_title / y_axis_title: Optional axis labels.
     - width / height: Chart dimensions in cm (default 16 x 10).
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: When the workbook is open in desktop Excel, MWS creates the chart through
+    the exact live COM workbook and saves it. Unsaved pre-existing Excel changes must
+    be saved by the user before the operation starts.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -2109,6 +2492,7 @@ def create_chart(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def clean_and_deduplicate_sheet(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -2138,9 +2522,9 @@ def clean_and_deduplicate_sheet(
 
     Returns cleaning metrics: initial_rows, final_rows, duplicates_removed, empty_rows_dropped.
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: This operation uses the file engine. MWS refuses the mutation if the target
+    workbook is open in Excel; save and close it before retrying. Live COM editing for
+    this operation is not yet available.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -2198,15 +2582,12 @@ def clean_and_deduplicate_sheet(
 
     save_target = output_path or file_path
 
-    try:
-        with pd.ExcelWriter(save_target, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
+    if os.path.exists(save_target):
+        with _guarded_excel_writer(save_target, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
             df.to_excel(writer, sheet_name=target_sheet, index=False)
-    except Exception:
-        try:
-            with pd.ExcelWriter(save_target, engine="openpyxl") as writer:
-                df.to_excel(writer, sheet_name=target_sheet, index=False)
-        except (PermissionError, OSError) as e:
-            raise _handle_excel_lock(save_target, e) from e
+    else:
+        with _guarded_excel_writer(save_target, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name=target_sheet, index=False)
 
     return {
         "status": "success",
@@ -2222,6 +2603,7 @@ def clean_and_deduplicate_sheet(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def transform_sheet_data(
     file_path: str,
     source_sheet: Optional[str] = None,
@@ -2248,9 +2630,9 @@ def transform_sheet_data(
     - ascending: Sort direction (default True).
     - output_path: Optional output path.
 
-    NOTE: If this file is currently open in Microsoft Excel desktop, saving will fail with
-    a locked file error. Ask the user to close the workbook in Excel and retry; do NOT
-    attempt terminal workarounds or custom Python scripts.
+    NOTE: This operation uses the file engine. MWS refuses the mutation if the target
+    workbook is open in Excel; save and close it before retrying. Live COM editing for
+    this operation is not yet available.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -2285,15 +2667,12 @@ def transform_sheet_data(
 
     save_target = output_path or file_path
 
-    try:
-        with pd.ExcelWriter(save_target, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
+    if os.path.exists(save_target):
+        with _guarded_excel_writer(save_target, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
             df.to_excel(writer, sheet_name=output_sheet, index=False)
-    except Exception:
-        try:
-            with pd.ExcelWriter(save_target, engine="openpyxl") as writer:
-                df.to_excel(writer, sheet_name=output_sheet, index=False)
-        except (PermissionError, OSError) as e:
-            raise _handle_excel_lock(save_target, e) from e
+    else:
+        with _guarded_excel_writer(save_target, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name=output_sheet, index=False)
 
     return {
         "status": "success",
@@ -2308,6 +2687,7 @@ def transform_sheet_data(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def export_to_csv(
     file_path: str,
     output_csv_path: str,
@@ -2349,6 +2729,7 @@ def export_to_csv(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def export_to_json(
     file_path: str,
     output_json_path: str,
@@ -2403,6 +2784,7 @@ def export_to_json(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def profile_sheet(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -2481,6 +2863,7 @@ def profile_sheet(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def query_excel_sql(
     file_path: str,
     sql_query: str,
@@ -2577,6 +2960,7 @@ def query_excel_sql(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def export_transformed_workbook(
     source_path: str,
     destination_path: str,
@@ -2724,7 +3108,7 @@ def export_transformed_workbook(
         df.to_csv(destination_path, index=False)
     else:
         try:
-            with pd.ExcelWriter(destination_path, engine="openpyxl") as writer:
+            with _guarded_excel_writer(destination_path, engine="openpyxl") as writer:
                 df.to_excel(writer, sheet_name=destination_sheet or "Sheet1", index=False)
 
             if format_headers or auto_fit_columns or freeze_header:
@@ -2792,6 +3176,7 @@ def export_transformed_workbook(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def analyze_reconciliation_keys(
     file_path_1: str,
     file_path_2: str,
@@ -2927,6 +3312,7 @@ def analyze_reconciliation_keys(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def reconcile_and_merge(
     file_path_1: str,
     file_path_2: str,
@@ -3096,7 +3482,7 @@ def reconcile_and_merge(
         os.makedirs(out_dir, exist_ok=True)
 
     try:
-        with pd.ExcelWriter(output_file_path, engine="openpyxl") as writer:
+        with _guarded_excel_writer(output_file_path, engine="openpyxl") as writer:
             df_reconciled.to_excel(writer, sheet_name="1_Reconciled_Matches", index=False)
             df_fuzzy.to_excel(writer, sheet_name="2_Probable_Fuzzy_Matches", index=False)
             df_unmatched.to_excel(writer, sheet_name="3_Unmatched_Exceptions", index=False)
@@ -3130,255 +3516,325 @@ def reconcile_and_merge(
 # ==========================================================
 
 
+_EXCEL_COM_LOCK = threading.RLock()
+
+
+def _excel_com_call(callback: Callable[[], Any], *, attempts: int = 5) -> Any:
+    """Retry transient Excel busy/rejected COM calls with bounded backoff."""
+    retryable_hresult = {-2147418111, -2147417846}
+    for attempt in range(attempts):
+        try:
+            return callback()
+        except Exception as exc:
+            hresult = getattr(exc, "hresult", None)
+            message = str(exc).lower()
+            retryable = hresult in retryable_hresult or "call was rejected" in message or "server is busy" in message
+            if not retryable or attempt + 1 >= attempts:
+                raise
+            try:
+                pythoncom.PumpWaitingMessages()
+            except Exception:
+                pass
+            time.sleep(min(0.1 * (2 ** attempt), 0.8))
+    raise RuntimeError("Excel COM operation exhausted its retry budget.")
+
+
 def _get_abs_path(path: str) -> str:
     return os.path.abspath(os.path.expanduser(path))
 
 
-@mcp.tool()
-def recalculate_and_save(file_path: str) -> Dict[str, Any]:
-    """
-    [Windows Native Excel] Open workbook in background Microsoft Excel,
-    run full formula recalculation (Application.CalculateFull()), save, and close.
-    Ensures all dynamic formulas (XLOOKUP, INDEX/MATCH, SUMIFS) are evaluated.
-    """
-    if not HAS_WIN32:
-        raise RuntimeError("PyWin32 is not installed or Windows COM is unavailable.")
+def _excel_process_running() -> bool:
+    count = _excel_process_count()
+    return count is None or count > 0
 
+
+@contextmanager
+def _excel_workbook_session(file_path: str, *, allow_unsaved: bool = False):
+    """Delegate workbook session lifecycle to the dedicated COM session module."""
+    with excel_workbook_session(
+        file_path,
+        {
+            "HAS_WIN32": HAS_WIN32,
+            "_EXCEL_COM_LOCK": _EXCEL_COM_LOCK,
+            "_excel_process_count": _excel_process_count,
+            "_excel_process_running": _excel_process_running,
+            "_get_abs_path": _get_abs_path,
+            "_protected_view_full_path": _protected_view_full_path,
+            "pythoncom": pythoncom,
+            "win32com": win32com,
+        },
+    ) as session:
+        yield session
+
+
+@contextmanager
+def _attached_excel_workbook(file_path: str):
+    """Delegate workbook session lifecycle to the dedicated COM session module."""
+    with attached_excel_workbook(
+        file_path,
+        {
+            "HAS_WIN32": HAS_WIN32,
+            "_EXCEL_COM_LOCK": _EXCEL_COM_LOCK,
+            "_excel_process_count": _excel_process_count,
+            "_get_abs_path": _get_abs_path,
+            "_protected_view_full_path": _protected_view_full_path,
+            "pythoncom": pythoncom,
+            "win32com": win32com,
+        },
+    ) as session:
+        yield session
+
+
+def _com_get_sheet(workbook: Any, sheet_name: Optional[Union[str, int]]) -> Any:
+    if sheet_name is None:
+        return workbook.ActiveSheet
+    if isinstance(sheet_name, int):
+        if sheet_name < 0 or sheet_name >= int(workbook.Worksheets.Count):
+            raise ValueError(f"Sheet index {sheet_name} is out of range.")
+        return workbook.Worksheets(sheet_name + 1)
+    try:
+        return workbook.Worksheets(sheet_name)
+    except Exception as exc:
+        raise ValueError(f"Worksheet '{sheet_name}' was not found.") from exc
+
+
+def _com_last_used_row(worksheet: Any) -> int:
+    used = worksheet.UsedRange
+    return max(1, int(used.Row) + int(used.Rows.Count) - 1)
+
+
+def _com_last_used_column(worksheet: Any) -> int:
+    used = worksheet.UsedRange
+    return max(1, int(used.Column) + int(used.Columns.Count) - 1)
+
+
+def _com_sheet_names(workbook: Any) -> List[str]:
+    return [str(workbook.Worksheets(index).Name) for index in range(1, int(workbook.Worksheets.Count) + 1)]
+
+
+def _com_color(value: Any) -> Optional[int]:
+    if isinstance(value, dict):
+        value = value.get("color") or value.get("rgb")
+    if not isinstance(value, str):
+        return None
+    color = value.strip().lstrip("#")
+    if len(color) != 6:
+        return None
+    try:
+        rgb = int(color, 16)
+    except ValueError:
+        return None
+    return ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
+
+
+def _com_setattr(target: Any, attribute: str, value: Any) -> None:
+    _excel_com_call(lambda: setattr(target, attribute, value))
+
+
+def _com_apply_cell_style(cell: Any, spec: Dict[str, Any]) -> None:
+    font = spec.get("font")
+    if isinstance(font, dict):
+        for key, attr in (("bold", "Bold"), ("italic", "Italic"), ("name", "Name"), ("size", "Size"), ("underline", "Underline")):
+            if key in font:
+                _com_setattr(cell.Font, attr, font[key])
+        color = _com_color(font.get("color"))
+        if color is not None:
+            _com_setattr(cell.Font, "Color", color)
+    fill = _com_color(spec.get("fill"))
+    if fill is not None:
+        _com_setattr(cell.Interior, "Color", fill)
+    alignment = spec.get("alignment")
+    if isinstance(alignment, dict):
+        horizontal = {"left": -4131, "center": -4108, "right": -4152, "justify": -4130}
+        vertical = {"top": -4160, "center": -4108, "bottom": -4107}
+        h_value = alignment.get("horizontal")
+        v_value = alignment.get("vertical")
+        if h_value in horizontal:
+            _com_setattr(cell, "HorizontalAlignment", horizontal[h_value])
+        if v_value in vertical:
+            _com_setattr(cell, "VerticalAlignment", vertical[v_value])
+        if "wrap_text" in alignment:
+            _com_setattr(cell, "WrapText", bool(alignment["wrap_text"]))
+    number_format = _resolve_number_format(spec.get("number_format"))
+    if number_format:
+        _com_setattr(cell, "NumberFormat", number_format)
+    border = spec.get("border")
+    if border is not None:
+        if isinstance(border, str):
+            border = {"style": border, "sides": "all"}
+        if not isinstance(border, dict):
+            raise ValueError("border must be a style string or an object.")
+        style_name = str(border.get("style", "thin"))
+        line_styles = {"thin": 1, "medium": 1, "thick": 1, "double": -4119, "dashed": -4115, "dotted": -4118, "hair": 1, "dashDot": 4, "dashDotDot": 5, "mediumDashed": -4115}
+        weights = {"thin": 2, "medium": -4138, "thick": 4, "hair": 1}
+        if style_name not in line_styles:
+            raise ValueError(f"Unsupported COM border style: {style_name}")
+        sides = border.get("sides", "all")
+        if isinstance(sides, str):
+            sides = [sides.lower()]
+        side_ids = {"left": 7, "right": 10, "top": 8, "bottom": 9}
+        if "all" in sides or "outline" in sides:
+            sides = ["left", "right", "top", "bottom"]
+        color = _com_color(border.get("color", "000000"))
+        for side in sides:
+            if side not in side_ids:
+                raise ValueError(f"Unsupported border side: {side}")
+            edge = cell.Borders(side_ids[side])
+            _com_setattr(edge, "LineStyle", line_styles[style_name])
+            _com_setattr(edge, "Weight", weights.get(style_name, 2))
+            if color is not None:
+                _com_setattr(edge, "Color", color)
+
+
+def _dispatch_live_com_edit(name: str, arguments: Dict[str, Any], excel: Any, workbook: Any) -> Dict[str, Any]:
+    """Dispatch a validated live-workbook edit to the COM operations module."""
+    return dispatch_live_com_edit(
+        name,
+        arguments,
+        excel,
+        workbook,
+        {
+            "_clean_val": _clean_val,
+            "_com_apply_cell_style": _com_apply_cell_style,
+            "_com_get_sheet": _com_get_sheet,
+            "_com_last_used_row": _com_last_used_row,
+            "_com_setattr": _com_setattr,
+            "_com_sheet_names": _com_sheet_names,
+            "_excel_com_call": _excel_com_call,
+        },
+    )
+
+
+
+@mcp.tool()
+@_serialize_workbook_access
+def recalculate_and_save(file_path: str) -> Dict[str, Any]:
+    """Recalculate and save using the exact workbook in desktop Excel when open."""
     abs_path = _get_abs_path(file_path)
     if not os.path.exists(abs_path):
         raise FileNotFoundError(f"File not found: {abs_path}")
-
-    pythoncom.CoInitialize()
-    excel = None
-    wb = None
-    try:
-        excel = win32com.client.DispatchEx("Excel.Application")
-        excel.Visible = False
-        excel.DisplayAlerts = False
-        try:
-            wb = excel.Workbooks.Open(abs_path)
-            excel.CalculateFull()
-            wb.Save()
-            wb.Close()
-            wb = None
-        except Exception as e:
-            raise _handle_excel_lock(abs_path, e) from e
-        return {
-            "status": "success",
-            "message": "Workbook formulas recalculated and saved using native Microsoft Excel.",
-            "file_path": abs_path,
-        }
-    finally:
-        if wb:
-            try:
-                wb.Close(False)
-            except Exception:
-                pass
-        if excel:
-            try:
-                excel.Quit()
-            except Exception:
-                pass
-        pythoncom.CoUninitialize()
+    with _excel_workbook_session(abs_path) as (excel, wb, opened_by_mws):
+        _excel_com_call(excel.CalculateFull)
+        _excel_com_call(wb.Save)
+    return {"status": "success", "message": "Workbook formulas recalculated and saved using native Microsoft Excel.", "file_path": abs_path, "session": "isolated" if opened_by_mws else "desktop"}
 
 
 @mcp.tool()
-def export_to_pdf(
-    file_path: str,
-    output_pdf_path: str,
-    sheet_name: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    [Windows Native Excel] Export a sheet or entire workbook to a pixel-perfect PDF
-    using Microsoft Excel's native print engine.
-    """
-    if not HAS_WIN32:
-        raise RuntimeError("PyWin32 is not installed or Windows COM is unavailable.")
-
+@_serialize_workbook_access
+def export_to_pdf(file_path: str, output_pdf_path: str, sheet_name: Optional[str] = None) -> Dict[str, Any]:
+    """Export through Excel's native PDF engine, using the exact open workbook when available."""
     abs_input = _get_abs_path(file_path)
     abs_output = _get_abs_path(output_pdf_path)
-
     if not os.path.exists(abs_input):
         raise FileNotFoundError(f"Input file not found: {abs_input}")
-
-    out_dir = os.path.dirname(abs_output)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-
-    pythoncom.CoInitialize()
-    excel = None
-    wb = None
-    try:
-        excel = win32com.client.DispatchEx("Excel.Application")
-        excel.Visible = False
-        excel.DisplayAlerts = False
-        wb = excel.Workbooks.Open(abs_input)
-        # xlTypePDF = 0
-        if sheet_name and sheet_name in [s.Name for s in wb.Sheets]:
-            ws = wb.Sheets(sheet_name)
-            ws.ExportAsFixedFormat(0, abs_output)
+    os.makedirs(os.path.dirname(abs_output) or ".", exist_ok=True)
+    with _excel_workbook_session(abs_input, allow_unsaved=True) as (excel, wb, opened_by_mws):
+        if sheet_name:
+            try:
+                ws = wb.Sheets(sheet_name)
+            except Exception as exc:
+                raise ValueError(f"Worksheet not found: {sheet_name}") from exc
+            _excel_com_call(lambda: ws.ExportAsFixedFormat(0, abs_output))
         else:
-            wb.ExportAsFixedFormat(0, abs_output)
-
-        wb.Close(False)
-        wb = None
-        return {
-            "status": "success",
-            "message": f"Successfully exported to PDF: {abs_output}",
-            "pdf_path": abs_output,
-        }
-    finally:
-        if wb:
-            try:
-                wb.Close(False)
-            except Exception:
-                pass
-        if excel:
-            try:
-                excel.Quit()
-            except Exception:
-                pass
-        pythoncom.CoUninitialize()
+            _excel_com_call(lambda: wb.ExportAsFixedFormat(0, abs_output))
+    return {"status": "success", "message": f"Successfully exported to PDF: {abs_output}", "pdf_path": abs_output, "session": "isolated" if opened_by_mws else "desktop"}
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def refresh_data_and_pivots(file_path: str) -> Dict[str, Any]:
-    """
-    [Windows Native Excel] Refreshes all external data connections, Power Queries,
-    and PivotTables in the workbook using native Excel.
-    """
-    if not HAS_WIN32:
-        raise RuntimeError("PyWin32 is not installed or Windows COM is unavailable.")
-
+    """Refresh workbook connections and PivotTables in the exact Excel workbook session."""
     abs_path = _get_abs_path(file_path)
     if not os.path.exists(abs_path):
         raise FileNotFoundError(f"File not found: {abs_path}")
-
-    pythoncom.CoInitialize()
-    excel = None
-    wb = None
-    try:
-        excel = win32com.client.DispatchEx("Excel.Application")
-        excel.Visible = False
-        excel.DisplayAlerts = False
-        try:
-            wb = excel.Workbooks.Open(abs_path)
-            wb.RefreshAll()
-            excel.CalculateUntilAsyncQueriesDone()
-            wb.Save()
-            wb.Close()
-            wb = None
-        except Exception as e:
-            raise _handle_excel_lock(abs_path, e) from e
-        return {
-            "status": "success",
-            "message": "All data connections and PivotTables refreshed successfully.",
-            "file_path": abs_path,
-        }
-    finally:
-        if wb:
-            try:
-                wb.Close(False)
-            except Exception:
-                pass
-        if excel:
-            try:
-                excel.Quit()
-            except Exception:
-                pass
-        pythoncom.CoUninitialize()
+    with _excel_workbook_session(abs_path) as (excel, wb, opened_by_mws):
+        _excel_com_call(wb.RefreshAll)
+        _excel_com_call(excel.CalculateUntilAsyncQueriesDone)
+        _excel_com_call(wb.Save)
+    return {"status": "success", "message": "All data connections and PivotTables refreshed successfully.", "file_path": abs_path, "session": "isolated" if opened_by_mws else "desktop"}
 
 
 @mcp.tool()
-def run_vba_macro(
-    file_path: str,
-    macro_name: str,
-    args: Optional[List[Any]] = None,
-) -> Dict[str, Any]:
-    """
-    [Windows Native Excel] Run a VBA Macro in an Excel workbook (.xlsm or .xlsb).
-    """
-    if not HAS_WIN32:
-        raise RuntimeError("PyWin32 is not installed or Windows COM is unavailable.")
-
+@_serialize_workbook_access
+def run_vba_macro(file_path: str, macro_name: str, args: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """Run a VBA macro in the exact workbook session, saving only after successful execution."""
     abs_path = _get_abs_path(file_path)
     if not os.path.exists(abs_path):
         raise FileNotFoundError(f"File not found: {abs_path}")
-
-    pythoncom.CoInitialize()
-    excel = None
-    wb = None
-    try:
-        excel = win32com.client.DispatchEx("Excel.Application")
-        excel.Visible = False
-        excel.DisplayAlerts = False
-        try:
-            wb = excel.Workbooks.Open(abs_path)
-            macro_args = args or []
-            macro_res = excel.Application.Run(macro_name, *macro_args)
-            wb.Save()
-            wb.Close()
-            wb = None
-        except Exception as e:
-            raise _handle_excel_lock(abs_path, e) from e
-        return {
-            "status": "success",
-            "macro_name": macro_name,
-            "macro_result": str(macro_res) if macro_res is not None else None,
-        }
-    finally:
-        if wb:
-            try:
-                wb.Close(False)
-            except Exception:
-                pass
-        if excel:
-            try:
-                excel.Quit()
-            except Exception:
-                pass
-        pythoncom.CoUninitialize()
+    with _excel_workbook_session(abs_path) as (excel, wb, opened_by_mws):
+        macro_result = _excel_com_call(lambda: excel.Application.Run(macro_name, *(args or [])))
+        _excel_com_call(wb.Save)
+    return {"status": "success", "macro_name": macro_name, "macro_result": str(macro_result) if macro_result is not None else None, "session": "isolated" if opened_by_mws else "desktop"}
 
 
 @mcp.tool()
 def get_active_excel_window() -> Dict[str, Any]:
-    """
-    [Windows Native Excel] Check if Microsoft Excel is currently open on the user's
-    desktop. If open, returns the active workbook name, active sheet, and selected range.
-    """
+    """Inspect the running Excel instance, its open workbooks, and Protected View windows."""
     if not HAS_WIN32:
         raise RuntimeError("PyWin32 is not installed or Windows COM is unavailable.")
-
-    pythoncom.CoInitialize()
+    _EXCEL_COM_LOCK.acquire()
     try:
-        # Use Dispatch (not DispatchEx) to bind to running desktop instance
-        excel = win32com.client.GetActiveObject("Excel.Application")
-        wb = excel.ActiveWorkbook
-        ws = excel.ActiveSheet
-        sel = excel.Selection
-
+        pythoncom.CoInitialize()
+    except Exception:
+        _EXCEL_COM_LOCK.release()
+        raise
+    try:
+        try:
+            excel = win32com.client.GetActiveObject("Excel.Application")
+        except Exception as exc:
+            return {
+                "excel_running": _excel_process_running(),
+                "com_accessible": False,
+                "message": f"Excel process detection and COM attachment disagree or COM is inaccessible: {exc}",
+            }
+        workbooks = []
+        for workbook in excel.Workbooks:
+            workbooks.append({
+                "name": workbook.Name,
+                "path": workbook.FullName,
+                "read_only": bool(workbook.ReadOnly),
+                "saved": bool(workbook.Saved),
+                "active_sheet": excel.ActiveSheet.Name if excel.ActiveWorkbook is workbook else None,
+            })
+        protected = []
+        for window in excel.ProtectedViewWindows:
+            try:
+                protected.append({"name": window.Workbook.Name, "path": window.Workbook.FullName})
+            except Exception:
+                protected.append({"name": None, "path": None, "state": "uninspectable"})
+        active = excel.ActiveWorkbook
+        sheet = excel.ActiveSheet
+        selection = excel.Selection
         return {
             "excel_running": True,
-            "active_workbook": wb.Name if wb else None,
-            "active_workbook_path": wb.FullName if wb else None,
-            "active_sheet": ws.Name if ws else None,
-            "active_selection": sel.Address if sel else None,
-        }
-    except Exception:
-        return {
-            "excel_running": False,
-            "message": "No active Excel window currently running on desktop.",
+            "active_workbook": active.Name if active else None,
+            "active_workbook_path": active.FullName if active else None,
+            "active_sheet": sheet.Name if sheet else None,
+            "active_selection": selection.Address if selection else None,
+            "open_workbooks": workbooks,
+            "protected_view_workbooks": protected,
         }
     finally:
-        pythoncom.CoUninitialize()
+        selection = None
+        sheet = None
+        active = None
+        window = None
+        workbook = None
+        protected = None
+        excel = None
+        gc.collect()
+        try:
+            pythoncom.CoUninitialize()
+        finally:
+            _EXCEL_COM_LOCK.release()
 
 
-# ==========================================================
 # 5. ADVANCED EXCEL AUDITING & MODIFICATION TOOLS
 # ==========================================================
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def audit_formulas(
     file_path: str,
     sheet_name: Optional[str] = None,
@@ -3474,6 +3930,7 @@ def audit_formulas(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def search_and_replace_cells(
     file_path: str,
     search_val: str,
@@ -3582,6 +4039,7 @@ def search_and_replace_cells(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def create_table(
     file_path: str,
     range_address: str,
@@ -3664,6 +4122,7 @@ def create_table(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def list_tables(file_path: str, sheet_name: Optional[str] = None) -> Dict[str, Any]:
     """
     List all native Excel Tables (ListObjects) in a workbook, including their sheet locations, range bounds, and column names.
@@ -3713,6 +4172,7 @@ def list_tables(file_path: str, sheet_name: Optional[str] = None) -> Dict[str, A
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def insert_column(
     file_path: str,
     col_index: Optional[int] = None,
@@ -3782,6 +4242,7 @@ def insert_column(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def delete_column(
     file_path: str, col_identifier: Union[int, str], sheet_name: Optional[str] = None, output_path: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -3839,6 +4300,7 @@ def delete_column(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def insert_rows(
     file_path: str,
     row_index: Optional[int] = None,
@@ -3900,6 +4362,7 @@ def insert_rows(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def delete_rows(
     file_path: str,
     row_index: Optional[int] = None,
@@ -3951,6 +4414,7 @@ def delete_rows(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def merge_cells(
     file_path: str,
     range_address: str,
@@ -4006,6 +4470,7 @@ def merge_cells(
 
 
 @mcp.tool()
+@_serialize_workbook_access
 def diff_workbooks(
     file_path_a: str,
     file_path_b: str,
@@ -4141,7 +4606,7 @@ def diff_workbooks(
             out_p = Path(output_report_path).resolve()
             out_p.parent.mkdir(parents=True, exist_ok=True)
             diff_df = pd.DataFrame(all_diffs)
-            with pd.ExcelWriter(out_p, engine="openpyxl") as writer:
+            with _guarded_excel_writer(out_p, engine="openpyxl") as writer:
                 diff_df.to_excel(writer, sheet_name="Differences", index=False)
             report_path = str(out_p)
 
